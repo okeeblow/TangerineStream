@@ -1,3 +1,7 @@
+Tangerine Stream 0.09 (November 22nd, 2026):
+* more track info
+* browse the saved library offline
+
 Tangerine Stream 0.06 (November 22nd, 2026):
 * Navidrome and OpenSubsonic songs in the WACUP Media Library
 * browse albums by cover art in the library view
