@@ -1,3 +1,7 @@
+Tangerine Stream 0.23 (November 22nd, 2026):
+* made the browser fit in with Local Library
+* show cover art as soon as it comes in
+
 Tangerine Stream 0.22 (November 22nd, 2026):
 * new input plug-in for WACUP to play cached files and server streams
 * hooked up WACUP's Album Art and Lyrics windows
