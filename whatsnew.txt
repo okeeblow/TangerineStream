@@ -1,3 +1,7 @@
+Tangerine Stream 0.27 (November 22nd, 2026):
+* fixed Media Library selection
+* track totals for the current selection
+
 Tangerine Stream 0.24 (November 22nd, 2026):
 * get the cover ready before WACUP asks for playlist artwork
 
