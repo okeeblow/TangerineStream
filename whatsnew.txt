@@ -1,0 +1,5 @@
+Tangerine Stream 0.06 (November 22nd, 2026):
+* Navidrome and OpenSubsonic songs in the WACUP Media Library
+* browse albums by cover art in the library view
+* play, enqueue, keep songs offline.
+* saves listens (scrobbles) for when the server comes back.
