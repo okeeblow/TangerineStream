@@ -1,3 +1,7 @@
+Tangerine Stream 0.33 (November 23rd, 2026):
+* support for multiple servers enabled at once
+* different sort orders for different parts of the library
+
 Tangerine Stream 0.27 (November 22nd, 2026):
 * fixed Media Library selection
 * track totals for the current selection
