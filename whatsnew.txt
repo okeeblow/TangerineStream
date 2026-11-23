@@ -1,3 +1,7 @@
+Tangerine Stream 0.11 (November 22nd, 2026):
+* drag an album onto the Playlist Editor to enqueue it
+* send the playing track's tags to WACUP
+
 Tangerine Stream 0.09 (November 22nd, 2026):
 * more track info
 * browse the saved library offline
