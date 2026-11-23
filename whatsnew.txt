@@ -1,3 +1,6 @@
+Tangerine Stream 0.24 (November 22nd, 2026):
+* get the cover ready before WACUP asks for playlist artwork
+
 Tangerine Stream 0.23 (November 22nd, 2026):
 * made the browser fit in with Local Library
 * show cover art as soon as it comes in
