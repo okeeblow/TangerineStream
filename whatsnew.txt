@@ -1,3 +1,7 @@
+Tangerine Stream 0.41 (November 23rd, 2026):
+* metered connections default to 192 kbps
+* only offer streaming formats the enabled input plug-ins can play
+
 Tangerine Stream 0.40 (November 23rd, 2026):
 * separate streaming quality settings for metered and unmetered connections, per server
 
