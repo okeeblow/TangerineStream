@@ -1,3 +1,6 @@
+Tangerine Stream 0.40 (November 23rd, 2026):
+* separate streaming quality settings for metered and unmetered connections, per server
+
 Tangerine Stream 0.33 (November 23rd, 2026):
 * support for multiple servers enabled at once
 * different sort orders for different parts of the library
