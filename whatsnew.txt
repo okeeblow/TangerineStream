@@ -1,3 +1,8 @@
+Tangerine Stream 0.43 (November 25th, 2026):
+* indexed offline track searches
+* Windows 7 support in the 32-bit build
+* made saved server addresses editable
+
 Tangerine Stream 0.42 (November 23rd, 2026):
 * made library scrollbars fit what's in the list
 * faster server response parsing (simdjson)
