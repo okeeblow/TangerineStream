@@ -1,3 +1,6 @@
+Tangerine Stream 0.45 (November 25th, 2026):
+* back to the last library selection on startup
+
 Tangerine Stream 0.44 (November 25th, 2026):
 * faster track imports into SQLite
 * reuse HTTP connections between library requests
