@@ -1,3 +1,7 @@
+Tangerine Stream 0.44 (November 25th, 2026):
+* faster track imports into SQLite
+* reuse HTTP connections between library requests
+
 Tangerine Stream 0.43 (November 25th, 2026):
 * indexed offline track searches
 * Windows 7 support in the 32-bit build
