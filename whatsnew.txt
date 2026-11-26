@@ -1,3 +1,8 @@
+Tangerine Stream 0.47 (November 26th, 2026):
+* fetch the covers you can actually see first
+* keep the best copy on hand when you resize the covers
+* mouse wheel scrolls the pane under the pointer
+
 Tangerine Stream 0.46 (November 25th, 2026):
 * fixed horizontal scrolling in the library lists
 * keep the skinned scrollbars skinned while you use them
