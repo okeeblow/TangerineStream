@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <WinampAbstractionLayer version="0.8">
   <elements>
-    <bitmap id="tangerine.stream.orange" file="thinger.png" gammagroup="Thinger icons"/>
+    <bitmap id="tangerine.stream.orange" file="thinger.png" x="0" y="0" w="32" h="32" gammagroup="Thinger icons"/>
+    <bitmap id="tangerine.stream.orange.hover" file="thinger.png" x="32" y="0" w="32" h="32" gammagroup="Thinger icons"/>
+    <bitmap id="tangerine.stream.orange.active" file="thinger.png" x="64" y="0" w="32" h="32" gammagroup="Thinger icons"/>
   </elements>
   <groupdef id="tangerine.stream.thinger" name="Tangerine Stream" default_w="36" default_h="34">
     <button id="tangerine.stream.button" x="2" y="1" w="32" h="32"
-            image="tangerine.stream.orange" nocontextmenu="1" tooltip="Tangerine Stream (right-click for server setup)"/>
+            image="tangerine.stream.orange" nocontextmenu="1"/>
   </groupdef>
   <groupdef id="tangerine.stream.499g.thinger.contents">
     <group id="wasabi.window" fitparent="1"/>
