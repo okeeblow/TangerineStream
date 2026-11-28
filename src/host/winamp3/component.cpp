@@ -235,7 +235,7 @@ void stop() {
     profiles.reset();
 }
 
-void start() {
+void connectControls() {
     if (catalogWindow || !host) return;
     WNDCLASSW type{};
     type.hInstance = module;
@@ -247,8 +247,14 @@ void start() {
         UnregisterClassW(windowClass, module);
         return;
     }
+    connectThinger(catalogWindow, attachButtons, showLibrary, showSetup);
+}
+
+void start() {
+    connectControls();
+    if (!catalogWindow) return;
     try {
-        connectThinger(catalogWindow, attachButtons, showLibrary, showSetup);
+        attachThingerButtons();
         if (!profiles) profiles = std::make_unique<Profiles>(profile);
         profilesChanged();
     } catch (const std::exception& error) { std::ofstream(profile / L"Refresh status.txt") << error.what(); }
@@ -277,9 +283,13 @@ class TangerineComponent final : public WaComponent {
             break;
         case ONNOTIFY:
             if (count && *static_cast<int*>(params[0]) == WAC_NOTIFY_BEFORELOADINGSKINELEMENTS && !profile.empty()) {
+                // The player can display the Thinger before the playlist service reaches ONAPPRUNNING.
+                connectControls();
                 try { tangerine::winamp3::loadThingerSkin(module, profile); }
                 catch (const std::exception&) { }
             }
+            if (count && *static_cast<int*>(params[0]) == WAC_NOTIFY_SKINGUILOADED)
+                attachThingerButtons();
             // The Playlist Editor restores saved playlists at this run level.
             if (count >= 2 && *static_cast<int*>(params[0]) == WAC_NOTIFY_SERVICE_NOTIFY) {
                 const auto event = *static_cast<int*>(params[1]);
