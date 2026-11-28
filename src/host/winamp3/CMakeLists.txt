@@ -6,7 +6,8 @@ set(sdk_sources "${wasabi_sdk}/bfc/rootwnd.cpp"
 set_property(SOURCE sampler.rc PROPERTY OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/skin.xml" "${CMAKE_CURRENT_SOURCE_DIR}/thinger.png"
     "${CMAKE_CURRENT_SOURCE_DIR}/thinger-normal.xml" "${CMAKE_CURRENT_SOURCE_DIR}/thinger-fullsize.xml")
-add_library(tangerinestream_wac MODULE component.cpp catalog.cpp profiles.cpp library_sources.cpp setup.cpp thinger.cpp sampler.rc
+set(component_sources component.cpp library_sources.cpp source_selection.cpp setup.cpp thinger.cpp)
+add_library(tangerinestream_wac MODULE ${component_sources} catalog.cpp profiles.cpp sampler.rc
     "${PROJECT_SOURCE_DIR}/src/network/server.cpp" "${PROJECT_SOURCE_DIR}/src/storage/store.cpp" ${sdk_sources})
 set_target_properties(tangerinestream_wac PROPERTIES
     PREFIX "" OUTPUT_NAME "tangerinestream" SUFFIX ".wac"
@@ -21,9 +22,9 @@ target_link_libraries(tangerinestream_wac PRIVATE
     simdjson::simdjson uriparser::uriparser tangerine_migrations winhttp crypt32 bcrypt ole32 advapi32 comctl32 gdi32)
 
 # The build 488 SDK predates C++17.
-set_property(SOURCE component.cpp library_sources.cpp setup.cpp thinger.cpp ${sdk_sources} APPEND PROPERTY COMPILE_DEFINITIONS WASABIDLLEXPORT=)
+set_property(SOURCE ${component_sources} ${sdk_sources} APPEND PROPERTY COMPILE_DEFINITIONS WASABIDLLEXPORT=)
 if(MINGW)
-    set_property(SOURCE component.cpp library_sources.cpp setup.cpp thinger.cpp ${sdk_sources} APPEND PROPERTY COMPILE_OPTIONS -fpermissive -fno-operator-names)
+    set_property(SOURCE ${component_sources} ${sdk_sources} APPEND PROPERTY COMPILE_OPTIONS -fpermissive -fno-operator-names)
     target_link_options(tangerinestream_wac PRIVATE -static -static-libgcc -static-libstdc++)
 elseif(MSVC)
     set_property(TARGET tangerinestream_wac PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

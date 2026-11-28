@@ -2,6 +2,7 @@
 #include "network/server.hpp"
 
 #include <wincred.h>
+#include <algorithm>
 #include <cstring>
 #include <iterator>
 
@@ -73,7 +74,19 @@ void Profiles::importPreview() {
         throw Error("Could not record the imported preview account.");
 }
 
-Id Profiles::save(Server server) {
+bool Profiles::enabled(Id id) const {
+    const auto ini = directory_ / L"Settings" / L"servers.ini";
+    return GetPrivateProfileIntW(L"enabled", std::to_wstring(id).c_str(), TRUE, ini.c_str()) != 0;
+}
+
+std::vector<Server> Profiles::enabledServers() {
+    auto servers = list();
+    servers.erase(std::remove_if(servers.begin(), servers.end(),
+        [this](const Server& server) { return !enabled(server.id); }), servers.end());
+    return servers;
+}
+
+Id Profiles::save(Server server, bool enable) {
     if (server.name.empty() || server.user.empty()) throw Error("Enter a display name and username.");
     server.url = normalizeUrl(std::move(server.url));
     std::vector<Id> removed;
@@ -90,7 +103,13 @@ Id Profiles::save(Server server) {
     }
     std::vector<Server> edited{std::move(server)};
     store_.saveProfiles(edited, store_.rollingMiB(), false, removed);
-    return edited.front().id;
+    const Id id = edited.front().id;
+    if (enabled(id) != enable) {
+        const auto ini = directory_ / L"Settings" / L"servers.ini";
+        if (!WritePrivateProfileStringW(L"enabled", std::to_wstring(id).c_str(), enable ? nullptr : L"0", ini.c_str()))
+            throw Error("The login was saved. Could not save the Enabled setting.");
+    }
+    return id;
 }
 
 void Profiles::remove(Id id) {

@@ -1,6 +1,7 @@
 #include "catalog.hpp"
 #include "library_sources.hpp"
 #include "setup.hpp"
+#include "source_selection.hpp"
 #include "thinger.hpp"
 #include "tangerine_product.h"
 
@@ -28,6 +29,7 @@ constexpr UINT attachButtons = WM_APP + 2;
 constexpr UINT showLibrary = WM_APP + 3;
 constexpr UINT showSetup = WM_APP + 4;
 constexpr UINT_PTR restoreLibrary = 1;
+constexpr UINT_PTR selectSources = 2;
 static_assert(WA_COMPONENT_VERSION == 7 && sizeof(void*) == 4, "Winamp3 uses the x86 ABI 7 component interface");
 
 HINSTANCE module = nullptr;
@@ -42,6 +44,7 @@ bool refreshPending = false;
 RootWnd* closingLibrary = nullptr;
 HWND setupFrame = nullptr, setupFocus = nullptr;
 ULONGLONG libraryCloseDeadline = 0;
+ULONGLONG sourceSelectionDeadline = 0;
 
 RootWnd* libraryWindow() {
     if (host->skinwnd_getNumByGuid(libraryWindowId)) return host->skinwnd_enumByGuid(libraryWindowId, 0);
@@ -56,14 +59,16 @@ RootWnd* libraryWindow() {
     return window;
 }
 
-void openLibrary() {
-    if (auto* window = libraryWindow()) {
+RootWnd* openLibrary() {
+    auto* window = libraryWindow();
+    if (window) {
         auto* frame = window->getDesktopParent();
         if (!frame) frame = window;
         frame->setVisible(TRUE);
         frame->bringToFront();
         frame->setFocus();
     }
+    return window;
 }
 
 void addToLibrary(const SamplerTrack& track) {
@@ -137,7 +142,7 @@ void refreshCatalog() {
     }
     stopping = false;
     refreshPending = false;
-    worker = std::thread([servers = profiles->list(), window = catalogWindow] {
+    worker = std::thread([servers = profiles->enabledServers(), window = catalogWindow] {
         std::string failures;
         for (const auto& server : servers) {
             if (stopping) break;
@@ -160,6 +165,8 @@ void refreshCatalog() {
 }
 
 void profilesChanged() {
+    KillTimer(catalogWindow, selectSources);
+    detachSourceSelection(true);
     if (updateLibrarySources(host, *profiles) && host->main_getBuildNumber() == 488) {
         // Build 488's object directory sends no change events to an open library.
         if (host->skinwnd_getNumByGuid(libraryWindowId)) {
@@ -188,8 +195,33 @@ LRESULT CALLBACK receiveCatalog(HWND window, UINT message, WPARAM wparam, LPARAM
             if (refreshPending) refreshCatalog();
             break;
         case attachButtons: attachThingerButtons(); break;
-        case showLibrary: openLibrary(); break;
+        case showLibrary:
+            if (!profiles) profiles = std::make_unique<Profiles>(profile);
+            if (!profiles->enabledServers().empty()) {
+                updateLibrarySources(host, *profiles);
+                auto* library = openLibrary();
+                if (library && (closingLibrary || !selectEnabledLibrarySources(host, library))) {
+                    sourceSelectionDeadline = GetTickCount64() + 1500;
+                    SetTimer(window, selectSources, 60, nullptr);
+                }
+                break;
+            }
+            [[fallthrough]];
+        case showSetup:
+            KillTimer(window, selectSources);
+            if (!profiles) profiles = std::make_unique<Profiles>(profile);
+            openServerSetup(host, module, *profiles, profilesChanged);
+            break;
         case WM_TIMER: {
+            if (wparam == selectSources) {
+                bool finished = GetTickCount64() >= sourceSelectionDeadline;
+                if (!closingLibrary) {
+                    auto* library = host->skinwnd_getNumByGuid(libraryWindowId) ? host->skinwnd_enumByGuid(libraryWindowId, 0) : nullptr;
+                    finished |= !library || selectEnabledLibrarySources(host, library);
+                }
+                if (finished) KillTimer(window, selectSources);
+                break;
+            }
             if (wparam != restoreLibrary) return DefWindowProcW(window, message, wparam, lparam);
             if (GetTickCount64() < libraryCloseDeadline && host->skinwnd_getNumByGuid(libraryWindowId) &&
                 host->skinwnd_enumByGuid(libraryWindowId, 0) == closingLibrary) break;
@@ -203,14 +235,10 @@ LRESULT CALLBACK receiveCatalog(HWND window, UINT message, WPARAM wparam, LPARAM
             }
             break;
         }
-        case showSetup:
-            if (!profiles) profiles = std::make_unique<Profiles>(profile);
-            openServerSetup(host, module, *profiles, profilesChanged);
-            break;
         default: return DefWindowProcW(window, message, wparam, lparam);
         }
     } catch (const std::exception& error) {
-        if (message == showSetup)
+        if (message == showSetup || message == showLibrary)
             MessageBoxW(host->main_getRootWnd()->gethWnd(), tangerine::wide(error.what()).c_str(),
                         L"Tangerine Stream server setup", MB_OK | MB_ICONERROR);
     }
@@ -223,6 +251,7 @@ void stop() {
     completedTracks.clear();
     if (catalogWindow) {
         KillTimer(catalogWindow, restoreLibrary);
+        KillTimer(catalogWindow, selectSources);
         closingLibrary = nullptr;
         disconnectThinger();
         closeServerSetup();
