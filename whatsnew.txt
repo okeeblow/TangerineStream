@@ -1,3 +1,6 @@
+Tangerine Stream 0.61 (November 28th, 2026):
+* Winamp3 album sampler!
+
 Tangerine Stream 0.60 (November 28th, 2026):
 * Winamp 2.9x Media Library support, skins and all
 * fixed a startup crash restoring a skinned library view
