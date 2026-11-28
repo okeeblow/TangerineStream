@@ -20,10 +20,12 @@ if /i "%~1"=="msys2" (
 ) else if /i "%~1"=="--screenshot-host" (
     set "ts_screenshots=ON"
     set "ts_target=screenshot-host"
+) else if /i "%~1"=="--winamp3" (
+    set "ts_target=tangerinestream_wac"
 ) else if /i "%~1"=="--no-pause" (
     set "ts_no_pause=1"
 ) else (
-    echo Usage: %~nx0 [msys2^|vs] [--install] [--screenshots^|--screenshot-host] [--no-pause]
+    echo Usage: %~nx0 [msys2^|vs] [--install^|--winamp3] [--screenshots^|--screenshot-host] [--no-pause]
     goto finish
 )
 shift

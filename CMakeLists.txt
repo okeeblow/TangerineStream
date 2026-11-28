@@ -11,7 +11,7 @@ HunterGate(
     SHA1 6498c5d0dec25d7fffb2b0574ebaf265179b894d
     LOCAL
 )
-project(ml_tangerinestream VERSION 0.60 LANGUAGES C CXX RC)
+project(ml_tangerinestream VERSION 0.61 LANGUAGES C CXX RC)
 set(TANGERINE_PRODUCT_NAME "Tangerine Stream")
 # Use decimal fields in VERSIONINFO. Each extra six after .66 is one revision.
 string(SUBSTRING "${PROJECT_VERSION_MINOR}" 0 2 release_minor)
@@ -163,6 +163,10 @@ foreach(target IN ITEMS in_tangerinestream ml_tangerinestream)
 endforeach()
 target_link_libraries(ml_tangerinestream PRIVATE
     date::date simdjson::simdjson uriparser::uriparser tangerine_migrations comctl32 winhttp crypt32 bcrypt windowscodecs ole32 gdi32 uuid uxtheme)
+
+if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+    add_subdirectory(src/host/winamp3 EXCLUDE_FROM_ALL)
+endif()
 
 if(TANGERINE_SCREENSHOTS)
     add_subdirectory(tools/screenshots)
