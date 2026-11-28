@@ -154,13 +154,33 @@ struct SearchResult {
     double seconds = 0;
 };
 
+struct AlbumResultTracks {
+    std::shared_ptr<const BrowsePage> source;
+    std::optional<std::vector<int>> selectedRows;
+
+    size_t size() const { return selectedRows ? selectedRows->size() : source->tracks.size(); }
+    const Track& at(size_t index) const { return source->tracks[selectedRows ? (*selectedRows)[index] : index]; }
+};
+
 struct ViewDetails {
     ViewProjection projection;
-    std::vector<Track> preview;
+    std::shared_ptr<const AlbumResultTracks> preview;
+    std::vector<size_t> previewOrder;
+    std::string previewSort;
     std::optional<std::map<Id, std::string>> cacheChanges;
     std::string error;
-    bool albumPreview = false;
 };
+ViewDetails orderedPreview(std::shared_ptr<const AlbumResultTracks> tracks, const std::string& setting) {
+    ViewDetails result;
+    result.preview = std::move(tracks);
+    result.previewSort = setting;
+    if (!setting.empty()) {
+        const auto sort = savedSort(BrowseKind::albumTracks, setting, defaultSort(BrowseKind::playlistTracks));
+        const auto& selection = result.preview->selectedRows;
+        result.previewOrder = sortIndices(result.preview->source->tracks, sort, sort.descending, selection ? &*selection : nullptr);
+    }
+    return result;
+}
 using ViewTask = std::function<ViewDetails(const std::function<bool()>&)>;
 
 struct Playing {
@@ -484,11 +504,15 @@ int inputQuery(InputRequest request, const wchar_t* filename, const wchar_t* fie
 
 
 std::vector<Track> App::albumTracks(Id server, const BrowseLocation& album, bool downloadedOnly) {
+    auto inReleaseOrder = [&](std::vector<Track> tracks) {
+        if (album.kind == BrowseKind::albumTracks) sortRows(tracks, defaultSort(album.kind), false);
+        return tracks;
+    };
     if (store.networkAvailable(server) && !localLocation(album)) {
         try {
             auto page = http.connect(store.server(server))->browse(album, {}, 0);
             store.rememberPage(server, album, true, 0, page);
-            return std::move(page.tracks);
+            return inReleaseOrder(std::move(page.tracks));
         } catch (const ConnectionError&) { store.connectionFailed(server); }
     }
     std::vector<Track> downloaded;
@@ -496,7 +520,7 @@ std::vector<Track> App::albumTracks(Id server, const BrowseLocation& album, bool
         auto page = store.cachedPage(server, album, {}, offset);
         for (auto& track : page.tracks)
             if (!downloadedOnly || track.bytes > 0) downloaded.push_back(std::move(track));
-        if (!page.more) return downloaded;
+        if (!page.more) return inReleaseOrder(std::move(downloaded));
     }
 }
 
@@ -1359,7 +1383,7 @@ public:
     void receiveDetails(ViewDetails result);
     void filterSelectionChanged(int pane);
     void updatePreview();
-    void saveOptions() { app->store.saveViewSettings(location.kind, writeViewOptions(options)); }
+    void saveOptions() { app->store.saveViewSettings(location.kind, writeViewOptions(location.kind, options)); }
     void displayOther(NMLVDISPINFOW& display);
     void filterEvent(int pane) {
         if (!fillingFilters && filtered()) PostMessageW(hwnd, filtersChanged, pane, 0);
@@ -1377,7 +1401,7 @@ public:
     void display(NMLVDISPINFOW& display);
     void activate(int index);
     void command(int id, int notification);
-    void sortColumn(int column);
+    void sortColumn(int column, bool preview = false);
     void refresh();
     void updateButtons();
     void queueSelectionUpdate() {
@@ -1458,8 +1482,9 @@ private:
     std::shared_ptr<const BrowsePage> projectionSource;
     ViewProjection projection;
     FilterSelection filterSelection;
-    std::vector<Track> previewTracks;
-    std::vector<int> localPreviewRows, previewSelection;
+    std::shared_ptr<const AlbumResultTracks> previewTracks;
+    std::vector<size_t> previewOrder;
+    std::vector<int> previewSelection;
     std::map<Id, std::string> cacheLabels;
     bool detailsPending = false;
     bool previewFocus = false, fillingFilters = false, projecting = false;
@@ -1513,10 +1538,15 @@ private:
         if (groupedAlbums()) return projection.albums[row].item;
         return filtered() ? projectionSource->items[projection.matches[row]] : items[row];
     }
-    int previewCount() const { return static_cast<int>(groupedAlbums() ? localPreviewRows.size() : previewTracks.size()); }
-    const Track& previewAt(int row) const {
-        return groupedAlbums() ? projectionSource->tracks[localPreviewRows[row]] : previewTracks[row];
+    int previewCount() const { return previewTracks ? static_cast<int>(previewTracks->size()) : 0; }
+    size_t previewIndex(int row) const { return previewOrder.empty() ? static_cast<size_t>(row) : previewOrder[row]; }
+    const Track& previewAt(int row) const { return previewTracks->at(previewIndex(row)); }
+    SortChoice previewSort() const {
+        const bool playlist = location.kind == BrowseKind::playlists || location.kind == BrowseKind::playlistTracks;
+        return savedSort(BrowseKind::albumTracks, options.previewSort,
+                         defaultSort(playlist ? BrowseKind::playlistTracks : BrowseKind::albumTracks));
     }
+    void reorderPreview(std::shared_ptr<const AlbumResultTracks> rows);
     const BrowseLocation* albumAt(int index) const {
         if (showTracks() || index < 0 || index >= rowCount()) return nullptr;
         const auto& target = itemAt(index).target;
@@ -1631,16 +1661,9 @@ void View::resetContent() {
         return;
     }
     options = readViewOptions(location.kind, app->store.viewSettings(location.kind), app->store.textCatalog());
-    order = defaultSort(sourceKind());
-    descending = order.descending;
     auto saved = sourceKind() == location.kind ? app->store.browseOrder(location.kind) : options.trackSort;
-    for (const auto& choice : sortChoices(sourceKind())) {
-        if (!saved.empty() && saved.compare(1, saved.npos, choice.key) == 0) {
-            order = choice;
-            descending = saved.front() == '-';
-            break;
-        }
-    }
+    order = savedSort(sourceKind(), saved, defaultSort(location.kind, trackView(sourceKind())));
+    descending = order.descending;
     const Id scope = location.server ? location.server : (treeServer ? treeServer : app->filterServer);
     if (scope) currentServer = scope;
     else if (!servers.empty()) currentServer = servers.front().id;
@@ -1793,13 +1816,23 @@ void View::chooseOrder(SortChoice choice, bool reverse) {
     else applyOrder();
 }
 
-void View::sortColumn(int column) {
-    const auto& keys = showTracks() ? options.trackColumns : options.itemColumns;
+void View::sortColumn(int column, bool preview) {
+    const auto& keys = preview || showTracks() ? options.trackColumns : options.itemColumns;
     if (column < 0 || static_cast<size_t>(column) >= keys.size()) return;
-    const std::string_view key = showTiles() && !options.coverDetails ? std::string_view{"name"} : std::string_view{keys[column]};
-    const auto& choices = sortChoices(sourceKind());
+    const std::string_view key = !preview && showTiles() && !options.coverDetails ? std::string_view{"name"} : std::string_view{keys[column]};
+    const auto& choices = sortChoices(preview ? BrowseKind::albumTracks : sourceKind());
     auto it = std::find_if(choices.begin(), choices.end(), [&](const SortChoice& choice) { return choice.key == key; });
-    if (it != choices.end()) chooseOrder(*it, key == order.key ? !descending : it->descending);
+    if (it == choices.end()) return;
+    if (!preview) {
+        chooseOrder(*it, key == order.key ? !descending : it->descending);
+        return;
+    }
+    const auto previous = previewSort();
+    const bool reverse = key == previous.key ? !previous.descending : it->descending;
+    options.previewSort = std::string(reverse ? "-" : "+") + it->key;
+    saveOptions();
+    setColumns();
+    if (previewTracks && !projecting) reorderPreview(previewTracks);
 }
 
 void View::applyOrder() {
@@ -1945,9 +1978,31 @@ void View::receiveDetails(ViewDetails result) {
         if (filtered() && std::find(options.filters.begin(), options.filters.end(), "cache") != options.filters.end()) project();
         return;
     }
-    if (result.albumPreview) {
+    if (result.preview) {
+        if (result.previewSort != options.previewSort) {
+            reorderPreview(std::move(result.preview));
+            return;
+        }
+        auto control = GetDlgItem(hwnd, IDC_RESULTS);
+        std::map<size_t, UINT> selection;
+        if (result.preview == previewTracks) {
+            const int focused = ListView_GetNextItem(control, -1, LVNI_FOCUSED);
+            if (focused >= 0) selection[previewIndex(focused)] = LVIS_FOCUSED;
+            for (int row = ListView_GetNextItem(control, -1, LVNI_SELECTED); row >= 0;
+                 row = ListView_GetNextItem(control, row, LVNI_SELECTED))
+                selection[previewIndex(row)] |= LVIS_SELECTED;
+            if (!selection.empty()) ListView_SetItemState(control, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+        }
         previewTracks = std::move(result.preview);
+        previewOrder = std::move(result.previewOrder);
         previewCountChanged();
+        for (int row = 0; !selection.empty() && row < previewCount(); ++row) {
+            auto it = selection.find(previewIndex(row));
+            if (it == selection.end()) continue;
+            ListView_SetItemState(control, row, it->second, LVIS_SELECTED | LVIS_FOCUSED);
+            if (it->second & LVIS_FOCUSED) ListView_EnsureVisible(control, row, FALSE);
+            selection.erase(it);
+        }
         updateSelection();
         return;
     }
@@ -2013,8 +2068,8 @@ void View::receiveDetails(ViewDetails result) {
 void View::clearPreview() {
     previewSelection.clear();
     ListView_SetItemCount(GetDlgItem(hwnd, IDC_RESULTS), 0);
-    previewTracks.clear();
-    localPreviewRows.clear();
+    previewTracks.reset();
+    previewOrder.clear();
     previewFocus = false;
 }
 void View::previewCountChanged() {
@@ -2023,8 +2078,14 @@ void View::previewCountChanged() {
     InvalidateRect(control, nullptr, FALSE);
     resizeColumns();
 }
+void View::reorderPreview(std::shared_ptr<const AlbumResultTracks> rows) {
+    detailsPending = true;
+    app->submitDetails(hwnd, [rows = std::move(rows), setting = options.previewSort](const auto&) {
+        return orderedPreview(rows, setting);
+    });
+}
 void View::updatePreview() {
-    if (!hasPreview()) return;
+    if (!hasPreview() || projecting) return;
     std::vector<int> selected;
     for (int i = ListView_GetNextItem(list, -1, LVNI_SELECTED); i >= 0 && i < rowCount();
          i = ListView_GetNextItem(list, i, LVNI_SELECTED)) selected.push_back(i);
@@ -2032,29 +2093,33 @@ void View::updatePreview() {
     clearPreview();
     previewSelection = selected;
     if (groupedAlbums()) {
+        auto preview = std::make_shared<AlbumResultTracks>();
+        preview->source = projectionSource;
+        auto& selectedRows = preview->selectedRows.emplace();
         for (int i : selected) {
             const auto& rows = projection.albums[i].rows;
-            localPreviewRows.insert(localPreviewRows.end(), rows.begin(), rows.end());
+            selectedRows.insert(selectedRows.end(), rows.begin(), rows.end());
         }
-        previewCountChanged();
+        reorderPreview(std::move(preview));
         return;
     }
     std::vector<BrowseLocation> targets;
     for (int i : selected) {
-        auto& target = itemAt(i).target;
+        const auto& target = itemAt(i).target;
         if (target.kind == BrowseKind::albumTracks || target.kind == BrowseKind::song || target.kind == BrowseKind::playlistTracks)
             targets.push_back(target);
     }
     detailsPending = true;
-    app->submitDetails(hwnd, [targets = std::move(targets), owner = app.get()](const auto& cancelled) {
-        ViewDetails result;
-        result.albumPreview = true;
+    app->submitDetails(hwnd, [targets = std::move(targets), setting = options.previewSort, owner = app.get()](const auto& cancelled) {
+        auto page = std::make_shared<BrowsePage>();
         for (auto& target : targets) {
-            if (cancelled()) break;
+            if (cancelled()) return ViewDetails{};
             auto rows = owner->albumTracks(target.server, target, false);
-            std::move(rows.begin(), rows.end(), std::back_inserter(result.preview));
+            std::move(rows.begin(), rows.end(), std::back_inserter(page->tracks));
         }
-        return result;
+        auto preview = std::make_shared<AlbumResultTracks>();
+        preview->source = std::move(page);
+        return orderedPreview(std::move(preview), setting);
     });
 }
 
@@ -2354,7 +2419,7 @@ void View::back() {
 void View::updateSelection() {
     selectionPending = false;
     const auto started = Clock::now();
-    if (hasPreview() && !previewFocus) updatePreview();
+    if (hasPreview()) updatePreview();
     const bool preview = hasPreview() && previewFocus;
     HWND active = preview ? GetDlgItem(hwnd, IDC_RESULTS) : list;
     const int total = preview ? previewCount() : rowCount();
@@ -2739,7 +2804,8 @@ void View::configureView(int id) {
         auto kind = songs ? BrowseKind::tracks : groupedAlbums() ? BrowseKind::albums : location.kind;
         if (!editLibraryColumns(host, hwnd, id == IDC_COVER_COLUMNS ? L"Edit Album Art Columns" :
             hasPreview() || filtered() ? L"Edit Results Columns" : L"Edit View Columns",
-            viewFields(kind), defaultColumns(kind), songs ? next.trackColumns : next.itemColumns)) return;
+            viewFields(kind), songs ? defaultTrackColumns(location.kind, options.mode) : defaultColumns(kind),
+            songs ? next.trackColumns : next.itemColumns)) return;
     } else if (id >= IDC_EDIT_FILTER_FIRST && id < IDC_EDIT_FILTER_FIRST + 3) {
         size_t pane = id - IDC_EDIT_FILTER_FIRST;
         if (pane >= next.filters.size()) return;
@@ -2764,6 +2830,8 @@ void View::configureView(int id) {
     }
     const bool newPreset = next.musicPreset != options.musicPreset;
     const bool reload = next.mode != options.mode || newPreset;
+    if (next.mode != options.mode && next.trackColumns == defaultTrackColumns(location.kind, options.mode))
+        next.trackColumns = defaultTrackColumns(location.kind, next.mode);
     if (next.mode != options.mode && next.mode == ViewMode::covers) next.albumArt = true;
     const auto previousSource = sourceKind();
     auto previousRows = projectionSource;
@@ -2805,7 +2873,7 @@ void View::configureView(int id) {
     else {
         if (wasPreview && !hasPreview()) {
             clearPreview();
-            if (!groupedAlbums()) { app->submitDetails(hwnd, {}); detailsPending = false; }
+            if (!projecting) { app->submitDetails(hwnd, {}); detailsPending = false; }
         }
         if (refilter) {
             filterSelection = {};
@@ -2999,9 +3067,17 @@ void View::setColumns() {
     const auto keys = showTiles() && !options.coverDetails ? std::vector<std::string>{"name"} :
         (showTracks() ? options.trackColumns : options.itemColumns);
     header(list, viewFields(kind), keys);
-    const auto sorted = std::find(keys.begin(), keys.end(), order.key);
-    MLSkinnedListView_DisplaySort(list, sorted == keys.end() ? -1 : static_cast<int>(sorted - keys.begin()), !descending);
-    if (hasPreview()) header(GetDlgItem(hwnd, IDC_RESULTS), viewFields(BrowseKind::tracks), options.trackColumns);
+    auto markSort = [](HWND control, const std::vector<std::string>& columns, const char* key, bool reverse) {
+        const auto sorted = std::find(columns.begin(), columns.end(), key);
+        MLSkinnedListView_DisplaySort(control, sorted == columns.end() ? -1 : static_cast<int>(sorted - columns.begin()), !reverse);
+    };
+    markSort(list, keys, order.key, descending);
+    if (hasPreview()) {
+        auto results = GetDlgItem(hwnd, IDC_RESULTS);
+        header(results, viewFields(BrowseKind::tracks), options.trackColumns);
+        const auto sort = previewSort();
+        markSort(results, options.trackColumns, sort.key, sort.descending);
+    }
     if (filtered()) {
         auto fields = filterFields(location.kind);
         for (size_t i = 0; i < options.filters.size(); ++i) {
@@ -3115,6 +3191,7 @@ INT_PTR CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             if (notification->idFrom == IDC_RESULTS || (notification->idFrom >= IDC_FILTER_FIRST && notification->idFrom <= IDC_FILTER_THIRD)) {
                 if (notification->code == LVN_GETDISPINFOW) { view->displayOther(*reinterpret_cast<NMLVDISPINFOW*>(l)); return TRUE; }
                 if (notification->idFrom == IDC_RESULTS) {
+                    if (notification->code == LVN_COLUMNCLICK) { view->sortColumn(reinterpret_cast<NMLISTVIEW*>(l)->iSubItem, true); return TRUE; }
                     if (notification->code == LVN_BEGINDRAG) { view->beginDrag(*reinterpret_cast<NMLISTVIEW*>(l)); return TRUE; }
                     if (notification->code == NM_SETFOCUS) view->focusResults(true);
                     if (notification->code == LVN_ITEMCHANGED || notification->code == LVN_ODSTATECHANGED) view->queueSelectionUpdate();
