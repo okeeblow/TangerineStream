@@ -1,4 +1,7 @@
 #include "catalog.hpp"
+#include "library_sources.hpp"
+#include "setup.hpp"
+#include "thinger.hpp"
 #include "tangerine_product.h"
 
 #include <cstring>
@@ -17,11 +20,15 @@
 #include "bfc/rootwnd.h"
 
 namespace {
-using tangerine::winamp3::SamplerTrack;
+using namespace tangerine::winamp3;
 constexpr GUID componentId{0xe5325f6c, 0x524f, 0x4dc6, {0x86, 0xdb, 0xcf, 0xd5, 0xe4, 0xa8, 0xaf, 0xc7}};
 constexpr GUID libraryWindowId{0x6b0edf80, 0xc9a5, 0x11d3, {0x9f, 0x26, 0x00, 0xc0, 0x4f, 0x39, 0xff, 0xc6}};
 constexpr wchar_t windowClass[] = L"TangerineStreamWasabi";
 constexpr UINT catalogReady = WM_APP + 1;
+constexpr UINT attachButtons = WM_APP + 2;
+constexpr UINT showLibrary = WM_APP + 3;
+constexpr UINT showSetup = WM_APP + 4;
+constexpr UINT_PTR restoreLibrary = 1;
 static_assert(WA_COMPONENT_VERSION == 7 && sizeof(void*) == 4, "Winamp3 uses the x86 ABI 7 component interface");
 
 HINSTANCE module = nullptr;
@@ -30,6 +37,35 @@ HWND catalogWindow = nullptr;
 std::thread worker;
 std::atomic_bool stopping{false};
 std::vector<SamplerTrack> completedTracks;
+std::filesystem::path profile;
+std::unique_ptr<Profiles> profiles;
+bool refreshPending = false;
+RootWnd* closingLibrary = nullptr;
+HWND setupFrame = nullptr, setupFocus = nullptr;
+ULONGLONG libraryCloseDeadline = 0;
+
+RootWnd* libraryWindow() {
+    if (host->skinwnd_getNumByGuid(libraryWindowId)) return host->skinwnd_enumByGuid(libraryWindowId, 0);
+    GUID id = libraryWindowId;
+    const char* container = nullptr;
+    int flags = 0, transient = 0, hidden = 0;
+    RECT* animation = nullptr;
+    int* created = nullptr; // Optional output added in WasabiPlayer 499g.
+    void* args[] = {&id, &container, &flags, &animation, &transient, &hidden, &created};
+    RootWnd* window = nullptr;
+    host->_dispatch(ComponentAPI::SKINWND_CREATEBYGUID, &window, args, 7);
+    return window;
+}
+
+void openLibrary() {
+    if (auto* window = libraryWindow()) {
+        auto* frame = window->getDesktopParent();
+        if (!frame) frame = window;
+        frame->setVisible(TRUE);
+        frame->bringToFront();
+        frame->setFocus();
+    }
+}
 
 void addToLibrary(const SamplerTrack& track) {
     const auto* file = track.playstring.c_str();
@@ -86,36 +122,100 @@ void publish(const std::vector<SamplerTrack>& tracks) {
     }
     if (creating) {
         directory->setAutoSave(handle, TRUE);
-        directory->setCurrentlyOpen(handle);
-        playlist->setCurrent(0);
-        // The toggle call has the same signature in both ABI 7 hosts.
-        if (!host->skinwnd_getNumByGuid(libraryWindowId)) host->skinwnd_toggleByGuid(libraryWindowId);
+        if (host->core_getStatus(0) == 0) {
+            directory->setCurrentlyOpen(handle);
+            playlist->setCurrent(0);
+        }
+        libraryWindow();
     }
+}
+
+void refreshCatalog() {
+    if (worker.joinable()) {
+        stopping = true;
+        refreshPending = true;
+        return;
+    }
+    stopping = false;
+    refreshPending = false;
+    worker = std::thread([servers = profiles->list(), window = catalogWindow] {
+        std::string failures;
+        for (const auto& server : servers) {
+            if (stopping) break;
+            try {
+                cacheAlbumSampler(profiles->connection(server.id), profiles->musicDirectory(server.id),
+                                  profiles->albumSelection(server.id), stopping, completedTracks);
+            } catch (const std::exception&) {
+                failures += server.name + ": Could not refresh the album sampler. Check your connection and server setup.\n";
+            }
+        }
+        const auto status = profile / L"Refresh status.txt";
+        if (!stopping) {
+            if (failures.empty()) {
+                std::error_code ignored;
+                std::filesystem::remove(status, ignored);
+            } else std::ofstream(status) << failures;
+        }
+        PostMessageW(window, catalogReady, 0, 0);
+    });
+}
+
+void profilesChanged() {
+    if (updateLibrarySources(host, *profiles) && host->main_getBuildNumber() == 488) {
+        // Build 488's object directory sends no change events to an open library.
+        if (host->skinwnd_getNumByGuid(libraryWindowId)) {
+            auto* panel = host->skinwnd_enumByGuid(libraryWindowId, 0);
+            if (panel && !closingLibrary) {
+                closingLibrary = panel;
+                setupFrame = GetActiveWindow();
+                setupFocus = GetFocus();
+                libraryCloseDeadline = GetTickCount64() + 1500;
+                host->skinwnd_destroy(panel);
+                SetTimer(catalogWindow, restoreLibrary, 60, nullptr);
+            }
+        }
+    }
+    refreshCatalog();
 }
 
 LRESULT CALLBACK receiveCatalog(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
-    if (message != catalogReady) return DefWindowProcW(window, message, wparam, lparam);
-    if (worker.joinable()) {
-        worker.join();
-        if (host && !stopping) publish(completedTracks);
-        completedTracks.clear();
+    try {
+        switch (message) {
+        case catalogReady:
+            if (!worker.joinable()) break;
+            worker.join();
+            if (!refreshPending && !stopping) publish(completedTracks);
+            completedTracks.clear();
+            if (refreshPending) refreshCatalog();
+            break;
+        case attachButtons: attachThingerButtons(); break;
+        case showLibrary: openLibrary(); break;
+        case WM_TIMER: {
+            if (wparam != restoreLibrary) return DefWindowProcW(window, message, wparam, lparam);
+            if (GetTickCount64() < libraryCloseDeadline && host->skinwnd_getNumByGuid(libraryWindowId) &&
+                host->skinwnd_enumByGuid(libraryWindowId, 0) == closingLibrary) break;
+            KillTimer(window, restoreLibrary);
+            closingLibrary = nullptr;
+            const bool editing = GetActiveWindow() == setupFrame && IsChild(setupFrame, setupFocus);
+            openLibrary();
+            if (editing) {
+                SetActiveWindow(setupFrame);
+                SetFocus(setupFocus);
+            }
+            break;
+        }
+        case showSetup:
+            if (!profiles) profiles = std::make_unique<Profiles>(profile);
+            openServerSetup(host, module, *profiles, profilesChanged);
+            break;
+        default: return DefWindowProcW(window, message, wparam, lparam);
+        }
+    } catch (const std::exception& error) {
+        if (message == showSetup)
+            MessageBoxW(host->main_getRootWnd()->gethWnd(), tangerine::wide(error.what()).c_str(),
+                        L"Tangerine Stream server setup", MB_OK | MB_ICONERROR);
     }
     return 0;
-}
-
-void refresh(const std::filesystem::path& profile, HWND window) {
-    auto status = profile / L"Refresh status.txt";
-    try {
-        tangerine::winamp3::cacheAlbumSampler(profile, stopping, completedTracks);
-        std::error_code ignored;
-        std::filesystem::remove(status, ignored);
-    } catch (const std::exception&) {
-        if (!stopping) {
-            std::ofstream(status) << "Could not finish the album sampler. Check preview.ini, the saved "
-                                     "Windows credential, and the server connection.\n";
-        }
-    }
-    if (!stopping) PostMessageW(window, catalogReady, 0, 0);
 }
 
 void stop() {
@@ -123,18 +223,20 @@ void stop() {
     if (worker.joinable()) worker.join();
     completedTracks.clear();
     if (catalogWindow) {
+        KillTimer(catalogWindow, restoreLibrary);
+        closingLibrary = nullptr;
+        disconnectThinger();
+        closeServerSetup();
         DestroyWindow(catalogWindow);
         catalogWindow = nullptr;
         UnregisterClassW(windowClass, module);
     }
+    if (host) releaseLibrarySources(host);
+    profiles.reset();
 }
 
 void start() {
     if (catalogWindow || !host) return;
-    wchar_t executable[32768];
-    const auto length = GetModuleFileNameW(nullptr, executable, std::size(executable));
-    if (!length || length == std::size(executable)) return;
-    auto profile = std::filesystem::path(executable).parent_path() / TS_PRODUCT_NAME_W;
     WNDCLASSW type{};
     type.hInstance = module;
     type.lpszClassName = windowClass;
@@ -145,12 +247,11 @@ void start() {
         UnregisterClassW(windowClass, module);
         return;
     }
-    stopping = false;
     try {
-        worker = std::thread(refresh, std::move(profile), catalogWindow);
-    } catch (const std::system_error&) {
-        stop();
-    }
+        connectThinger(catalogWindow, attachButtons, showLibrary, showSetup);
+        if (!profiles) profiles = std::make_unique<Profiles>(profile);
+        profilesChanged();
+    } catch (const std::exception& error) { std::ofstream(profile / L"Refresh status.txt") << error.what(); }
 }
 
 class TangerineComponent final : public WaComponent {
@@ -160,15 +261,38 @@ class TangerineComponent final : public WaComponent {
         case GETGUID: *static_cast<GUID*>(result) = componentId; break;
         case GETHINSTANCE: *static_cast<HINSTANCE*>(result) = module; break;
         case SETHINSTANCE: module = *static_cast<HINSTANCE*>(params[0]); break;
-        case REGISTERSERVICES: host = *static_cast<ComponentAPI**>(params[0]); break;
+        case REGISTERSERVICES: {
+            host = *static_cast<ComponentAPI**>(params[0]);
+            wchar_t executable[32768];
+            const auto size = GetModuleFileNameW(nullptr, executable, std::size(executable));
+            if (size && size < std::size(executable))
+                profile = std::filesystem::path(executable).parent_path() / TS_PRODUCT_NAME_W;
+            tangerine::winamp3::registerThinger(host);
+            break;
+        }
         case DEREGISTERSERVICES:
             stop();
+            tangerine::winamp3::unregisterThinger();
             host = nullptr;
             break;
         case ONNOTIFY:
+            if (count && *static_cast<int*>(params[0]) == WAC_NOTIFY_BEFORELOADINGSKINELEMENTS && !profile.empty()) {
+                try { tangerine::winamp3::loadThingerSkin(module, profile); }
+                catch (const std::exception&) { }
+            }
             // The Playlist Editor restores saved playlists at this run level.
-            if (count >= 2 && *static_cast<int*>(params[0]) == WAC_NOTIFY_SERVICE_NOTIFY &&
-                *static_cast<int*>(params[1]) == SvcNotify::ONAPPRUNNING) start();
+            if (count >= 2 && *static_cast<int*>(params[0]) == WAC_NOTIFY_SERVICE_NOTIFY) {
+                const auto event = *static_cast<int*>(params[1]);
+                if (event == SvcNotify::ONSTARTUP && !profiles) {
+                    // Build 488 reads the source directory when its library window is first created.
+                    try {
+                        profiles = std::make_unique<Profiles>(profile);
+                        updateLibrarySources(host, *profiles);
+                    } catch (const std::exception& error) { std::ofstream(profile / L"Refresh status.txt") << error.what(); }
+                }
+                if (event == SvcNotify::ONAPPRUNNING) start();
+                if (event == SvcNotify::ONSHUTDOWN) stop();
+            }
             *static_cast<int*>(result) = 0;
             break;
         case ONDESTROY: stop(); break;

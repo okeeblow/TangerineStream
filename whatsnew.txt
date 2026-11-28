@@ -1,3 +1,7 @@
+Tangerine Stream 0.64 (November 28th, 2026):
+* put Tangerine Stream in the Winamp3 Thinger
+* made the fruit work on a stock WasabiPlayer 499g install too
+
 Tangerine Stream 0.63 (November 28th, 2026):
 * experimental 64-bit build (the WACUP x64 preview still needs third-party plug-in support)
 
