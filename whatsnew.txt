@@ -1,3 +1,8 @@
+Tangerine Stream 0.60 (November 28th, 2026):
+* Winamp 2.9x Media Library support
+* fixed a startup crash restoring a skinned library view
+* fixed touchpad scrolling in skinned Winamp lists
+
 Tangerine Stream 0.55 (November 27th, 2026):
 * new Welcome page with an Add server button for an empty library
 
