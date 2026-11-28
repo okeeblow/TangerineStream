@@ -261,6 +261,10 @@ MediaMetadata mediaMetadata(const Json& node) {
     field("playCount", {"playCount"});
     field("albumCount", {"albumCount"});
     field("channels", {"channelCount", "channels"});
+    field("bit_rate_kbps", {"bitRate"});
+    field("sample_rate_hz", {"samplingRate", "sampleRate"});
+    field("bits_per_sample", {"bitDepth"});
+    field("path", {"path"});
     field("bpm", {"bpm"});
     field("comment", {"comment"});
     field("owner", {"owner", "ownerName"});
