@@ -11,6 +11,8 @@ Right-click the green fruit in the Thinger to add a server. Enter the name
 you want to see in the Media Library, the server URL, your username and
 your password. Click Save. An existing preview login carries over.
 
-Left-click the fruit to open the Media Library. Choose your server in the
-upper-left list, then double-click a song to play it. The sampler caches up
-to four tracks from each of three albums per server.
+Left-click the fruit to select all enabled servers in the Media Library.
+Double-click a song to play it. The sampler caches up to four tracks from
+each of three albums per enabled server. Clear Enabled in server setup to
+keep a saved login out of the selection and skip its refresh. If no servers
+are enabled, the fruit opens server setup.

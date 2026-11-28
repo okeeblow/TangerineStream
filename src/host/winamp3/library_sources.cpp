@@ -1,4 +1,5 @@
 #include "library_sources.hpp"
+#include "source_selection.hpp"
 #include "studio/api.h"
 #include "studio/services/svc_objectdir.h"
 #include <cstring>
@@ -6,7 +7,12 @@
 namespace tangerine::winamp3 {
 namespace {
 svc_objectDir* directory = nullptr;
-std::map<Id, ObjectHandle> entries;
+struct LibrarySource {
+    ObjectHandle handle;
+    SourceQuery source;
+    bool enabled;
+};
+std::map<Id, LibrarySource> entries;
 
 svc_objectDir* queryDirectory(ComponentAPI* host) {
     const auto type = svc_objectDir::getServiceType();
@@ -32,9 +38,13 @@ bool updateLibrarySources(ComponentAPI* host, Profiles& profiles) {
         configured.insert(server.id);
         auto existing = entries.find(server.id);
         if (existing != entries.end()) {
-            const char* label = directory->getObjectLabel(existing->second);
-            if (!label || server.name != label)
-                changed |= directory->setObjectLabel(existing->second, server.name.c_str()) != 0;
+            auto& entry = existing->second;
+            entry.enabled = profiles.enabled(server.id);
+            const char* label = directory->getObjectLabel(entry.handle);
+            if (!label || server.name != label) {
+                changed |= directory->setObjectLabel(entry.handle, server.name.c_str()) != 0;
+                entry.source.label = server.name;
+            }
             continue;
         }
         // A trailing separator keeps adjacent server directories distinct.
@@ -47,22 +57,30 @@ bool updateLibrarySources(ComponentAPI* host, Profiles& profiles) {
         query += '"';
         const auto handle = directory->insertObject(query.c_str(), server.name.c_str());
         if (handle != INVALID_OBJECT_HANDLE) {
-            entries.emplace(server.id, handle);
+            entries.emplace(server.id, LibrarySource{handle, {server.name, query}, profiles.enabled(server.id)});
             changed = true;
         }
     }
     for (auto it = entries.begin(); it != entries.end();) {
         if (configured.count(it->first)) { ++it; continue; }
-        directory->removeObject(it->second);
+        directory->removeObject(it->second.handle);
         it = entries.erase(it);
         changed = true;
     }
     return changed;
 }
 
+bool selectEnabledLibrarySources(ComponentAPI* host, RootWnd* library) {
+    std::vector<SourceQuery> enabled;
+    for (const auto& [id, entry] : entries)
+        if (entry.enabled) enabled.push_back(entry.source);
+    return selectSourceRows(host, library, enabled);
+}
+
 void releaseLibrarySources(ComponentAPI* host) {
+    detachSourceSelection();
     if (!directory) return;
-    for (const auto& entry : entries) directory->removeObject(entry.second);
+    for (const auto& entry : entries) directory->removeObject(entry.second.handle);
     entries.clear();
     host->service_release(directory);
     directory = nullptr;

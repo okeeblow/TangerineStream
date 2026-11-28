@@ -47,6 +47,7 @@ void display(const Server& server) {
     SetDlgItemTextW(form, IDC_ADDRESS, wide(server.url).c_str());
     SetDlgItemTextW(form, IDC_USERNAME, wide(server.user).c_str());
     SetDlgItemTextW(form, IDC_PASSWORD, L"");
+    CheckDlgButton(form, IDC_ENABLED, !selected || profiles->enabled(selected) ? BST_CHECKED : BST_UNCHECKED);
     EnableWindow(GetDlgItem(form, IDC_REMOVE), selected != 0);
     setStatus(selected ? L"Leave the password blank to keep it." : L"");
 }
@@ -98,7 +99,9 @@ void layout(int width, int height) {
         place(labels[i], labelX, row + y(3), editX - labelX - 2, line);
         place(edits[i], editX, row, editWidth, line);
     }
-    const int messageTop = top + 3 * rowStep + line + y(5);
+    const int enabledTop = top + 3 * rowStep + line + y(4);
+    place(IDC_ENABLED, editX, enabledTop, editWidth, line);
+    const int messageTop = enabledTop + line + y(3);
     place(IDC_STATUS, labelX, messageTop, width - labelX - margin, bottom - buttonHeight - messageTop);
     place(IDOK, width - margin - 2 * buttonWidth - spacing, bottom - buttonHeight, buttonWidth, buttonHeight);
     place(IDCANCEL, width - margin - buttonWidth, bottom - buttonHeight, buttonWidth, buttonHeight);
@@ -222,7 +225,7 @@ INT_PTR CALLBACK setupProc(HWND window, UINT message, WPARAM w, LPARAM l) {
                 server.url = fieldValue(IDC_ADDRESS);
                 server.user = fieldValue(IDC_USERNAME);
                 server.password = fieldValue(IDC_PASSWORD);
-                loadList(profiles->save(std::move(server)));
+                loadList(profiles->save(std::move(server), IsDlgButtonChecked(form, IDC_ENABLED) == BST_CHECKED));
                 profilesChanged();
                 setStatus(L"Server saved.");
                 break;
@@ -285,7 +288,7 @@ void openServerSetup(ComponentAPI* api, HINSTANCE module, Profiles& accounts, vo
     if (!form) {
         RECT current{};
         frame->getWindowRect(&current);
-        frame->resize(current.left, current.top, 484, 233);
+        frame->resize(current.left, current.top, 484, 255);
         surface = skinColor("studio.msgBox.background", "Backgrounds");
         textColor = skinColor("studio.textBar.text", "Text");
         field = skinColor("wasabi.edit.background", "Backgrounds");
