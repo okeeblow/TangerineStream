@@ -2,6 +2,8 @@
 
 Play music from Navidrome and other OpenSubsonic servers in the Media Library of 32-bit WACUP. Browse by cover art, drag albums onto the Playlist Editor, and follow along in WACUP’s Album Art and Lyrics windows.
 
+![Tangerine Stream shows favorite albums below the player, lyrics, and album art in WACUP’s olive Classic Modern skin.](screenshots/classic-modern-olive-playback.png)
+
 ## Install
 
 With WACUP closed, copy both `ml_tangerinestream.dll` and `in_tangerinestream.dll` into its `Plugins` folder. The first adds the library browser. The second handles playback.
@@ -19,8 +21,6 @@ Double-click [build-and-install.bat](build-and-install.bat) to build and copy bo
 Open **Tangerine Stream** in the Media Library and click **Add server**. Enter your server’s base URL, including any subpath, and your username and password. Navidrome works with the default OpenSubsonic browser. Check **Use Navidrome’s native library browser** for additional metadata such as play counts and ratings.
 
 To add another server or change streaming quality, open **Preferences → Plug-ins → Media Library**, select **Tangerine Stream**, and click **Configure**. **Unify Libraries** combines servers in one library tree. Each server has its own quality settings. Metered connections default to MP3 at up to 192 kbps. Unmetered connections let the server choose.
-
-Cached tracks start immediately. FLAC and MP3 can start during the download when the enabled WACUP decoder supports Extended Read. If playback catches up with the download, it waits for more audio and resumes at the same frame. Other decoders open the completed file. The same download supplies the cache. Skipping cancels a transfer still in progress. Temporary copies are deleted after playback.
 
 ## Change the library view
 
