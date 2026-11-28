@@ -135,7 +135,14 @@ std::string utf8(std::wstring_view value);
 bool matches(std::wstring_view text, std::wstring_view query);
 bool matches(const std::string& value, const std::wstring& query);
 std::string playlistTitle(const Track& track);
-const wchar_t* artworkExtension(std::string_view data);
+inline const wchar_t* artworkExtension(std::string_view data) {
+    if (data.substr(0, 3) == "\xff\xd8\xff") return L"jpg";
+    if (data.substr(0, 8) == "\x89PNG\r\n\x1a\n") return L"png";
+    if (data.substr(0, 6) == "GIF87a" || data.substr(0, 6) == "GIF89a") return L"gif";
+    if (data.substr(0, 2) == "BM") return L"bmp";
+    if (data.size() >= 12 && data.substr(0, 4) == "RIFF" && data.substr(8, 4) == "WEBP") return L"webp";
+    return nullptr;
+}
 std::string randomHex();
 std::int64_t nowMs();
 

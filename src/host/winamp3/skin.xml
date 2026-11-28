@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<WinampAbstractionLayer version="0.8">
+  <elements>
+    <bitmap id="tangerine.stream.orange" file="thinger.png" gammagroup="Thinger icons"/>
+  </elements>
+  <groupdef id="tangerine.stream.thinger" name="Tangerine Stream" default_w="36" default_h="34">
+    <button id="tangerine.stream.button" x="2" y="1" w="32" h="32"
+            image="tangerine.stream.orange" nocontextmenu="1" tooltip="Tangerine Stream (right-click for server setup)"/>
+  </groupdef>
+  <groupdef id="tangerine.stream.setup" name="Tangerine Stream - Server Setup"
+            default_w="476" minimum_w="450" default_h="202" minimum_h="194">
+    <group id="wasabi.background" x="0" y="0" w="0" h="0" relatw="1" relath="1"/>
+  </groupdef>
+</WinampAbstractionLayer>
