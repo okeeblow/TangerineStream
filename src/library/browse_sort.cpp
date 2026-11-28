@@ -7,11 +7,14 @@
 #include <charconv>
 #include <random>
 #include <numeric>
+#include <limits>
+#include <tuple>
+#include <type_traits>
 
 namespace tangerine {
 namespace {
 constexpr SortChoice sequence{"sequence", L"Original order"}, name{"name", L"Name"}, id{"id", L"ID"},
-    album{"album", L"Album"}, artist{"artist", L"Artist"}, albumArtist{"albumArtist", L"Album Artist"},
+    album{"album", L"Album"}, disc{"disc", L"Disc number", true}, artist{"artist", L"Artist"}, albumArtist{"albumArtist", L"Album Artist"},
     duration{"duration_seconds", L"Duration", true, true}, plays{"playCount", L"Most played", true, true},
     randomOrder{"random", L"Random"}, rating{"rating_fraction", L"Rating", true, true},
     added{"created", L"Recently added", false, true}, played{"played", L"Recently played", false, true},
@@ -102,24 +105,31 @@ std::optional<int64_t> timestamp(std::string value) {
 }
 
 template<class T>
-std::vector<size_t> indicesFor(const std::vector<T>& rows, const SortChoice& choice, bool descending) {
+std::vector<size_t> indicesFor(const std::vector<T>& rows, const SortChoice& choice, bool descending,
+                               const std::vector<int>* selectedRows = nullptr) {
     const std::string_view key(choice.key);
-    if (key == "sequence" || rows.size() < 2) return {};
+    const size_t count = selectedRows ? selectedRows->size() : rows.size();
+    if (key == "sequence" || count < 2) return {};
+    auto rowAt = [&](size_t i) -> const T& { return rows[selectedRows ? (*selectedRows)[i] : i]; };
     struct Entry {
         std::wstring value, title;
         int64_t number;
     };
-    std::vector<size_t> indices(rows.size());
+    std::vector<size_t> indices(count);
     std::iota(indices.begin(), indices.end(), size_t{0});
     if (key == "random") {
         std::mt19937 generator(std::random_device{}());
         std::shuffle(indices.begin(), indices.end(), generator);
     } else {
         std::vector<Entry> entries;
-        entries.reserve(rows.size());
+        entries.reserve(count);
         const bool date = key == "created" || key == "played" || key == "starred" || key == "updated";
-        for (const auto& row : rows) {
+        for (size_t i = 0; i < count; ++i) {
+            const auto& row = rowAt(i);
             auto value = field(row, key);
+            if constexpr (std::is_same_v<T, Track>) {
+                if (key == "disc" && value.empty()) value = "1";
+            }
             int64_t n = 0;
             if (choice.numeric && key != "rating_fraction") std::from_chars(value.data(), value.data() + value.size(), n);
             if (date) {
@@ -133,13 +143,28 @@ std::vector<size_t> indicesFor(const std::vector<T>& rows, const SortChoice& cho
             const auto& b = entries[right];
             if (a.value.empty() != b.value.empty()) return b.value.empty();
             if (key == "rating_fraction") {
-                const auto x = rows[left].metadata.ratingFraction;
-                const auto y = rows[right].metadata.ratingFraction;
+                const auto x = rowAt(left).metadata.ratingFraction;
+                const auto y = rowAt(right).metadata.ratingFraction;
                 if (x != y) return descending ? x > y : x < y;
             }
             int order = choice.numeric || date ? (a.number > b.number) - (a.number < b.number)
                                                : collate(a.value, b.value);
             if (order) return descending ? order > 0 : order < 0;
+            if constexpr (std::is_same_v<T, Track>) {
+                if (key == "album") {
+                    // A compilation with an album ID can contain a different artist on every track.
+                    auto release = [](const Track& t) {
+                        std::string_view credit = t.albumArtist.empty() ? t.artist : t.albumArtist;
+                        return std::tuple{t.server, std::string_view(t.albumId), t.albumId.empty() ? credit : std::string_view{}};
+                    };
+                    const auto leftRelease = release(rowAt(left)), rightRelease = release(rowAt(right));
+                    if (leftRelease != rightRelease) return leftRelease < rightRelease;
+                }
+                if (key == "album" || key == "disc") {
+                    const auto leftPosition = albumPosition(rowAt(left)), rightPosition = albumPosition(rowAt(right));
+                    if (leftPosition != rightPosition) return leftPosition < rightPosition;
+                }
+            }
             return collate(a.title, b.title) < 0;
         });
     }
@@ -160,8 +185,13 @@ std::vector<size_t> sort(std::vector<T>& rows, const SortChoice& choice, bool de
 
 std::string browseField(const Track& row, std::string_view key) { return field(row, key); }
 std::string browseField(const LibraryItem& row, std::string_view key) { return field(row, key); }
-std::vector<size_t> sortIndices(const std::vector<Track>& rows, const SortChoice& choice, bool descending) {
-    return indicesFor(rows, choice, descending);
+std::pair<int, int> albumPosition(const Track& track) {
+    return {std::max(1, track.discNumber), track.trackNumber > 0 ? track.trackNumber : std::numeric_limits<int>::max()};
+}
+
+std::vector<size_t> sortIndices(const std::vector<Track>& rows, const SortChoice& choice, bool descending,
+                                const std::vector<int>* selectedRows) {
+    return indicesFor(rows, choice, descending, selectedRows);
 }
 std::vector<size_t> sortIndices(const std::vector<LibraryItem>& rows, const SortChoice& choice, bool descending) {
     return indicesFor(rows, choice, descending);
@@ -175,7 +205,7 @@ const std::vector<SortChoice>& sortChoices(BrowseKind kind) {
     static const std::vector<SortChoice> playlistChoices{duration, name, owner, visibility, songs, updated};
     static const std::vector<SortChoice> trackChoices{album, albumArtist, artist, bpm, channels, comment,
         duration, starred, genre, name, plays, randomOrder, rating, added, played, updated, release, year,
-        {"track", L"Track number", true}, {"disc", L"Disc number", true}, {"format", L"Format"},
+        {"track", L"Track number", true}, disc, {"format", L"Format"},
         {"bit_rate_kbps", L"Bitrate", true}, {"sample_rate_hz", L"Sample rate", true}, {"bits_per_sample", L"Bit depth", true},
         {"cache", L"Cache"}, {"path", L"Path"}};
     static const std::vector<SortChoice> orderedTracks = [] {
@@ -199,8 +229,20 @@ const std::vector<SortChoice>& sortChoices(BrowseKind kind) {
     }
 }
 
-const SortChoice& defaultSort(BrowseKind kind) {
-    return kind == BrowseKind::playlistTracks || kind == BrowseKind::albumTracks ? sequence : name;
+const SortChoice& defaultSort(BrowseKind kind, bool showingTracks) {
+    if (kind == BrowseKind::albums && showingTracks) return album;
+    if (kind == BrowseKind::albumTracks) return disc;
+    return kind == BrowseKind::playlistTracks ? sequence : name;
+}
+SortChoice savedSort(BrowseKind kind, std::string_view setting, SortChoice fallback) {
+    if (setting.empty() || (setting.front() != '+' && setting.front() != '-')) return fallback;
+    for (auto choice : sortChoices(kind)) {
+        if (setting.substr(1) == choice.key) {
+            choice.descending = setting.front() == '-';
+            return choice;
+        }
+    }
+    return fallback;
 }
 std::vector<size_t> sortRows(std::vector<Track>& rows, const SortChoice& choice, bool descending) {
     return sort(rows, choice, descending);
