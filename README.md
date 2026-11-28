@@ -16,6 +16,8 @@ pacman -S --needed mingw-w64-i686-gcc mingw-w64-i686-cmake mingw-w64-i686-ninja
 
 Double-click [build-and-install.bat](build-and-install.bat) to build and copy both DLLs. For portable WACUP, set `WACUP_PLUGINS_DIR` to its `Plugins` folder first. To build with Visual Studio, install the **MSVC v143 14.44 x64/x86 build tools** and run `build-and-install.bat vs` from Command Prompt.
 
+For an experimental 64-bit build, install the tools with `pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,cmake,ninja}` in the MSYS2 **UCRT64** shell, then run `build.bat x64` from Command Prompt. With Visual Studio, use `build.bat vs x64`. Listening requires 32-bit WACUP because the x64 preview lacks third-party plug-in support. [WACUP x64 preview notes](https://getwacup.com/preview_x64/)
+
 ## Connect a server
 
 Open **Tangerine Stream** in the Media Library and click **Add server**. Enter your server’s base URL, including any subpath, and your username and password. Navidrome works with the default OpenSubsonic browser. Check **Use Navidrome’s native library browser** for additional metadata such as play counts and ratings.

@@ -1,20 +1,9 @@
 #pragma once
 
-#include <windows.h>
+#include "host/player_sdk.hpp"
 #include <filesystem>
 #include <iterator>
 #include <string>
-
-// The SDK checks _MSC_VER before supplying its own intptr_t.
-#ifndef _MSC_VER
-#define _MSC_VER 1900
-#define TS_RESTORE_COMPILER
-#endif
-#include <Winamp/wa_ipc.h>
-#ifdef TS_RESTORE_COMPILER
-#undef _MSC_VER
-#undef TS_RESTORE_COMPILER
-#endif
 
 namespace tangerine {
 
