@@ -18,7 +18,7 @@
             image="wasabi.button.label.arrow.right" borders="1" center_image="1" tooltip="Scroll right"/>
   </groupdef>
   <groupdef id="tangerine.stream.setup" name="Tangerine Stream - Server Setup"
-            default_w="476" minimum_w="450" default_h="202" minimum_h="194">
+            default_w="476" minimum_w="450" default_h="224" minimum_h="216">
     <group id="wasabi.background" x="0" y="0" w="0" h="0" relatw="1" relath="1"/>
   </groupdef>
 </WinampAbstractionLayer>
