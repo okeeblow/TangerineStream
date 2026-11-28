@@ -1,4 +1,4 @@
-#include "skin.hpp"
+#include "host/compat/winamp-2.9x/skin.hpp"
 #include <algorithm>
 #include <memory>
 #include <string>
