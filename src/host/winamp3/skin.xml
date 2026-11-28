@@ -4,6 +4,8 @@
     <bitmap id="tangerine.stream.orange" file="thinger.png" x="0" y="0" w="32" h="32" gammagroup="Thinger icons"/>
     <bitmap id="tangerine.stream.orange.hover" file="thinger.png" x="32" y="0" w="32" h="32" gammagroup="Thinger icons"/>
     <bitmap id="tangerine.stream.orange.active" file="thinger.png" x="64" y="0" w="32" h="32" gammagroup="Thinger icons"/>
+    <bitmap id="tangerine.stream.orange.pressed" file="thinger.png" x="96" y="0" w="32" h="32" gammagroup="Thinger icons"/>
+    <bitmap id="tangerine.stream.orange.active.hover" file="thinger.png" x="128" y="0" w="32" h="32" gammagroup="Thinger icons"/>
   </elements>
   <groupdef id="tangerine.stream.thinger" name="Tangerine Stream" default_w="36" default_h="34">
     <button id="tangerine.stream.button" x="2" y="1" w="32" h="32"

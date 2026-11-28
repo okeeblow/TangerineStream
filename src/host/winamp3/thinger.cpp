@@ -52,11 +52,15 @@ private:
         }
     }
     void paint() {
-        static constexpr char normal[] = "tangerine.stream.orange", hover[] = "tangerine.stream.orange.hover",
-                              active[] = "tangerine.stream.orange.active";
-        const char* image = normal;
-        if (hover_) image = pressed_ ? active : hover;
-        else if (active_) image = active;
+        static constexpr char normal[] = "tangerine.stream.orange";
+        static constexpr char hover[] = "tangerine.stream.orange.hover";
+        static constexpr char active[] = "tangerine.stream.orange.active";
+        static constexpr char activeHover[] = "tangerine.stream.orange.active.hover";
+        static constexpr char pressed[] = "tangerine.stream.orange.pressed";
+        const char* image;
+        if (hover_ && pressed_) image = pressed;
+        else if (hover_) image = active_ ? activeHover : hover;
+        else image = active_ ? active : normal;
         auto* gui = button_->getGuiObject();
         if (!gui || image == image_) return;
         gui->guiobject_setXmlParam("image", image);
