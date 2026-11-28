@@ -1,3 +1,8 @@
+Tangerine Stream 0.51 (November 27th, 2026):
+* made WACUP treat a song from the server as a file once it finishes dowloading
+* resume interrupted playback at the last decoded frame
+* fixed ReplayGain level on cached tracks
+
 Tangerine Stream 0.50 (November 27th, 2026):
 * added Local Library-style view options. pick covers, a plain list or up to three filters. each category remembers how you left it.
 
