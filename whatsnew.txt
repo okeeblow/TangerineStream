@@ -1,3 +1,6 @@
+Tangerine Stream 0.62 (November 28th, 2026):
+* fixed album track order
+
 Tangerine Stream 0.61 (November 28th, 2026):
 * Winamp3 / Wasabi.Player sampler!
 

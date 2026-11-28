@@ -2,7 +2,6 @@
 #include <windows.h>
 #include <algorithm>
 #include <charconv>
-#include <climits>
 #include <date/date.h>
 #include <tuple>
 
@@ -99,7 +98,7 @@ const Column* findColumn(const Columns& fields, std::string_view key) {
 
 Columns viewFields(BrowseKind kind) {
     if (trackView(kind)) return {title, artist, album, duration, {"cache", L"Cache", 84}, albumArtist,
-        {"track", L"Track #", 53}, {"disc", L"Disc #", 48}, genre, year, rating, plays, added, played,
+        {"disc", L"Disc", 4}, {"track", L"Track", 6}, genre, year, rating, plays, added, played,
         favorite, format, bitrate, channels, rate, depth, {"bpm", L"BPM", 45}, {"comment", L"Comment", 150},
         {"path", L"Path", 190}, id};
     if (albums(kind)) return {{"name", L"Album", 160}, albumArtist, artist, genre, year, count, duration, plays,
@@ -130,8 +129,14 @@ std::vector<std::string> defaultSummaryColumns(std::string_view field) {
     return field == "album" ? std::vector<std::string>{"value","year","songCount"} :
                               std::vector<std::string>{"value","songCount"};
 }
+std::vector<std::string> defaultTrackColumns(BrowseKind kind, ViewMode mode) {
+    if (albums(kind) || kind == BrowseKind::albumTracks || kind == BrowseKind::favorites ||
+        (trackView(kind) && mode == ViewMode::covers))
+        return {"name","disc","track","artist","album","duration_seconds","cache"};
+    return {"name","artist","album","duration_seconds","cache"};
+}
 std::vector<std::string> defaultColumns(BrowseKind kind) {
-    if (trackView(kind)) return {"name","artist","album","duration_seconds","cache"};
+    if (trackView(kind)) return defaultTrackColumns(kind);
     if (albums(kind)) return {"name","albumArtist","year","songCount"};
     return {"name","details"};
 }
@@ -154,6 +159,7 @@ ViewOptions readViewOptions(BrowseKind kind, const SortTags& values, bool textCa
     o.coverTitles = get("coverTitles") != "0";
     o.coverDetails = get("coverDetails") == "1";
     o.trackSort = get("trackSort");
+    o.previewSort = get("previewSort");
     const auto preset = get("musicPreset");
     for (const auto& entry : musicPresets(kind)) if (preset == entry.key) o.musicPreset = preset;
     auto split = get("split_percentage");
@@ -163,8 +169,15 @@ ViewOptions readViewOptions(BrowseKind kind, const SortTags& values, bool textCa
     auto fields = filterFields(kind);
     o.filters = decode(get("filters"), fields, 3);
     if (o.filters.empty()) o.filters.push_back(fields.front().key);
-    o.trackColumns = decode(get("trackColumns"), viewFields(BrowseKind::tracks));
-    if (o.trackColumns.empty()) o.trackColumns = defaultColumns(BrowseKind::tracks);
+    const auto trackFields = viewFields(BrowseKind::tracks);
+    if (values.count("customTrackColumns")) {
+        o.trackColumns = decode(get("customTrackColumns"), trackFields);
+    } else {
+        // Earlier settings also stored the default when an unrelated view option changed.
+        o.trackColumns = decode(get("trackColumns"), trackFields);
+        if (o.trackColumns == defaultTrackColumns(BrowseKind::tracks)) o.trackColumns.clear();
+    }
+    if (o.trackColumns.empty()) o.trackColumns = defaultTrackColumns(kind, o.mode);
     const auto itemKind = trackView(kind) ? BrowseKind::albums : kind;
     o.itemColumns = decode(get("itemColumns"), viewFields(itemKind));
     if (o.itemColumns.empty()) o.itemColumns = defaultColumns(itemKind);
@@ -174,14 +187,14 @@ ViewOptions readViewOptions(BrowseKind kind, const SortTags& values, bool textCa
     }
     return o;
 }
-SortTags writeViewOptions(const ViewOptions& o) {
+SortTags writeViewOptions(BrowseKind kind, const ViewOptions& o) {
     SortTags tags{{"mode", o.mode == ViewMode::covers ? "covers" : o.mode == ViewMode::list ? "list" : "filtered"},
         {"albumResults", o.albumResults ? "1" : "0"}, {"albumsRight", o.albumsRight ? "1" : "0"},
         {"filtersRight", o.filtersRight ? "1" : "0"}, {"resultArt", o.resultArt ? "1" : "0"},
         {"albumArt", o.albumArt ? "1" : "0"}, {"coverTitles", o.coverTitles ? "1" : "0"}, {"coverDetails", o.coverDetails ? "1" : "0"},
         {"split_percentage", std::to_string(o.splitPercent)}, {"filters", encode(o.filters)}, {"trackSort", o.trackSort},
-        {"musicPreset", o.musicPreset},
-        {"trackColumns", encode(o.trackColumns)}, {"itemColumns", encode(o.itemColumns)}};
+        {"musicPreset", o.musicPreset}, {"previewSort", o.previewSort}, {"itemColumns", encode(o.itemColumns)}};
+    if (o.trackColumns != defaultTrackColumns(kind, o.mode)) tags["customTrackColumns"] = encode(o.trackColumns);
     for (const auto& [field, columns] : o.filterColumns) tags["columns." + field] = encode(columns);
     return tags;
 }
@@ -278,13 +291,11 @@ ViewProjection projectRows(const BrowsePage& source, bool songs, const ViewOptio
         }
         if (match) out.matches.push_back(row);
     }
-    if (albumOrder) {
-        auto position = [&](int row) {
-            const auto& t = source.tracks[row];
-            return std::pair{std::max(1, t.discNumber), t.trackNumber > 0 ? t.trackNumber : INT_MAX};
-        };
+    if (!albumOrder && std::string_view(sort.key) != "sequence") {
         for (auto& group : out.albums)
-            std::stable_sort(group.rows.begin(), group.rows.end(), [&](int a, int b) { return position(a) < position(b); });
+            std::stable_sort(group.rows.begin(), group.rows.end(), [&](int a, int b) {
+                return albumPosition(source.tracks[a]) < albumPosition(source.tracks[b]);
+            });
     }
     for (size_t i = 0; i < groups.size(); ++i) {
         auto& list = out.groups[i];
