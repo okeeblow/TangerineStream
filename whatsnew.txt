@@ -1,3 +1,8 @@
+Tangerine Stream 0.50 (November 27th, 2026):
+* added view options like those of Local Library
+* browse with cover art, a plain list, or up to three filters
+* each category remembers its view option
+
 Tangerine Stream 0.47 (November 26th, 2026):
 * fetch the covers you can actually see first
 * keep the best copy on hand when you resize the covers
