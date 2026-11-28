@@ -1,3 +1,6 @@
+Tangerine Stream 0.61 (November 28th, 2026):
+* Winamp3 / Wasabi.Player sampler!
+
 Tangerine Stream 0.60 (November 28th, 2026):
 * Winamp 2.9x Media Library support
 * fixed a startup crash restoring a skinned library view
