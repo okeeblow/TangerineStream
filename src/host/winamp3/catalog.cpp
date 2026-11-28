@@ -39,8 +39,11 @@ void cacheMp3(HttpClient& http, ServerApi& api, const Track& track, const fs::pa
         throw Error("The server did not return audio.");
 
     fs::create_directories(file.parent_path());
-    fs::path partial = file;
-    partial += L"." + wide(randomHex()) + L".part";
+    // Reserve a short sibling so a playable path still fits while downloading.
+    wchar_t temporaryName[MAX_PATH];
+    if (!GetTempFileNameW(file.parent_path().c_str(), L"tgs", 0, temporaryName))
+        throw Error("Could not create a temporary file in the album folder.");
+    const fs::path partial(temporaryName);
     try {
         std::ofstream output(partial, std::ios::binary);
         output.exceptions(std::ios::badbit | std::ios::failbit);
