@@ -1,3 +1,6 @@
+Tangerine Stream 0.63 (November 28th, 2026):
+* experimental 64-bit build (the WACUP x64 preview still needs third-party plug-in support)
+
 Tangerine Stream 0.62 (November 28th, 2026):
 * album tracks now show up in release order
 

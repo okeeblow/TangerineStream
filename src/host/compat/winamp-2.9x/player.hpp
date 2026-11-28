@@ -1,8 +1,7 @@
 #pragma once
 
-#include "host/host_profile.hpp"
+#include "host/player_sdk.hpp"
 #include "core/model.hpp"
-#include <Winamp/in2.h>
 
 namespace tangerine {
 std::wstring fromHostText(const char* text);

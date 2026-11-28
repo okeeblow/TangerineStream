@@ -1,6 +1,5 @@
 #pragma once
-#include "host/host_profile.hpp"
-#include <Winamp/in2.h>
+#include "host/player_sdk.hpp"
 
 namespace tangerine {
 void adaptLegacyInputAbi(In_Module& input);

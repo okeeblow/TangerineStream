@@ -2,6 +2,7 @@
 #include "host/input_extensions.hpp"
 #include <tlhelp32.h>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 
 namespace tangerine {

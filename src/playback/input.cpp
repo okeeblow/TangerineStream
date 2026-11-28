@@ -11,7 +11,6 @@
 #include <string_view>
 #include <thread>
 #include <vector>
-#include <Winamp/in2.h>
 
 #include "host/host_profile.hpp"
 #include "host/host_player.hpp"
