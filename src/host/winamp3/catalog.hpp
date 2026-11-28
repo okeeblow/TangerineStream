@@ -1,4 +1,5 @@
 #pragma once
+#include "core/model.hpp"
 
 #include <atomic>
 #include <filesystem>
@@ -17,7 +18,8 @@ struct SamplerTrack {
 };
 
 // Append only completed downloads. The host can publish these if a later track fails.
-void cacheAlbumSampler(const std::filesystem::path& profile, const std::atomic_bool& stopping,
+void cacheAlbumSampler(const Server& server, const std::filesystem::path& musicDirectory,
+                       std::vector<std::string> albums, const std::atomic_bool& stopping,
                        std::vector<SamplerTrack>& tracks);
 
 } // namespace tangerine::winamp3
