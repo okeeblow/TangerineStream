@@ -1,4 +1,5 @@
 #include "thinger.hpp"
+#include "library_sources.hpp"
 #include "resources.h"
 #include "setup.hpp"
 #include "network/server.hpp"
@@ -11,6 +12,9 @@
 #include "studio/services/svc_wndcreate.h"
 #include "studio/services/svc_xmlprov.h"
 #include "bfc/rootwnd.h"
+#include "bfc/notifmsg.h"
+#include "common/script/guiobject.h"
+#include "common/wndcb.h"
 
 // The build 488 SDK service factory locks issued interfaces through this pointer.
 ComponentAPI* api = nullptr;
@@ -23,55 +27,119 @@ UINT attachMessage, libraryMessage, setupMessage;
 
 class ButtonInput {
 public:
-    explicit ButtonInput(RootWnd* button) : button_(button), owner_(button->gethWnd()) {
+    ButtonInput(RootWnd* item, RootWnd* button) : item_(item), button_(button), owner_(button->gethWnd()) {
         if (!SetWindowSubclass(owner_, receive, reinterpret_cast<UINT_PTR>(this), 0)) owner_ = nullptr;
     }
-    ~ButtonInput() { if (owner_) RemoveWindowSubclass(owner_, receive, reinterpret_cast<UINT_PTR>(this)); }
+    ~ButtonInput() {
+        if (owner_) {
+            RemoveWindowSubclass(owner_, receive, reinterpret_cast<UINT_PTR>(this));
+            if (hover_) caption(nullptr);
+            if (pressed_ && GetCapture() == owner_) ReleaseCapture();
+        }
+    }
     bool attachedTo(RootWnd* button) const { return button_ == button && owner_ == button->gethWnd(); }
+    void setActive(bool active) {
+        active_ = active;
+        if (owner_) paint();
+    }
 private:
+    void caption(const char* text) {
+        // Wasabi wraps service-created items in a window holder inside the bucket.
+        auto* child = item_;
+        for (auto* parent = child->getParent(); parent; parent = child->getParent()) {
+            if (parent->childNotify(child, ChildNotify::COMPONENTBUCKET_SETTEXT, reinterpret_cast<int>(text), 0)) break;
+            child = parent;
+        }
+    }
+    void paint() {
+        static constexpr char normal[] = "tangerine.stream.orange", hover[] = "tangerine.stream.orange.hover",
+                              active[] = "tangerine.stream.orange.active";
+        const char* image = normal;
+        if (hover_) image = pressed_ ? active : hover;
+        else if (active_) image = active;
+        auto* gui = button_->getGuiObject();
+        if (!gui || image == image_) return;
+        gui->guiobject_setXmlParam("image", image);
+        image_ = image;
+        // Build 488 does not invalidate a ButtonWnd when its bitmap changes.
+        button_->invalidate();
+    }
+    void hover(bool inside) {
+        if (hover_ == inside) return;
+        hover_ = inside;
+        if (inside) {
+            TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, owner_, 0};
+            TrackMouseEvent(&track);
+        }
+        caption(inside ? "Tangerine Stream" : nullptr);
+        paint();
+    }
+    bool contains(HWND owner, LPARAM coords) const {
+        POINT point{GET_X_LPARAM(coords), GET_Y_LPARAM(coords)};
+        ClientToScreen(owner, &point);
+        RECT bounds{};
+        button_->getWindowRect(&bounds);
+        return PtInRect(&bounds, point) != FALSE;
+    }
+    void release() {
+        pressed_ = 0;
+        if (GetCapture() == owner_) ReleaseCapture();
+        paint();
+    }
     static LRESULT CALLBACK receive(HWND window, UINT message, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
         auto& input = *reinterpret_cast<ButtonInput*>(id);
         switch (message) {
         case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_RBUTTONDBLCLK:
         case WM_LBUTTONUP: case WM_RBUTTONUP: {
-            POINT position{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
-            ClientToScreen(window, &position);
-            const bool inside = input.contains(position);
+            const bool inside = input.contains(window, l);
             if (message != WM_LBUTTONUP && message != WM_RBUTTONUP) {
-                if (!inside) { input.release(); break; }
+                if (!inside) break;
+                if (GetCapture() != window) SetCapture(window);
                 input.pressed_ = (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) ? WM_LBUTTONDOWN : WM_RBUTTONDOWN;
-                input.button_->setAlpha(185);
+                input.hover(true);
+                input.paint();
             } else {
                 if (!input.pressed_) break;
                 const bool left = message == WM_LBUTTONUP;
                 const bool match = input.pressed_ == (left ? WM_LBUTTONDOWN : WM_RBUTTONDOWN);
+                input.hover(inside);
                 input.release();
                 if (inside && match) PostMessageW(receiver, left ? libraryMessage : setupMessage, 0, 0);
             }
             return 0;
         }
         case WM_CONTEXTMENU:
-            if (input.contains({GET_X_LPARAM(l), GET_Y_LPARAM(l)})) return 0;
+            if (HWND(w) == window) {
+                POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+                ScreenToClient(window, &point);
+                if (input.contains(window, MAKELPARAM(point.x, point.y))) return 0;
+            }
             break;
-        case WM_MOUSEMOVE:
-            if (!(w & (MK_LBUTTON | MK_RBUTTON))) input.release();
+        case WM_MOUSEMOVE: {
+            const bool inside = input.contains(window, l);
+            if (!inside) input.hover(false);
+            const auto result = DefSubclassProc(window, message, w, l);
+            if (inside) input.hover(true);
+            return result;
+        }
+        case WM_MOUSELEAVE: input.hover(false); break;
+        case WM_CAPTURECHANGED:
+            if (reinterpret_cast<HWND>(l) != window) {
+                input.pressed_ = 0;
+                input.paint();
+            }
             break;
-        case WM_CANCELMODE: input.release(); break;
+        case WM_CANCELMODE: if (input.pressed_) input.release(); break;
         case WM_NCDESTROY: input.owner_ = nullptr; break;
         }
         return DefSubclassProc(window, message, w, l);
     }
-    bool contains(POINT point) const {
-        RECT bounds{};
-        button_->getWindowRect(&bounds);
-        return PtInRect(&bounds, point) != 0;
-    }
-    void release() {
-        if (pressed_) { pressed_ = 0; button_->setAlpha(255); }
-    }
+    RootWnd* item_;
     RootWnd* button_;
     HWND owner_;
     UINT pressed_ = 0;
+    bool hover_ = false, active_ = false;
+    const char* image_ = nullptr;
 };
 
 class ThingerItem final : public svc_windowCreateI {
@@ -104,13 +172,22 @@ public:
         for (auto& [group, events] : items_) {
             auto* button = group->findWindow("tangerine.stream.button");
             if (button && button->gethWnd() && (!events || !events->attachedTo(button)))
-                events = std::make_unique<ButtonInput>(button);
+                events = std::make_unique<ButtonInput>(group, button);
+            if (events) events->setActive(libraryVisible_ || setupVisible_);
         }
+    }
+    void windowVisibility(GUID guid, const char* group, bool visible) {
+        if (IsEqualGUID(guid, libraryWindowId)) libraryVisible_ = visible;
+        else if (IsEqualGUID(guid, setupWindowId) || (group && !_stricmp(group, "tangerine.stream.setup"))) setupVisible_ = visible;
+        else return;
+        for (auto& item : items_)
+            if (item.second) item.second->setActive(libraryVisible_ || setupVisible_);
     }
     void disconnect() { for (auto& item : items_) item.second.reset(); }
 private:
     std::map<RootWnd*, std::unique_ptr<ButtonInput>> items_;
     std::set<RootWnd*> panels_;
+    bool libraryVisible_ = false, setupVisible_ = false;
 };
 template<class Interface, class Service>
 class SharedServiceFactory final : public waServiceFactoryBase<Interface, Service> {
@@ -121,6 +198,10 @@ private:
     int delService(Interface* released) override { return released == &service; }
 };
 SharedServiceFactory<svc_windowCreate, ThingerItem> itemFactory;
+class ThingerWindows final : public WndCallbackI {
+    int onShowWindow(GUID id, const char* group) override { itemFactory.service.windowVisibility(id, group, true); return 1; }
+    int onHideWindow(GUID id, const char* group) override { itemFactory.service.windowVisibility(id, group, false); return 1; }
+} windowEvents;
 
 std::string_view resource(HINSTANCE module, int id) {
     auto info = FindResourceW(module, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10));
@@ -183,6 +264,7 @@ void writeAsset(const std::filesystem::path& path, std::string_view bytes) {
 void registerThinger(ComponentAPI* host) {
     api = host;
     api->service_register(&itemFactory);
+    api->syscb_registerCallback(&windowEvents);
 }
 
 void loadThingerSkin(HINSTANCE module, const std::filesystem::path& profile) {
@@ -215,6 +297,7 @@ void disconnectThinger() {
 
 void unregisterThinger() {
     if (!api) return;
+    api->syscb_deregisterCallback(&windowEvents);
     if (layoutsRegistered) {
         api->service_deregister(&layoutFactory);
         layoutsRegistered = false;

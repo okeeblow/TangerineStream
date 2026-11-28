@@ -1,7 +1,8 @@
 set(wasabi_sdk "${PROJECT_SOURCE_DIR}/SDKs/Winamp3-build488/studio")
 set(sdk_sources "${wasabi_sdk}/bfc/rootwnd.cpp"
     "${wasabi_sdk}/studio/services/servicei.cpp" "${wasabi_sdk}/studio/services/svc_wndcreate.cpp"
-    "${wasabi_sdk}/studio/services/svc_xmlprov.cpp")
+    "${wasabi_sdk}/studio/services/svc_xmlprov.cpp" "${wasabi_sdk}/studio/syscb.cpp"
+    "${wasabi_sdk}/common/wndcb.cpp")
 set_property(SOURCE sampler.rc PROPERTY OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/skin.xml" "${CMAKE_CURRENT_SOURCE_DIR}/thinger.png"
     "${CMAKE_CURRENT_SOURCE_DIR}/thinger-normal.xml" "${CMAKE_CURRENT_SOURCE_DIR}/thinger-fullsize.xml")
