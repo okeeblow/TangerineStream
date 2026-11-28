@@ -132,7 +132,7 @@ endfunction()
 set_property(SOURCE src/input.rc src/plugin.rc APPEND PROPERTY OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/tangerine.ico"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/tangerine_product.h")
-add_wacup_plugin(in_tangerinestream src/input.cpp src/input.rc)
+add_wacup_plugin(in_tangerinestream src/input.cpp src/progressive_input.cpp src/input.rc)
 target_compile_definitions(in_tangerinestream PRIVATE UNICODE_INPUT_PLUGIN)
 target_link_libraries(in_tangerinestream PRIVATE user32)
 
@@ -142,9 +142,11 @@ add_wacup_plugin(ml_tangerinestream
     src/host_metadata.cpp src/plugin.rc)
 include(cmake/Migrations.cmake)
 embed_migrations(ml_tangerinestream)
-# The 5.666 package omits the Wasabi art and metadata service headers.
-target_include_directories(ml_tangerinestream SYSTEM PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/SDKs/Winamp-5.55/Wasabi"
-    "${CMAKE_CURRENT_SOURCE_DIR}/SDKs/Winamp-5.55/Agave")
+# The 5.666 package omits the Wasabi service headers.
+foreach(target IN ITEMS in_tangerinestream ml_tangerinestream)
+    target_include_directories(${target} SYSTEM PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/SDKs/Winamp-5.55/Wasabi"
+        "${CMAKE_CURRENT_SOURCE_DIR}/SDKs/Winamp-5.55/Agave")
+endforeach()
 target_link_libraries(ml_tangerinestream PRIVATE
     date::date simdjson::simdjson uriparser::uriparser tangerine_sqlite comctl32 winhttp crypt32 bcrypt windowscodecs ole32 gdi32 uuid)
