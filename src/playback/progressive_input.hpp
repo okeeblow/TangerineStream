@@ -1,7 +1,6 @@
 #pragma once
 
-#include <windows.h>
-#include <Winamp/in2.h>
+#include "host/player_sdk.hpp"
 #include <array>
 #include <condition_variable>
 #include <cstdint>
