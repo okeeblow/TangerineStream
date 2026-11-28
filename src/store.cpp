@@ -1071,19 +1071,19 @@ void Store::trim() {
     trimUnlocked(0);
 }
 
-void Store::enqueueReport(const Track& track, std::int64_t time) {
+void Store::enqueueListen(const Track& track, std::int64_t listenedAtMs) {
     std::scoped_lock lock(mutex_);
     if (configured_.count(track.server))
         prepare("INSERT INTO pending_listens(server,remote_id,listened_at_ms) VALUES(?,?,?)")
-            .bind(track.server).bind(track.id).bind(time).run();
+            .bind(track.server).bind(track.id).bind(listenedAtMs).run();
 }
 
-std::vector<Report> Store::reports(Id server) {
+std::vector<PendingListen> Store::nextListenBatch(Id server) {
     std::scoped_lock lock(mutex_);
     if (!configured_.count(server)) return {};
     auto statement = prepare("SELECT key,remote_id,listened_at_ms FROM pending_listens WHERE server=? ORDER BY key LIMIT 25");
     statement.bind(server);
-    std::vector<Report> result;
+    std::vector<PendingListen> result;
     std::size_t querySize = 0;
     while (statement.row()) {
         auto id = statement.text(1);
@@ -1094,15 +1094,15 @@ std::vector<Report> Store::reports(Id server) {
     return result;
 }
 
-void Store::acknowledge(const std::vector<Report>& reports) {
+void Store::acknowledgeListens(const std::vector<PendingListen>& listens) {
     std::scoped_lock lock(mutex_);
     Transaction transaction(db_);
-    for (const auto& report : reports)
-        prepare("DELETE FROM pending_listens WHERE key=?").bind(report.key).run();
+    for (const auto& listen : listens)
+        prepare("DELETE FROM pending_listens WHERE key=?").bind(listen.queueKey).run();
     transaction.commit();
 }
 
-std::int64_t Store::reportCount(Id server) {
+std::int64_t Store::pendingListenCount(Id server) {
     std::scoped_lock lock(mutex_);
     auto statement = prepare("SELECT COUNT(*) FROM pending_listens WHERE server=?");
     statement.bind(server);
