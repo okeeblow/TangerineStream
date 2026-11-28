@@ -1,3 +1,6 @@
+Tangerine Stream 0.55 (November 27th, 2026):
+* new Welcome page with an Add server button for an empty library
+
 Tangerine Stream 0.51 (November 27th, 2026):
 * made WACUP treat a song from the server as a file once it finishes dowloading
 * resume interrupted playback at the last decoded frame
