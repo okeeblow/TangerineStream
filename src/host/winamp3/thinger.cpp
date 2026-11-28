@@ -9,6 +9,7 @@
 
 #include "studio/api.h"
 #include "studio/services/svc_wndcreate.h"
+#include "studio/services/svc_xmlprov.h"
 #include "bfc/rootwnd.h"
 
 // The build 488 SDK service factory locks issued interfaces through this pointer.
@@ -23,9 +24,10 @@ UINT attachMessage, libraryMessage, setupMessage;
 class ButtonInput {
 public:
     explicit ButtonInput(RootWnd* button) : button_(button), owner_(button->gethWnd()) {
-        SetWindowSubclass(owner_, receive, reinterpret_cast<UINT_PTR>(this), 0);
+        if (!SetWindowSubclass(owner_, receive, reinterpret_cast<UINT_PTR>(this), 0)) owner_ = nullptr;
     }
     ~ButtonInput() { if (owner_) RemoveWindowSubclass(owner_, receive, reinterpret_cast<UINT_PTR>(this)); }
+    bool attachedTo(RootWnd* button) const { return button_ == button && owner_ == button->gethWnd(); }
 private:
     static LRESULT CALLBACK receive(HWND window, UINT message, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
         auto& input = *reinterpret_cast<ButtonInput*>(id);
@@ -100,9 +102,9 @@ public:
     int refcount() override { return static_cast<int>(items_.size() + panels_.size()); }
     void attach() {
         for (auto& [group, events] : items_) {
-            if (events) continue;
             auto* button = group->findWindow("tangerine.stream.button");
-            if (button && button->gethWnd()) events = std::make_unique<ButtonInput>(button);
+            if (button && button->gethWnd() && (!events || !events->attachedTo(button)))
+                events = std::make_unique<ButtonInput>(button);
         }
     }
     void disconnect() { for (auto& item : items_) item.second.reset(); }
@@ -110,14 +112,15 @@ private:
     std::map<RootWnd*, std::unique_ptr<ButtonInput>> items_;
     std::set<RootWnd*> panels_;
 };
-class ThingerFactory final : public waServiceFactoryBase<svc_windowCreate, ThingerItem> {
+template<class Interface, class Service>
+class SharedServiceFactory final : public waServiceFactoryBase<Interface, Service> {
 public:
-    ThingerItem item;
+    Service service;
 private:
-    svc_windowCreate* newService() override { return &item; }
-    int delService(svc_windowCreate* service) override { return service == &item; }
+    Interface* newService() override { return &service; }
+    int delService(Interface* released) override { return released == &service; }
 };
-ThingerFactory factory;
+SharedServiceFactory<svc_windowCreate, ThingerItem> itemFactory;
 
 std::string_view resource(HINSTANCE module, int id) {
     auto info = FindResourceW(module, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10));
@@ -126,6 +129,36 @@ std::string_view resource(HINSTANCE module, int id) {
     if (!data || !bytes) throw Error("Could not read the Wasabi skin resources.");
     return {static_cast<const char*>(data), bytes};
 }
+
+// Wasabi consults XML providers only after it fails to open the skin's own include.
+class ThingerLayouts final : public svc_xmlProviderI {
+public:
+    static const char* getServiceName() { return "WasabiPlayer Thinger layouts"; }
+
+    void load(HINSTANCE module) {
+        for (auto& layout : layouts_) layout.xml = resource(module, layout.resourceId);
+    }
+    int testDesc(const char* filename) override { return findLayout(filename) != nullptr; }
+    const char* getXmlData(const char* filename, const char*, XmlReaderParams*) override {
+        return findLayout(filename);
+    }
+private:
+    struct Layout {
+        const char* filename;
+        int resourceId;
+        std::string xml; // The XML reader expects a NUL-terminated buffer.
+    };
+    Layout layouts_[2]{{"thinger-normal.xml", IDR_THINGER_NORMAL, {}},
+                       {"thinger-fullsize.xml", IDR_THINGER_FULLSIZE, {}}};
+    const char* findLayout(const char* filename) const {
+        for (const auto& layout : layouts_) {
+            if (filename && !_stricmp(filename, layout.filename)) return layout.xml.c_str();
+        }
+        return nullptr;
+    }
+};
+SharedServiceFactory<svc_xmlProvider, ThingerLayouts> layoutFactory;
+bool layoutsRegistered = false;
 
 void writeAsset(const std::filesystem::path& path, std::string_view bytes) {
     std::ifstream existing(path, std::ios::binary);
@@ -149,10 +182,15 @@ void writeAsset(const std::filesystem::path& path, std::string_view bytes) {
 
 void registerThinger(ComponentAPI* host) {
     api = host;
-    api->service_register(&factory);
+    api->service_register(&itemFactory);
 }
 
 void loadThingerSkin(HINSTANCE module, const std::filesystem::path& profile) {
+    if (!layoutsRegistered && api->main_getBuildNumber() == 499) {
+        layoutFactory.service.load(module);
+        api->service_register(&layoutFactory);
+        layoutsRegistered = true;
+    }
     const auto dir = profile / L"Skin";
     std::filesystem::create_directories(dir);
     writeAsset(dir / L"thinger.png", resource(module, IDR_THINGER_ICON));
@@ -169,15 +207,19 @@ void connectThinger(HWND window, UINT attach, UINT library, UINT setup) {
     attachThingerButtons();
 }
 
-void attachThingerButtons() { if (receiver) factory.item.attach(); }
+void attachThingerButtons() { if (receiver) itemFactory.service.attach(); }
 void disconnectThinger() {
     receiver = nullptr;
-    factory.item.disconnect();
+    itemFactory.service.disconnect();
 }
 
 void unregisterThinger() {
     if (!api) return;
-    api->service_deregister(&factory);
+    if (layoutsRegistered) {
+        api->service_deregister(&layoutFactory);
+        layoutsRegistered = false;
+    }
+    api->service_deregister(&itemFactory);
     if (skinPart >= 0) api->unloadSkinPart(skinPart);
     skinPart = -1;
     api = nullptr;

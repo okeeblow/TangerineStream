@@ -4,8 +4,8 @@ Run build.bat --winamp3 from the repository root. Copy tangerinestream.wac
 from build-mingw32 into Wacs for Winamp3 build 488, or into
 Wacs\tangerine.stream for WasabiPlayer 499g.
 
-WasabiPlayer 499g's Default.wal references two missing Thinger layouts.
-The preview restores xml/thinger.xml from Nullsoft build 499c.
+On WasabiPlayer 499g, the component supplies the Thinger layouts missing
+from the default skin. Skins that include their own layouts use them.
 
 Right-click the green fruit in the Thinger to add a server. Enter the name
 you want to see in the Media Library, the server URL, your username and
