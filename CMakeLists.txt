@@ -115,11 +115,13 @@ target_link_libraries(tangerine_migrations PUBLIC tangerine_sqlite)
 include(cmake/Migrations.cmake)
 embed_migrations(tangerine_migrations)
 
-add_library(tangerine_catalog STATIC src/catalog/browse.cpp src/network/server.cpp src/storage/store.cpp)
+add_library(tangerine_catalog STATIC
+    src/catalog/browse.cpp src/catalog/browse_sort.cpp src/catalog/collection.cpp
+    src/network/server.cpp src/storage/store.cpp)
 target_include_directories(tangerine_catalog PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_features(tangerine_catalog PUBLIC cxx_std_17)
 target_compile_definitions(tangerine_catalog PRIVATE WINVER=0x0601 _WIN32_WINNT=0x0601 UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
-target_link_libraries(tangerine_catalog PRIVATE tangerine_migrations simdjson::simdjson uriparser::uriparser winhttp crypt32 bcrypt)
+target_link_libraries(tangerine_catalog PRIVATE tangerine_migrations date::date simdjson::simdjson uriparser::uriparser winhttp crypt32 bcrypt)
 if(MINGW)
     target_compile_options(tangerine_catalog PRIVATE -Wall -Wextra -Wpedantic)
 elseif(MSVC)
@@ -139,7 +141,7 @@ target_compile_definitions(in_tangerinestream PRIVATE UNICODE_INPUT_PLUGIN)
 target_link_libraries(in_tangerinestream PRIVATE user32)
 
 add_wacup_plugin(ml_tangerinestream
-    src/library/plugin.cpp src/library/browse_sort.cpp src/library/library_view.cpp
+    src/library/plugin.cpp src/library/library_view.cpp
     src/ui/list_scroll.cpp src/ui/view_editor.cpp
     src/playback/playback.cpp src/media/artwork.cpp
     src/host/host_metadata.cpp ${host_player_sources} src/host/host_library.cpp
