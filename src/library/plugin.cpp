@@ -3,7 +3,8 @@
 #include "ui/list_scroll.hpp"
 #include "ui/dpi.hpp"
 #include "media/artwork.hpp"
-#include "library/browse_sort.hpp"
+#include "catalog/browse_sort.hpp"
+#include "catalog/collection.hpp"
 #include "ui/view_editor.hpp"
 #include "host/host_metadata.hpp"
 #include "resources/resources.h"
@@ -295,7 +296,6 @@ public:
     void submitSelection(std::vector<BrowseLocation> targets, SelectionAction action, mlDropItemStruct drop = {});
     void finishSelectionJobs();
     void sendTrackRecords(const std::vector<Track>& tracks, SelectionAction action, mlDropItemStruct drop);
-    std::vector<Track> resolveTracks(Id server, const BrowseLocation& target, bool downloadedOnly = true);
     void preparePlayback(const Track& track, const wchar_t* filename);
     void refreshInputs() {
         rememberInputs(enabledExtensions());
@@ -500,57 +500,13 @@ int inputQuery(InputRequest request, const wchar_t* filename, const wchar_t* fie
     return 1;
 }
 
-
-std::vector<Track> App::resolveTracks(Id server, const BrowseLocation& target, bool downloadedOnly) {
-    std::vector<Track> result;
-    std::set<std::pair<BrowseKind, std::string>> ancestors;
-    std::unique_ptr<ServerApi> api;
-    auto collect = [&](auto& visit, const BrowseLocation& location) -> void {
-        auto key = std::make_pair(location.kind, location.id);
-        if (!ancestors.insert(key).second) return;
-        std::vector<Track> album;
-        for (int offset = 0; ; offset += pageSize) {
-            BrowsePage page;
-            bool remote = store.networkAvailable(server) && !localLocation(location);
-            if (remote) {
-                try {
-                    if (!api) api = http.connect(store.server(server));
-                    page = fetchCatalogPage(store, *api, server, location, {}, offset);
-                } catch (const ConnectionError&) {
-                    store.connectionFailed(server);
-                    remote = false;
-                }
-            }
-            if (!remote) page = store.cachedPage(server, location, {}, offset);
-            auto& tracks = location.kind == BrowseKind::albumTracks ? album : result;
-            for (auto& track : page.tracks)
-                if (remote || !downloadedOnly || track.bytes > 0) tracks.push_back(std::move(track));
-            std::map<std::string, const Track*> songs;
-            for (const auto& track : page.relatedTracks) songs.emplace(track.id, &track);
-            for (const auto& item : page.items) {
-                auto song = songs.find(item.target.id);
-                if (item.target.kind == BrowseKind::song && song != songs.end())
-                    result.push_back(*song->second);
-                else visit(visit, item.target);
-            }
-            if (!page.more) break;
-        }
-        if (!album.empty()) {
-            sortRows(album, defaultSort(location.kind), false);
-            std::move(album.begin(), album.end(), std::back_inserter(result));
-        }
-        ancestors.erase(key);
-    };
-    collect(collect, target);
-    return result;
-}
-
 void App::submitSelection(std::vector<BrowseLocation> targets, SelectionAction action, mlDropItemStruct drop) {
     auto resolve = [this, targets = std::move(targets), action] {
         std::vector<Track> result;
-        const bool cache = action == SelectionAction::pin || action == SelectionAction::unpin;
+        const auto offlineTracks = action == SelectionAction::pin || action == SelectionAction::unpin
+            ? OfflineTracks::all : OfflineTracks::downloaded;
         for (const auto& target : targets) {
-            auto tracks = resolveTracks(target.server, target, !cache);
+            auto tracks = resolveCollectionTracks(store, http, target, offlineTracks);
             std::move(tracks.begin(), tracks.end(), std::back_inserter(result));
         }
         return result;
@@ -2105,7 +2061,7 @@ void View::updatePreview() {
         auto page = std::make_shared<BrowsePage>();
         for (auto& target : targets) {
             if (cancelled()) return ViewDetails{};
-            auto rows = owner->resolveTracks(target.server, target, false);
+            auto rows = resolveCollectionTracks(owner->store, owner->http, target, OfflineTracks::all);
             std::move(rows.begin(), rows.end(), std::back_inserter(page->tracks));
         }
         auto preview = std::make_shared<AlbumResultTracks>();

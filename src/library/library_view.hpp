@@ -1,6 +1,6 @@
 #pragma once
 
-#include "library/browse_sort.hpp"
+#include "catalog/browse_sort.hpp"
 #include <array>
 #include <functional>
 #include <memory>
