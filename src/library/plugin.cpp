@@ -91,18 +91,19 @@ bool skinWindow(HWND hwnd, UINT type, UINT style = 0) {
 struct Category {
     BrowseKind kind;
     const wchar_t* name;
+    int iconResource;
 };
 
 constexpr Category categories[] = {
-    {BrowseKind::albums, L"Albums"},
-    {BrowseKind::genres, L"Genres"},
-    {BrowseKind::albumArtists, L"Album Artists"},
-    {BrowseKind::artists, L"Artists"},
-    {BrowseKind::tracks, L"Tracks"},
-    {BrowseKind::folders, L"Folders"},
-    {BrowseKind::playlists, L"Playlists"},
-    {BrowseKind::favorites, L"Favorites"},
-    {BrowseKind::offline, L"Offline Cache"},
+    {BrowseKind::albums, L"Albums", IDB_NAV_ALBUMS},
+    {BrowseKind::genres, L"Genres", IDB_NAV_GENRES},
+    {BrowseKind::albumArtists, L"Album Artists", IDB_NAV_ALBUM_ARTISTS},
+    {BrowseKind::artists, L"Artists", IDB_NAV_ARTISTS},
+    {BrowseKind::tracks, L"Tracks", IDB_NAV_TRACKS},
+    {BrowseKind::folders, L"Folders", IDB_NAV_FOLDERS},
+    {BrowseKind::playlists, L"Playlists", IDB_NAV_PLAYLISTS},
+    {BrowseKind::favorites, L"Favorites", IDB_NAV_FAVORITES},
+    {BrowseKind::offline, L"Offline Cache", IDB_NAV_OFFLINE},
 };
 
 BrowseLocation categoryLocation(BrowseKind kind) {
@@ -3265,8 +3266,8 @@ INT_PTR CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     return FALSE;
 }
 
-UINT_PTR addTreeItem(std::wstring label, std::wstring invariant, UINT_PTR parent, bool branch) {
-    return hostLibrary.insert(std::move(label), std::move(invariant), parent, branch);
+UINT_PTR addTreeItem(std::wstring label, std::wstring invariant, UINT_PTR parent, bool branch, int iconResource = 0) {
+    return hostLibrary.insert(std::move(label), std::move(invariant), parent, branch, iconResource);
 }
 
 // In the grouped tree the root represents <All>; its view retains the requested category.
@@ -3309,11 +3310,11 @@ void refreshNavigation() {
     app->navigation.emplace(root, Navigation{BrowseKind::albums, 0, true});
     auto addCategories = [&](UINT_PTR parent, Id server) {
         for (const auto& entry : categories)
-            app->navigation.emplace(addTreeItem(entry.name, entry.name, parent, false), Navigation{entry.kind, server, false});
+            app->navigation.emplace(addTreeItem(entry.name, entry.name, parent, false, entry.iconResource), Navigation{entry.kind, server, false});
     };
     if (branches.empty()) addCategories(root, 0);
     for (const auto& [server, name] : branches) {
-        const auto parent = addTreeItem(wide(name), L"server-" + std::to_wstring(server), root, true);
+        const auto parent = addTreeItem(wide(name), L"server-" + std::to_wstring(server), root, true, IDB_NAV_SERVER);
         app->navigation.emplace(parent, Navigation{BrowseKind::albums, server, true});
         addCategories(parent, server);
     }
@@ -3325,7 +3326,7 @@ int init() {
     try {
         closingInput = false;
         hostPlayer.attach(plugin.hwndWinampParent);
-        hostLibrary.attach(plugin.hwndLibraryParent, plugin.hwndWinampParent, hostPlayer.unicode());
+        hostLibrary.attach(plugin.hwndLibraryParent, plugin.hwndWinampParent, hostPlayer.unicode(), plugin.hDllInstance);
         INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_LISTVIEW_CLASSES};
         if (!InitCommonControlsEx(&controls)) throw Error("Windows could not initialize Media Library controls.");
         const auto settings = settingsDirectory(plugin.hwndWinampParent);

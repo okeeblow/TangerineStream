@@ -11,7 +11,7 @@ HunterGate(
     SHA1 6498c5d0dec25d7fffb2b0574ebaf265179b894d
     LOCAL
 )
-project(ml_tangerinestream VERSION 0.64 LANGUAGES C CXX RC)
+project(ml_tangerinestream VERSION 0.65 LANGUAGES C CXX RC)
 set(TANGERINE_PRODUCT_NAME "Tangerine Stream")
 # Use decimal fields in VERSIONINFO. Each extra six after .66 is one revision.
 string(SUBSTRING "${PROJECT_VERSION_MINOR}" 0 2 release_minor)
@@ -111,6 +111,8 @@ endfunction()
 set_property(SOURCE src/resources/input.rc src/resources/plugin.rc APPEND PROPERTY OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/tangerine.ico"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/tangerine_product.h")
+file(GLOB navigation_icons CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/navigation/*.png")
+set_property(SOURCE src/resources/plugin.rc APPEND PROPERTY OBJECT_DEPENDS ${navigation_icons})
 set(host_player_sources src/host/host_player.cpp src/host/compat/winamp-2.9x/player.cpp)
 add_wacup_plugin(in_tangerinestream
     src/playback/input.cpp src/playback/progressive_input.cpp

@@ -4,6 +4,17 @@
 
 IDI_TANGERINE ICON "tangerine.ico"
 
+IDB_NAV_ALBUMS RCDATA "navigation/albums.png"
+IDB_NAV_GENRES RCDATA "navigation/genres.png"
+IDB_NAV_ALBUM_ARTISTS RCDATA "navigation/album_artists.png"
+IDB_NAV_ARTISTS RCDATA "navigation/artists.png"
+IDB_NAV_TRACKS RCDATA "navigation/tracks.png"
+IDB_NAV_FOLDERS RCDATA "navigation/folders.png"
+IDB_NAV_PLAYLISTS RCDATA "navigation/playlists.png"
+IDB_NAV_FAVORITES RCDATA "navigation/favorites.png"
+IDB_NAV_OFFLINE RCDATA "navigation/offline.png"
+IDB_NAV_SERVER RCDATA "navigation/server.png"
+
 1 VERSIONINFO
 FILEVERSION TS_VERSION_TUPLE
 PRODUCTVERSION TS_VERSION_TUPLE

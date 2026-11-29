@@ -1,8 +1,11 @@
+#define _ML_HEADER_IMPMLEMENT
 #include "host/host_library.hpp"
 #include "core/model.hpp"
 
 namespace tangerine {
-void HostLibrary::attach(HWND library, HWND player, bool unicodePlaylist) {
+void HostLibrary::attach(HWND library, HWND player, bool unicodePlaylist, HINSTANCE module) {
+    module_ = module;
+    navigationImages_.clear();
     library_ = library;
     unicodePlaylist_ = unicodePlaylist;
     const auto navigation = reinterpret_cast<HWND>(send(ML_IPC_NAVCTRL_GETHWND));
@@ -17,7 +20,26 @@ LRESULT HostLibrary::send(UINT command, WPARAM value) const {
     return SendMessageW(library_, WM_ML_IPC, value, command);
 }
 
-UINT_PTR HostLibrary::insert(std::wstring label, std::wstring invariant, UINT_PTR parent, bool branch) {
+int HostLibrary::navigationImage(int resource) {
+    const auto found = navigationImages_.find(resource);
+    if (found != navigationImages_.end()) return found->second;
+    MLIMAGESOURCE source{};
+    source.cbSize = sizeof(source);
+    source.hInst = module_;
+    source.lpszName = MAKEINTRESOURCEW(resource);
+    source.type = SRC_TYPE_PNG;
+    MLIMAGELISTITEM image{};
+    image.cbSize = sizeof(image);
+    image.hmlil = reinterpret_cast<HMLIMGLST>(MLNavCtrl_GetImageList(library_));
+    if (!image.hmlil) return -1;
+    image.filterUID = MLIF_FILTER1_UID;
+    image.pmlImgSource = &source;
+    const int index = MLImageList_Add(library_, &image);
+    if (index >= 0) navigationImages_.emplace(resource, index);
+    return index;
+}
+
+UINT_PTR HostLibrary::insert(std::wstring label, std::wstring invariant, UINT_PTR parent, bool branch, int iconResource) {
     if (nativeNavigation_) {
         NAVINSERTSTRUCT insert{};
         insert.hParent = parent ? MLNavCtrl_FindItemById(library_, parent) : nullptr;
@@ -29,6 +51,12 @@ UINT_PTR HostLibrary::insert(std::wstring label, std::wstring invariant, UINT_PT
         item.pszInvariant = invariant.data();
         item.styleMask = NIS_HASCHILDREN | NIS_DEFAULTIMAGE;
         item.style = NIS_DEFAULTIMAGE | (branch ? NIS_HASCHILDREN : 0);
+        const int image = iconResource ? navigationImage(iconResource) : -1;
+        if (image >= 0) {
+            item.style &= ~NIS_DEFAULTIMAGE;
+            item.mask |= NIMF_IMAGE | NIMF_IMAGESEL;
+            item.iImage = item.iSelectedImage = image;
+        }
         item.hItem = MLNavCtrl_InsertItem(library_, &insert);
         item.mask = NIMF_ITEMID;
         if (!item.hItem || !MLNavItem_GetInfo(library_, &item)) throw Error("The player could not add a library tree item.");
