@@ -199,10 +199,10 @@ struct ServiceStatus {
     std::string listenSubmissionError, favorites, downloads, playback;
 };
 
-enum class AlbumAction { play, enqueue, drop };
+enum class SelectionAction { play, enqueue, drop, pin, unpin };
 
-struct AlbumJob {
-    AlbumAction action;
+struct SelectionJob {
+    SelectionAction action;
     mlDropItemStruct drop;
     HWND target;
     std::future<std::vector<Track>> tracks;
@@ -295,10 +295,10 @@ public:
         serviceStatus[server].playback = std::move(message);
     }
     void sample(Id startedKey = 0);
-    void sendAlbums(std::vector<BrowseLocation> albums, AlbumAction action, mlDropItemStruct drop = {});
-    void finishAlbums();
-    void sendTrackRecords(const std::vector<Track>& tracks, AlbumAction action, mlDropItemStruct drop);
-    std::vector<Track> albumTracks(Id server, const BrowseLocation& album, bool downloadedOnly = true);
+    void submitSelection(std::vector<BrowseLocation> targets, SelectionAction action, mlDropItemStruct drop = {});
+    void finishSelectionJobs();
+    void sendTrackRecords(const std::vector<Track>& tracks, SelectionAction action, mlDropItemStruct drop);
+    std::vector<Track> resolveTracks(Id server, const BrowseLocation& target, bool downloadedOnly = true);
     void preparePlayback(const Track& track, const wchar_t* filename);
     void refreshInputs() {
         rememberInputs(enabledExtensions());
@@ -347,7 +347,7 @@ public:
     std::string playbackTrackingError;
 
 private:
-    std::deque<AlbumJob> albumJobs;
+    std::deque<SelectionJob> selectionJobs;
     std::atomic_bool stopping{false};
     std::thread browser, maintenance, listenWorker;
     std::mutex searchMutex, maintenanceMutex;
@@ -504,52 +504,85 @@ int inputQuery(InputRequest request, const wchar_t* filename, const wchar_t* fie
 }
 
 
-std::vector<Track> App::albumTracks(Id server, const BrowseLocation& album, bool downloadedOnly) {
-    auto inReleaseOrder = [&](std::vector<Track> tracks) {
-        if (album.kind == BrowseKind::albumTracks) sortRows(tracks, defaultSort(album.kind), false);
-        return tracks;
+std::vector<Track> App::resolveTracks(Id server, const BrowseLocation& target, bool downloadedOnly) {
+    std::vector<Track> result;
+    std::set<std::pair<BrowseKind, std::string>> ancestors;
+    std::unique_ptr<ServerApi> api;
+    auto collect = [&](auto& visit, const BrowseLocation& location) -> void {
+        auto key = std::make_pair(location.kind, location.id);
+        if (!ancestors.insert(key).second) return;
+        std::vector<Track> album;
+        for (int offset = 0; ; offset += pageSize) {
+            BrowsePage page;
+            bool remote = store.networkAvailable(server) && !localLocation(location);
+            if (remote) {
+                try {
+                    if (!api) api = http.connect(store.server(server));
+                    page = api->browse(location, {}, offset);
+                    store.rememberPage(server, location, true, offset, page);
+                } catch (const ConnectionError&) {
+                    store.connectionFailed(server);
+                    remote = false;
+                }
+            }
+            if (!remote) page = store.cachedPage(server, location, {}, offset);
+            auto& tracks = location.kind == BrowseKind::albumTracks ? album : result;
+            for (auto& track : page.tracks)
+                if (remote || !downloadedOnly || track.bytes > 0) tracks.push_back(std::move(track));
+            std::map<std::string, const Track*> songs;
+            for (const auto& track : page.relatedTracks) songs.emplace(track.id, &track);
+            for (const auto& item : page.items) {
+                auto song = songs.find(item.target.id);
+                if (item.target.kind == BrowseKind::song && song != songs.end())
+                    result.push_back(*song->second);
+                else visit(visit, item.target);
+            }
+            if (!page.more) break;
+        }
+        if (!album.empty()) {
+            sortRows(album, defaultSort(location.kind), false);
+            std::move(album.begin(), album.end(), std::back_inserter(result));
+        }
+        ancestors.erase(key);
     };
-    if (store.networkAvailable(server) && !localLocation(album)) {
-        try {
-            auto page = http.connect(store.server(server))->browse(album, {}, 0);
-            store.rememberPage(server, album, true, 0, page);
-            return inReleaseOrder(std::move(page.tracks));
-        } catch (const ConnectionError&) { store.connectionFailed(server); }
-    }
-    std::vector<Track> downloaded;
-    for (int offset = 0; ; offset += pageSize) {
-        auto page = store.cachedPage(server, album, {}, offset);
-        for (auto& track : page.tracks)
-            if (!downloadedOnly || track.bytes > 0) downloaded.push_back(std::move(track));
-        if (!page.more) return inReleaseOrder(std::move(downloaded));
-    }
+    collect(collect, target);
+    return result;
 }
 
-void App::sendAlbums(std::vector<BrowseLocation> albums, AlbumAction action, mlDropItemStruct drop) {
-    auto resolve = [this, albums = std::move(albums)] {
+void App::submitSelection(std::vector<BrowseLocation> targets, SelectionAction action, mlDropItemStruct drop) {
+    auto resolve = [this, targets = std::move(targets), action] {
         std::vector<Track> result;
-        for (const auto& album : albums) {
-            auto tracks = albumTracks(album.server, album);
+        const bool cache = action == SelectionAction::pin || action == SelectionAction::unpin;
+        for (const auto& target : targets) {
+            auto tracks = resolveTracks(target.server, target, !cache);
             std::move(tracks.begin(), tracks.end(), std::back_inserter(result));
         }
         return result;
     };
-    auto target = action == AlbumAction::drop ? WindowFromPoint(drop.p) : nullptr;
-    albumJobs.push_back({action, drop, target, std::async(std::launch::async, std::move(resolve))});
+    auto target = action == SelectionAction::drop ? WindowFromPoint(drop.p) : nullptr;
+    selectionJobs.push_back({action, drop, target, std::async(std::launch::async, std::move(resolve))});
 }
 
-void App::finishAlbums() {
-    while (!albumJobs.empty() && albumJobs.front().tracks.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        auto job = std::move(albumJobs.front());
-        albumJobs.pop_front();
-        if (job.action == AlbumAction::drop && (!IsWindow(job.target) || WindowFromPoint(job.drop.p) != job.target)) continue;
-        sendTrackRecords(job.tracks.get(), job.action, job.drop);
+void App::finishSelectionJobs() {
+    while (!selectionJobs.empty() && selectionJobs.front().tracks.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto job = std::move(selectionJobs.front());
+        selectionJobs.pop_front();
+        if (job.action == SelectionAction::drop && (!IsWindow(job.target) || WindowFromPoint(job.drop.p) != job.target)) continue;
+        try {
+            auto tracks = job.tracks.get();
+            if (!tracks.empty() && (job.action == SelectionAction::pin || job.action == SelectionAction::unpin)) {
+                store.pin(tracks, job.action == SelectionAction::pin);
+                wakeMaintenance();
+            } else sendTrackRecords(tracks, job.action, job.drop);
+        } catch (const std::exception& error) {
+            MessageBoxW(activeView, wide(error.what()).c_str(), pluginName, MB_ICONERROR);
+        }
     }
 }
 
-void App::sendTrackRecords(const std::vector<Track>& tracks, AlbumAction action, mlDropItemStruct drop) {
+void App::sendTrackRecords(const std::vector<Track>& tracks, SelectionAction action, mlDropItemStruct drop) {
     if (tracks.empty()) {
-        MessageBoxW(activeView, L"No tracks from the selected albums are available.", pluginName, MB_OK);
+        MessageBoxW(activeView, L"No tracks from the selected items are available.", pluginName, MB_OK);
         return;
     }
     struct Tags { std::wstring url, title, artist, album; };
@@ -571,7 +604,7 @@ void App::sendTrackRecords(const std::vector<Track>& tracks, AlbumAction action,
     }
     const int count = static_cast<int>(records.size());
     itemRecordListW list{records.data(), count, count};
-    hostLibrary.sendTracks(list, action == AlbumAction::enqueue, action == AlbumAction::drop ? &drop : nullptr);
+    hostLibrary.sendTracks(list, action == SelectionAction::enqueue, action == SelectionAction::drop ? &drop : nullptr);
 }
 
 void App::browse() {
@@ -941,7 +974,7 @@ LRESULT CALLBACK playerProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, D
                     app->nextInputRefresh = Clock::now() + std::chrono::seconds(30);
                     app->refreshInputs();
                 }
-                app->finishAlbums();
+                app->finishSelectionJobs();
             }
             auto key = msg == WM_WA_IPC ? app->playback.key(reinterpret_cast<const wchar_t*>(w)) : 0;
             app->sample(key);
@@ -1448,7 +1481,7 @@ private:
 
     BrowseKind category;
     BrowseLocation location;
-    std::vector<BrowseLocation> draggedAlbums;
+    std::vector<BrowseLocation> draggedTargets;
     std::vector<Track> draggedTracks;
     std::string query;
     SortChoice order = defaultSort(BrowseKind::albums);
@@ -1548,10 +1581,10 @@ private:
                          defaultSort(playlist ? BrowseKind::playlistTracks : BrowseKind::albumTracks));
     }
     void reorderPreview(std::shared_ptr<const AlbumResultTracks> rows);
-    const BrowseLocation* albumAt(int index) const {
+    const BrowseLocation* targetAt(int index) const {
         if (showTracks() || index < 0 || index >= rowCount()) return nullptr;
         const auto& target = itemAt(index).target;
-        return target.kind == BrowseKind::albumTracks ? &target : nullptr;
+        return &target;
     }
     void startSearch();
     void resetContent();
@@ -1587,7 +1620,7 @@ private:
         return browseField(track, field);
     }
     std::vector<Track> selection();
-    std::vector<BrowseLocation> selectedAlbums() const;
+    std::vector<BrowseLocation> selectedTargets() const;
     const Server* selected() const;
 };
 
@@ -2115,7 +2148,7 @@ void View::updatePreview() {
         auto page = std::make_shared<BrowsePage>();
         for (auto& target : targets) {
             if (cancelled()) return ViewDetails{};
-            auto rows = owner->albumTracks(target.server, target, false);
+            auto rows = owner->resolveTracks(target.server, target, false);
             std::move(rows.begin(), rows.end(), std::back_inserter(page->tracks));
         }
         auto preview = std::make_shared<AlbumResultTracks>();
@@ -2512,15 +2545,7 @@ void View::updateButtons() {
     const bool haveRows = ListView_GetSelectedCount(preview ? GetDlgItem(hwnd, IDC_RESULTS) : list) > 0;
     EnableWindow(GetDlgItem(hwnd, IDC_QUERY), haveServer);
     EnableWindow(GetDlgItem(hwnd, IDC_OPEN), haveRows && !preview);
-    EnableWindow(GetDlgItem(hwnd, IDC_CACHE_MENU), haveRows && (preview || showTracks() || groupedAlbums()));
-    bool playable = haveRows && (preview || showTracks() || albumActions());
-    if (playable && !preview && !showTracks()) {
-        for (int i = ListView_GetNextItem(list, -1, LVNI_SELECTED); i >= 0;
-             i = ListView_GetNextItem(list, i, LVNI_SELECTED)) {
-            if (!albumAt(i)) { playable = false; break; }
-        }
-    }
-    for (int id : {IDC_PLAY, IDC_ENQUEUE}) EnableWindow(GetDlgItem(hwnd, id), playable);
+    for (int id : {IDC_PLAY, IDC_ENQUEUE, IDC_CACHE_MENU}) EnableWindow(GetDlgItem(hwnd, id), haveRows);
 }
 
 std::vector<Track> View::selection() {
@@ -2548,11 +2573,11 @@ void View::beginDrag(const NMLISTVIEW& notification) {
         else if (groupedAlbums()) {
             for (int i : projection.albums[row].rows) draggedTracks.push_back(projectionSource->tracks[i]);
         } else draggedTracks.push_back(trackAt(row));
-    } else if (const auto* album = albumAt(row)) {
-        draggedAlbums = ListView_GetItemState(list, row, LVIS_SELECTED) ?
-            selectedAlbums() : std::vector<BrowseLocation>{*album};
+    } else if (const auto* target = targetAt(row)) {
+        draggedTargets = ListView_GetItemState(list, row, LVIS_SELECTED) ?
+            selectedTargets() : std::vector<BrowseLocation>{*target};
     }
-    if (draggedAlbums.empty() && draggedTracks.empty()) return;
+    if (draggedTargets.empty() && draggedTracks.empty()) return;
     SetCapture(hwnd);
     POINT point = notification.ptAction;
     MapWindowPoints(notification.hdr.hwndFrom, hwnd, &point, 1);
@@ -2560,13 +2585,13 @@ void View::beginDrag(const NMLISTVIEW& notification) {
 }
 
 void View::cancelDrag() {
-    draggedAlbums.clear();
+    draggedTargets.clear();
     draggedTracks.clear();
     if (GetCapture() == hwnd) ReleaseCapture();
 }
 
 void View::drag(POINT point, bool released) {
-    if (draggedAlbums.empty() && draggedTracks.empty()) return;
+    if (draggedTargets.empty() && draggedTracks.empty()) return;
     mlDropItemStruct drop{};
     drop.type = hostLibrary.recordType();
     drop.p = point;
@@ -2574,32 +2599,32 @@ void View::drag(POINT point, bool released) {
     drop.flags = released ? ML_HANDLEDRAG_FLAG_NOCURSOR : 0;
     library(ML_IPC_HANDLEDRAG, reinterpret_cast<WPARAM>(&drop));
     if (released) {
-        auto albums = std::move(draggedAlbums);
+        auto targets = std::move(draggedTargets);
         auto tracks = std::move(draggedTracks);
         cancelDrag();
         if (drop.result > 0) {
-            if (!tracks.empty()) app->sendTrackRecords(tracks, AlbumAction::drop, drop);
-            else if (!albums.empty()) app->sendAlbums(std::move(albums), AlbumAction::drop, drop);
+            if (!tracks.empty()) app->sendTrackRecords(tracks, SelectionAction::drop, drop);
+            else if (!targets.empty()) app->submitSelection(std::move(targets), SelectionAction::drop, drop);
         }
     }
 }
 
-std::vector<BrowseLocation> View::selectedAlbums() const {
-    std::vector<BrowseLocation> albums;
+std::vector<BrowseLocation> View::selectedTargets() const {
+    std::vector<BrowseLocation> targets;
     for (int i = ListView_GetNextItem(list, -1, LVNI_SELECTED); i >= 0;
          i = ListView_GetNextItem(list, i, LVNI_SELECTED)) {
-        auto* album = albumAt(i);
-        if (!album) return {};
-        albums.push_back(*album);
+        auto* target = targetAt(i);
+        if (!target) return {};
+        targets.push_back(*target);
     }
-    return albums;
+    return targets;
 }
 
 void View::play(bool enqueue) {
     if (!showTracks() && !groupedAlbums() && !(hasPreview() && previewFocus)) {
-        auto albums = selectedAlbums();
-        if (!albums.empty()) app->sendAlbums(std::move(albums),
-                                             enqueue ? AlbumAction::enqueue : AlbumAction::play);
+        auto targets = selectedTargets();
+        if (!targets.empty()) app->submitSelection(std::move(targets),
+                                             enqueue ? SelectionAction::enqueue : SelectionAction::play);
         return;
     }
     auto items = selection();
@@ -2624,6 +2649,11 @@ void View::play(bool enqueue) {
 }
 
 void View::cache(bool pin) {
+    if (!showTracks() && !groupedAlbums() && !(hasPreview() && previewFocus)) {
+        auto targets = selectedTargets();
+        if (!targets.empty()) app->submitSelection(std::move(targets), pin ? SelectionAction::pin : SelectionAction::unpin);
+        return;
+    }
     auto items = selection();
     if (items.empty()) return;
     app->store.pin(items, pin);
@@ -3038,10 +3068,10 @@ void View::layout(int width, int height) {
         visible(id, show);
         if (show) place(id, footer, 10);
     };
-    action(IDC_PLAY, currentServer && (showTracks() || albumActions() || preview));
-    action(IDC_ENQUEUE, currentServer && (showTracks() || albumActions() || preview));
+    action(IDC_PLAY, currentServer);
+    action(IDC_ENQUEUE, currentServer);
     action(IDC_OPEN, currentServer && !showTracks());
-    action(IDC_CACHE_MENU, currentServer && (showTracks() || groupedAlbums() || preview));
+    action(IDC_CACHE_MENU, currentServer);
     move(IDC_STATUS, left, footer, width - gap - left, row);
     SelectObject(dc, previous);
     ReleaseDC(hwnd, dc);
