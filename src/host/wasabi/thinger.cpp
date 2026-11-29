@@ -19,7 +19,7 @@
 // The build 488 SDK service factory locks issued interfaces through this pointer.
 ComponentAPI* api = nullptr;
 
-namespace tangerine::winamp3 {
+namespace tangerine::wasabi {
 namespace {
 int skinPart = -1;
 HWND receiver = nullptr;

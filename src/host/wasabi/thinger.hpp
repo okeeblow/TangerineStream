@@ -5,7 +5,7 @@
 
 class ComponentAPI;
 
-namespace tangerine::winamp3 {
+namespace tangerine::wasabi {
 
 void registerThinger(ComponentAPI* host);
 void loadThingerSkin(HINSTANCE module, const std::filesystem::path& profile);

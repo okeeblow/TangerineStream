@@ -4,7 +4,7 @@
 #include "studio/services/svc_objectdir.h"
 #include <cstring>
 
-namespace tangerine::winamp3 {
+namespace tangerine::wasabi {
 namespace {
 svc_objectDir* directory = nullptr;
 struct LibrarySource {

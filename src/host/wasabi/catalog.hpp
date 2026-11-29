@@ -8,7 +8,7 @@
 
 namespace tangerine { class Store; }
 
-namespace tangerine::winamp3 {
+namespace tangerine::wasabi {
 
 struct SamplerTrack {
     std::string playstring;
@@ -24,4 +24,4 @@ void cacheAlbumSampler(Store& store, Id server, const std::filesystem::path& mus
                        std::vector<std::string> albums, const std::atomic_bool& stopping,
                        std::vector<SamplerTrack>& tracks);
 
-} // namespace tangerine::winamp3
+} // namespace tangerine::wasabi

@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <commctrl.h>
 
-namespace tangerine::winamp3 {
+namespace tangerine::wasabi {
 namespace {
 constexpr UINT closeForm = WM_APP + 1;
 constexpr char setupGroup[] = "tangerine.stream.setup";

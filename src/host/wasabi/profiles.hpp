@@ -2,7 +2,7 @@
 
 #include "storage/store.hpp"
 
-namespace tangerine::winamp3 {
+namespace tangerine::wasabi {
 
 class Profiles {
 public:

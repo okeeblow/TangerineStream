@@ -8,7 +8,7 @@
 #include <fstream>
 #include <limits>
 
-namespace tangerine::winamp3 {
+namespace tangerine::wasabi {
 namespace {
 namespace fs = std::filesystem;
 constexpr size_t tracksPerAlbum = 4;
@@ -102,4 +102,4 @@ void cacheAlbumSampler(Store& store, Id server, const std::filesystem::path& mus
         }
     }
 }
-} // namespace tangerine::winamp3
+} // namespace tangerine::wasabi

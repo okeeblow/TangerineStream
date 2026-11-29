@@ -1,8 +1,8 @@
-Tangerine Stream for Winamp3
+Tangerine Stream Wasabi component
 
-Run build.bat --winamp3 from the repository root. Copy tangerinestream.wac
-from build-mingw32 into Wacs for Winamp3 build 488, or into
-Wacs\tangerine.stream for WasabiPlayer 499g.
+Run build.bat --wasabi or build.bat --winamp3 from the repository root.
+Copy tangerinestream.wac from build-mingw32 into Wacs for Winamp3 build
+488, or into Wacs\tangerine.stream for WasabiPlayer 499g.
 
 On WasabiPlayer 499g, the component supplies the Thinger layouts missing
 from the default skin. Skins that include their own layouts use them.
