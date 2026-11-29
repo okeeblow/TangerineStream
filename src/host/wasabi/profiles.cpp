@@ -6,7 +6,7 @@
 #include <cstring>
 #include <iterator>
 
-namespace tangerine::winamp3 {
+namespace tangerine::wasabi {
 namespace {
 std::wstring setting(const std::filesystem::path& ini, const wchar_t* section, const wchar_t* key) {
     wchar_t value[2048];

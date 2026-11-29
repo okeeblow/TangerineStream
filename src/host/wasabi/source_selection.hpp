@@ -6,7 +6,7 @@
 class ComponentAPI;
 class RootWnd;
 
-namespace tangerine::winamp3 {
+namespace tangerine::wasabi {
 struct SourceQuery {
     std::string label;
     std::string query;

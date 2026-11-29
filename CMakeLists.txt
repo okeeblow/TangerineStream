@@ -154,7 +154,7 @@ target_link_libraries(ml_tangerinestream PRIVATE
     tangerine_catalog date::date comctl32 windowscodecs ole32 gdi32 uuid uxtheme)
 
 if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
-    add_subdirectory(src/host/winamp3 EXCLUDE_FROM_ALL)
+    add_subdirectory(src/host/wasabi EXCLUDE_FROM_ALL)
 endif()
 
 if(TANGERINE_SCREENSHOTS)

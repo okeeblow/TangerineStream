@@ -9,7 +9,7 @@
 #include <commctrl.h>
 #include <windowsx.h>
 
-namespace tangerine::winamp3 {
+namespace tangerine::wasabi {
 namespace {
 class TreeItem;
 
