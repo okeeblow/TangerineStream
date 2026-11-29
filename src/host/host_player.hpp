@@ -13,7 +13,7 @@ public:
     void enqueue(const wchar_t* filename, const wchar_t* title, int seconds) const;
     void metadataChanged(const wchar_t* filename) const;
     InputExtensions inputExtensions() const;
-    In_Module* selectInput(const wchar_t* filename, const In_Module* exclude) const;
+    HostInputModule* selectInput(const wchar_t* filename, const HostInputModule* exclude) const;
 
 private:
     LRESULT send(UINT command, WPARAM value = 0) const;

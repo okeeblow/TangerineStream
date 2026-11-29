@@ -14,3 +14,10 @@
 #undef _MSC_VER
 #undef TS_RESTORE_COMPILER
 #endif
+
+#ifdef _WIN64
+#include "host/input/wacup_x64.hpp"
+namespace tangerine { using HostInputModule = wacup::InputModule; }
+#else
+namespace tangerine { using HostInputModule = In_Module; }
+#endif

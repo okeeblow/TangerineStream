@@ -23,6 +23,8 @@ public:
     void update(const wchar_t* path, LONGLONG bytes, LONGLONG total);
     void finish(const wchar_t* path);
     void configureOutput(int volume, int pan);
+    void setVolume(int level) { if (opened_) input_.outMod->SetVolume(level); }
+    void setPan(int level) { if (opened_) input_.outMod->SetPan(level); }
     void pause(bool value);
     void seek(int ms);
     int position();

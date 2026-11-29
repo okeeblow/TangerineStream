@@ -14,25 +14,26 @@
 
 #include "host/host_profile.hpp"
 #include "host/host_player.hpp"
+#include "host/input/input_decoder.hpp"
 #include "host/compat/winamp-2.9x/input_abi.hpp"
 
 namespace {
 using tangerine::InputRequest;
-In_Module input{};
+using tangerine::HostInputModule;
+HostInputModule input{};
 tangerine::HostPlayer hostPlayer;
 std::mutex nameMutex;
 std::wstring current;
 std::weak_ptr<tangerine::ProgressiveInput> metadataPlayer;
 int duration = -1;
-In_Module* nativePlayer = nullptr;
-Out_Module* previousOutput = nullptr;
-In_Module previousCallbacks{};
-std::string ansiSource;
-bool paused = false;
-int pendingSeek = -1, volume = -1, pan = 0;
+tangerine::InputDecoder nativePlayer;
+#ifndef _WIN64
 int equalizerEnabled = 0, equalizerPreamp = 0;
 std::array<char, 10> equalizerBands{};
 bool haveEqualizer = false;
+#endif
+bool paused = false;
+int pendingSeek = -1, volume = -1, pan = 0;
 
 struct AudioFile {
     std::vector<wchar_t> path = std::vector<wchar_t>(32768);
@@ -65,7 +66,7 @@ UINT_PTR serial = 0;
 HWND receiver = nullptr;
 constexpr wchar_t receiverClass[] = L"TangerineStream.InputPlayback";
 
-In_Module* selectInput(const wchar_t* source) {
+HostInputModule* selectInput(const wchar_t* source) {
     return hostPlayer.selectInput(source, &input);
 }
 
@@ -103,6 +104,12 @@ void getFileInfo(const wchar_t* filename, wchar_t* title, int* length) {
     }
 }
 
+void setPaused(bool value) {
+    paused = value;
+    if (nativePlayer) nativePlayer.pause(value);
+    else if (progressive) progressive->pause(value);
+}
+
 void stop() {
     std::unique_ptr<AudioFile> downloaded;
     {
@@ -113,13 +120,7 @@ void stop() {
         downloaded = std::move(completed);
     }
     if (progressive) { progressive->stop(); progressive.reset(); }
-    if (nativePlayer) {
-        nativePlayer->Stop();
-        nativePlayer->outMod = previousOutput;
-        if (hostPlayer.lateInputCallbacks()) tangerine::copyLegacyHostCallbacks(*nativePlayer, previousCallbacks);
-        nativePlayer = nullptr;
-    }
-    ansiSource.clear();
+    nativePlayer.stop();
     playingFile.reset();
     std::wstring finished;
     {
@@ -139,26 +140,16 @@ void stop() {
 bool playNative(const wchar_t* source) {
     auto* module = selectInput(source);
     if (!module || !module->Play || !module->Stop) return false;
-    const wchar_t* name = source; // playingFile owns the path until the decoder stops.
-    if (!(module->version & IN_UNICODE)) {
-        ansiSource = tangerine::toHostFilename(name);
-        name = reinterpret_cast<const wchar_t*>(ansiSource.data());
-    }
-    previousOutput = module->outMod;
-    if (hostPlayer.lateInputCallbacks()) {
-        tangerine::copyLegacyHostCallbacks(previousCallbacks, *module);
-        tangerine::copyLegacyHostCallbacks(*module, input);
-    }
-    module->outMod = input.outMod;
-    nativePlayer = module;
-    if (!module->Play(name)) {
-        input.is_seekable = module->is_seekable;
-        return true;
-    }
-    module->outMod = previousOutput;
-    if (hostPlayer.lateInputCallbacks()) tangerine::copyLegacyHostCallbacks(*module, previousCallbacks);
-    nativePlayer = nullptr;
-    return false;
+    if (!nativePlayer.start(input, *module, source, pendingSeek, hostPlayer.lateInputCallbacks())) return false;
+    input.is_seekable = module->is_seekable;
+    return true;
+}
+
+// Called with downloadMutex held. The x64 adapter hands completed files to
+// WACUP's decoder, which owns the native output, DSP and visualization calls.
+void finishDownload(const Download& job) {
+    if (job.player) job.player->finish(completed ? completed->path.data() : nullptr);
+    else PostMessageW(receiver, tangerine::ProgressiveInput::finished, job.serial, completed != nullptr);
 }
 
 void downloadLoop() {
@@ -175,16 +166,18 @@ void downloadLoop() {
             file = std::make_unique<AudioFile>();
             file->attempts.excluded = job->excluded;
             file->attempts.cancel = job->cancel;
-            file->attempts.progress = {job->player.get(), [](void* context, const wchar_t* path, LONGLONG bytes, LONGLONG total) {
-                static_cast<tangerine::ProgressiveInput*>(context)->update(path, bytes, total);
-            }};
+            if (job->player) {
+                file->attempts.progress = {job->player.get(), [](void* context, const wchar_t* path, LONGLONG bytes, LONGLONG total) {
+                    static_cast<tangerine::ProgressiveInput*>(context)->update(path, bytes, total);
+                }};
+            }
             if (query(InputRequest::fetch, job->filename.c_str(), nullptr, file->path.data(), file->path.size(),
                       &file->lease, &file->attempts) != tangerine::fileReady) file.reset();
         } catch (...) { file.reset(); }
         std::scoped_lock lock(downloadMutex);
         if (loading == job) {
             completed = std::move(file);
-            job->player->finish(completed ? completed->path.data() : nullptr);
+            finishDownload(*job);
         }
     }
 }
@@ -194,10 +187,12 @@ bool startFile(std::unique_ptr<AudioFile>& file) {
     playingFile = std::move(file);
     if (volume >= 0 && nativePlayer->SetVolume) nativePlayer->SetVolume(volume);
     if (nativePlayer->SetPan) nativePlayer->SetPan(pan);
+#ifndef _WIN64
     if (haveEqualizer && nativePlayer->EQSet) nativePlayer->EQSet(equalizerEnabled, equalizerBands.data(), equalizerPreamp);
     if (pendingSeek >= 0 && input.is_seekable && nativePlayer->SetOutputTime) nativePlayer->SetOutputTime(pendingSeek);
+#endif
     pendingSeek = -1;
-    if (paused && nativePlayer->Pause) nativePlayer->Pause();
+    if (paused) setPaused(true);
     return true;
 }
 
@@ -218,10 +213,10 @@ LRESULT CALLBACK receiverProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     }
     try {
         if (l && file) {
-            if (progressive->outputOpen()) pendingSeek = progressive->position();
-            progressive->stop();
-            progressive.reset();
-            {
+            if (progressive) {
+                if (progressive->outputOpen()) pendingSeek = progressive->position();
+                progressive->stop();
+                progressive.reset();
                 std::scoped_lock lock(nameMutex);
                 metadataPlayer.reset();
             }
@@ -251,6 +246,7 @@ bool startSource(const std::wstring& filename, unsigned excluded, std::unique_pt
     job->excluded = excluded;
     job->serial = ++serial;
     job->cached = bool(cached);
+#ifndef _WIN64
     job->player = std::make_shared<tangerine::ProgressiveInput>(input, selectInput, receiver, serial, duration);
     job->player->pause(paused);
     if (pendingSeek >= 0) job->player->seek(pendingSeek);
@@ -260,12 +256,13 @@ bool startSource(const std::wstring& filename, unsigned excluded, std::unique_pt
         std::scoped_lock lock(nameMutex);
         metadataPlayer = progressive;
     }
+#endif
     {
         std::scoped_lock lock(downloadMutex);
         loading = job;
         if (cached) {
             completed = std::move(cached);
-            job->player->finish(completed->path.data());
+            finishDownload(*job);
         } else {
             if (!downloader.joinable()) downloader = std::thread(downloadLoop);
             queued = job;
@@ -276,10 +273,11 @@ bool startSource(const std::wstring& filename, unsigned excluded, std::unique_pt
     return true;
 }
 
-int play(const wchar_t* filename) {
+int play(const wchar_t* filename, int startMilliseconds) {
     stop();
     try {
         if (!filename || !input.outMod) return 1;
+        pendingSeek = startMilliseconds;
         hostPlayer.attach(input.hMainWindow);
         {
             std::scoped_lock lock(nameMutex);
@@ -339,8 +337,12 @@ extern "C" __declspec(dllexport) int winampGetExtendedFileInfoW(
     return metadata(filename, tag, output, capacity);
 }
 
-extern "C" __declspec(dllexport) In_Module* winampGetInModule2() {
+extern "C" __declspec(dllexport) HostInputModule* winampGetInModule2() {
     static const bool initialized = [] {
+#ifdef _WIN64
+        tangerine::wacup::configureInput(input, [] { registerDescription(); return 0; },
+                                         play, [](int value) { setPaused(value != 0); });
+#else
         static char extensions[] = "TSTREAM\0" TS_PRODUCT_NAME " track\0";
 #ifdef IN_VER_RET
         static wchar_t description[] = TS_PRODUCT_NAME_W L" Input v" TS_VERSION_STRING;
@@ -354,35 +356,40 @@ extern "C" __declspec(dllexport) In_Module* winampGetInModule2() {
         input.Init = registerDescription;
 #endif
         input.FileExtensions = extensions;
+        input.Play = [](const wchar_t* file) { return play(file, -1); };
+        input.Pause = [] { setPaused(true); };
+        input.UnPause = [] { setPaused(false); };
+#endif
         input.UsesOutputPlug = IN_MODULE_FLAG_USES_OUTPUT_PLUGIN;
         input.Config = input.About = about;
         input.Quit = quit;
         input.GetFileInfo = getFileInfo;
         input.InfoBox = [](const wchar_t*, HWND) { return 1; }; // File info unchanged
         input.IsOurFile = [](const wchar_t* file) { return query(InputRequest::recognize, file); };
-        input.Play = play;
         input.Stop = stop;
-        input.Pause = [] { paused = true; if (nativePlayer) nativePlayer->Pause(); else if (progressive) progressive->pause(true); };
-        input.UnPause = [] { paused = false; if (nativePlayer) nativePlayer->UnPause(); else if (progressive) progressive->pause(false); };
-        input.IsPaused = [] { return nativePlayer ? nativePlayer->IsPaused() : int(paused); };
+        input.IsPaused = [] { return nativePlayer && nativePlayer->IsPaused ? nativePlayer->IsPaused() : int(paused); };
         input.GetLength = [] {
-            return duration >= 0 || !nativePlayer ? duration : nativePlayer->GetLength();
+            return duration >= 0 || !nativePlayer || !nativePlayer->GetLength ? duration : nativePlayer->GetLength();
         };
-        input.GetOutputTime = [] { return nativePlayer ? nativePlayer->GetOutputTime() : progressive ? progressive->position() : std::max(0, pendingSeek); };
+        input.GetOutputTime = [] {
+            if (nativePlayer && nativePlayer->GetOutputTime) return nativePlayer->GetOutputTime();
+            return progressive ? progressive->position() : std::max(0, pendingSeek);
+        };
         input.SetOutputTime = [](int ms) {
-            if (ms >= 0 && nativePlayer && nativePlayer->is_seekable) nativePlayer->SetOutputTime(ms);
+            if (ms >= 0 && nativePlayer && nativePlayer->is_seekable && nativePlayer->SetOutputTime) nativePlayer->SetOutputTime(ms);
             else if (ms >= 0 && !nativePlayer) { pendingSeek = ms; if (progressive) progressive->seek(ms); }
         };
         input.SetVolume = [](int level) {
             if (level >= 0) volume = level;
-            if (nativePlayer) nativePlayer->SetVolume(level);
-            else if (progressive && progressive->outputOpen()) input.outMod->SetVolume(level);
+            if (nativePlayer && nativePlayer->SetVolume) nativePlayer->SetVolume(level);
+            else if (progressive) progressive->setVolume(level);
         };
         input.SetPan = [](int level) {
             pan = level;
-            if (nativePlayer) nativePlayer->SetPan(level);
-            else if (progressive && progressive->outputOpen()) input.outMod->SetPan(level);
+            if (nativePlayer && nativePlayer->SetPan) nativePlayer->SetPan(level);
+            else if (progressive) progressive->setPan(level);
         };
+#ifndef _WIN64
         input.EQSet = [](int on, char bands[10], int preamp) {
             if (bands) {
                 equalizerEnabled = on;
@@ -393,6 +400,7 @@ extern "C" __declspec(dllexport) In_Module* winampGetInModule2() {
             if (nativePlayer && nativePlayer->EQSet) nativePlayer->EQSet(on, bands, preamp);
         };
         tangerine::adaptLegacyInputAbi(input);
+#endif
         return true;
     }();
     (void)initialized;
