@@ -289,56 +289,71 @@ void start() {
 }
 
 class TangerineComponent final : public WaComponent {
-    int _dispatch(int message, void* result, void** params, int count) override {
-        switch (message) {
-        case GETNAME: *static_cast<const char**>(result) = TS_PRODUCT_NAME; break;
-        case GETGUID: *static_cast<GUID*>(result) = componentId; break;
-        case GETHINSTANCE: *static_cast<HINSTANCE*>(result) = module; break;
-        case SETHINSTANCE: module = *static_cast<HINSTANCE*>(params[0]); break;
-        case REGISTERSERVICES: {
-            host = *static_cast<ComponentAPI**>(params[0]);
-            wchar_t executable[32768];
-            const auto size = GetModuleFileNameW(nullptr, executable, std::size(executable));
-            if (size && size < std::size(executable))
-                profile = std::filesystem::path(executable).parent_path() / TS_PRODUCT_NAME_W;
-            tangerine::wasabi::registerThinger(host);
-            break;
+    int _dispatch(int message, void* result, void** params, int count) override;
+
+    const char* getName() { return TS_PRODUCT_NAME; }
+    GUID getGUID() { return componentId; }
+    HINSTANCE gethInstance() { return module; }
+    void sethInstance(HINSTANCE instance) { module = instance; }
+
+    void registerServices(ComponentAPI* api) {
+        host = api;
+        wchar_t executable[32768];
+        const auto size = GetModuleFileNameW(nullptr, executable, std::size(executable));
+        if (size && size < std::size(executable))
+            profile = std::filesystem::path(executable).parent_path() / TS_PRODUCT_NAME_W;
+        registerThinger(host);
+    }
+    void deregisterServices() {
+        stop();
+        unregisterThinger();
+        host = nullptr;
+    }
+    void onDestroy() { stop(); }
+
+    int onNotify(int message, int event) {
+        if (message == WAC_NOTIFY_BEFORELOADINGSKINELEMENTS && !profile.empty()) {
+            // The Thinger can appear before the playlist service reaches ONAPPRUNNING.
+            connectControls();
+            try { loadThingerSkin(module, profile); }
+            catch (const std::exception&) { }
         }
-        case DEREGISTERSERVICES:
-            stop();
-            tangerine::wasabi::unregisterThinger();
-            host = nullptr;
-            break;
-        case ONNOTIFY:
-            if (count && *static_cast<int*>(params[0]) == WAC_NOTIFY_BEFORELOADINGSKINELEMENTS && !profile.empty()) {
-                // The player can display the Thinger before the playlist service reaches ONAPPRUNNING.
-                connectControls();
-                try { tangerine::wasabi::loadThingerSkin(module, profile); }
-                catch (const std::exception&) { }
+        if (message == WAC_NOTIFY_SKINGUILOADED) attachThingerButtons();
+        if (message == WAC_NOTIFY_SERVICE_NOTIFY) {
+            if (event == SvcNotify::ONSTARTUP && !profiles) {
+                // Build 488 reads the source directory when its library window is first created.
+                try {
+                    profiles = std::make_unique<Profiles>(profile);
+                    updateLibrarySources(host, *profiles);
+                } catch (const std::exception& error) { std::ofstream(profile / L"Refresh status.txt") << error.what(); }
             }
-            if (count && *static_cast<int*>(params[0]) == WAC_NOTIFY_SKINGUILOADED)
-                attachThingerButtons();
-            // The Playlist Editor restores saved playlists at this run level.
-            if (count >= 2 && *static_cast<int*>(params[0]) == WAC_NOTIFY_SERVICE_NOTIFY) {
-                const auto event = *static_cast<int*>(params[1]);
-                if (event == SvcNotify::ONSTARTUP && !profiles) {
-                    // Build 488 reads the source directory when its library window is first created.
-                    try {
-                        profiles = std::make_unique<Profiles>(profile);
-                        updateLibrarySources(host, *profiles);
-                    } catch (const std::exception& error) { std::ofstream(profile / L"Refresh status.txt") << error.what(); }
-                }
-                if (event == SvcNotify::ONAPPRUNNING) start();
-                if (event == SvcNotify::ONSHUTDOWN) stop();
-            }
-            *static_cast<int*>(result) = 0;
-            break;
-        case ONDESTROY: stop(); break;
-        default: return 0;
+            // The Playlist Editor has restored its saved playlists by ONAPPRUNNING.
+            if (event == SvcNotify::ONAPPRUNNING) start();
+            if (event == SvcNotify::ONSHUTDOWN) stop();
         }
-        return 1;
+        return 0;
     }
 };
+
+#define CBCLASS TangerineComponent
+START_DISPATCH
+    CB(GETNAME, getName)
+    CB(GETGUID, getGUID)
+    CB(GETHINSTANCE, gethInstance)
+    VCB(SETHINSTANCE, sethInstance)
+    VCB(REGISTERSERVICES, registerServices)
+    VCB(DEREGISTERSERVICES, deregisterServices)
+    VCB(ONDESTROY, onDestroy)
+    case ONNOTIFY: {
+        // WaComponent defaults omitted notification parameters to zero.
+        int zero = 0;
+        void* fields[] = {nparam > 0 ? params[0] : &zero, nparam > 1 ? params[1] : &zero};
+        cb(&CBCLASS::onNotify, retval, fields, 2);
+        break;
+    }
+END_DISPATCH
+#undef CBCLASS
+
 TangerineComponent component;
 } // namespace
 
