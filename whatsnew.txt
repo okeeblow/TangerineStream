@@ -1,3 +1,7 @@
+Tangerine Stream 0.66 (November 28th, 2026):
+* Media Library keyboard shortcuts
+* play, enqueue, or cache whole collections
+
 Tangerine Stream 0.65 (November 28th, 2026):
 * new category icons in the library tree
 
