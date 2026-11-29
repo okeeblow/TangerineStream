@@ -3,6 +3,7 @@
 #include "host/sdk_services.hpp"
 
 #include <wincodec.h>
+#include <wrl/client.h>
 #include <api/service/svcs/svc_imgload.h>
 #include <api/service/waservicefactory.h>
 #include <algorithm>
@@ -11,6 +12,7 @@
 
 namespace tangerine {
 namespace {
+using Microsoft::WRL::ComPtr;
 
 constexpr int playbackCoverSize = 640;
 constexpr int artworkWorkers = 6;
@@ -25,20 +27,6 @@ LibraryItem albumArtwork(Store& store, const Track& track) {
         store.albumCover(track.server, track.albumId)};
 }
 
-template<class T> class Com {
-public:
-    Com() = default;
-    ~Com() { if (value_) value_->Release(); }
-    Com(const Com&) = delete;
-    Com& operator=(const Com&) = delete;
-    T** out() { return &value_; }
-    T* get() const { return value_; }
-    T* operator->() const { return value_; }
-
-private:
-    T* value_ = nullptr;
-};
-
 class ComApartment {
 public:
     ComApartment() : initialized_(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {}
@@ -50,17 +38,17 @@ private:
 };
 
 struct CoverFrame {
-    Com<IWICStream> stream;
-    Com<IWICBitmapDecoder> decoder;
-    Com<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
     UINT width = 0, height = 0;
 
     HRESULT open(IWICImagingFactory* factory, std::string& bytes) {
         if (!factory || bytes.empty()) return E_FAIL;
-        HRESULT hr = factory->CreateStream(stream.out());
+        HRESULT hr = factory->CreateStream(&stream);
         if (SUCCEEDED(hr)) hr = stream->InitializeFromMemory(reinterpret_cast<BYTE*>(bytes.data()), static_cast<DWORD>(bytes.size()));
-        if (SUCCEEDED(hr)) hr = factory->CreateDecoderFromStream(stream.get(), nullptr, WICDecodeMetadataCacheOnDemand, decoder.out());
-        if (SUCCEEDED(hr)) hr = decoder->GetFrame(0, frame.out());
+        if (SUCCEEDED(hr)) hr = factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder);
+        if (SUCCEEDED(hr)) hr = decoder->GetFrame(0, &frame);
         if (SUCCEEDED(hr)) hr = frame->GetSize(&width, &height);
         if (SUCCEEDED(hr) && (!width || !height || std::max(width, height) > INT_MAX)) return E_FAIL;
         return hr;
@@ -120,19 +108,19 @@ std::string loadArtwork(Store& store, HttpClient& http, IWICImagingFactory* fact
 std::vector<std::uint32_t> decode(IWICImagingFactory* factory, std::string& bytes, UINT size) {
     CoverFrame image;
     if (FAILED(image.open(factory, bytes)) || std::uint64_t(image.width) * image.height > 64'000'000) return {};
-    Com<IWICBitmapScaler> scaler;
-    Com<IWICFormatConverter> converter;
+    ComPtr<IWICBitmapScaler> scaler;
+    ComPtr<IWICFormatConverter> converter;
     UINT width = image.width, height = image.height;
     const auto longest = width > height ? width : height;
     width = std::max(1u, static_cast<UINT>(std::uint64_t(width) * size / longest));
     height = std::max(1u, static_cast<UINT>(std::uint64_t(height) * size / longest));
-    IWICBitmapSource* source = image.frame.get();
+    IWICBitmapSource* source = image.frame.Get();
     if (longest != size) {
-        if (FAILED(factory->CreateBitmapScaler(scaler.out())) ||
+        if (FAILED(factory->CreateBitmapScaler(&scaler)) ||
             FAILED(scaler->Initialize(source, width, height, WICBitmapInterpolationModeFant))) return {};
-        source = scaler.get();
+        source = scaler.Get();
     }
-    if (FAILED(factory->CreateFormatConverter(converter.out())) ||
+    if (FAILED(factory->CreateFormatConverter(&converter)) ||
         FAILED(converter->Initialize(source, GUID_WICPixelFormat32bppPBGRA,
                     WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return {};
     std::vector<std::uint32_t> scaled(width * height);
@@ -297,9 +285,9 @@ bool ArtworkLoader::workAvailable() const {
 
 void ArtworkLoader::load() {
     ComApartment apartment;
-    Com<IWICImagingFactory> factory;
+    ComPtr<IWICImagingFactory> factory;
     if (apartment) CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-        IID_IWICImagingFactory, reinterpret_cast<void**>(factory.out()));
+        IID_PPV_ARGS(factory.GetAddressOf()));
     for (;;) {
         Request request;
         Id track = 0;
@@ -321,16 +309,16 @@ void ArtworkLoader::load() {
             if (background) ++backgroundLoads_;
         }
         if (track) {
-            try { loadTrack(track, factory.get()); } catch (const std::exception&) {}
+            try { loadTrack(track, factory.Get()); } catch (const std::exception&) {}
             std::scoped_lock lock(mutex_);
             pendingTracks_.erase(track);
         } else {
             Thumbnail thumbnail{request.row, {}};
             const Id server = request.item.target.server;
             try {
-                if (factory.get()) {
-                    auto bytes = loadArtwork(store_, http_, factory.get(), services_, server, request.item, request.size);
-                    thumbnail.pixels = decode(factory.get(), bytes, request.size);
+                if (factory) {
+                    auto bytes = loadArtwork(store_, http_, factory.Get(), services_, server, request.item, request.size);
+                    thumbnail.pixels = decode(factory.Get(), bytes, request.size);
                 }
             } catch (const std::exception&) {
                 // A missing or unreachable cover still leaves a usable tile.
