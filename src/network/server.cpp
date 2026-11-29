@@ -10,6 +10,7 @@
 #include <chrono>
 #include <climits>
 #include <cstdlib>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <set>
@@ -140,6 +141,24 @@ JsonDocument parseJson(const std::string& input) {
     if (document.value.error())
         throw Error(std::string("Invalid JSON: ") + simdjson::error_message(document.value.error()));
     return document;
+}
+
+std::string finishJson(simdjson::builder::string_builder& builder) {
+    std::string result;
+    if (auto error = builder.move_to(result)) throw Error(simdjson::error_message(error));
+    return result;
+}
+
+template<class Fields>
+std::string encodeStringFields(const Fields& fields) {
+    simdjson::builder::string_builder builder;
+    builder.start_object();
+    for (auto field = std::begin(fields); field != std::end(fields); ++field) {
+        if (field != std::begin(fields)) builder.append_comma();
+        builder.append_key_value(std::string_view(field->first), std::string_view(field->second));
+    }
+    builder.end_object();
+    return finishJson(builder);
 }
 
 std::string windowsLines(std::string_view text) {
@@ -907,10 +926,8 @@ private:
             L"x-nd-authorization: Bearer " + wide(token_) + L"\r\n");
     }
     std::string login() {
-        auto body = "{\"username\":" + jsonString(server_.user) +
-                    ",\"password\":" + jsonString(server_.password) + "}";
         Response response(http_, server_.url + "/auth/login", L"POST",
-                          L"Content-Type: application/json\r\n", body);
+                          L"Content-Type: application/json\r\n", navidromeLoginBody(server_.user, server_.password));
         auto token = readJson(response).at("token").string();
         if (!validToken(token))
             throw Error("Navidrome login returned an invalid token.");
@@ -965,19 +982,16 @@ std::string queryString(const Parameters& parameters) {
 std::string jsonString(std::string_view value) {
     simdjson::builder::string_builder builder;
     builder.escape_and_append_with_quotes(value);
-    auto text = builder.view();
-    if (text.error()) throw Error(simdjson::error_message(text.error()));
-    return std::string(text.value_unsafe());
+    return finishJson(builder);
+}
+
+std::string navidromeLoginBody(std::string_view user, std::string_view password) {
+    const std::pair<std::string_view, std::string_view> fields[] = {{"username", user}, {"password", password}};
+    return encodeStringFields(fields);
 }
 
 std::string encodeSortTags(const SortTags& tags) {
-    if (tags.empty()) return {};
-    std::string text = "{";
-    for (const auto& [key, value] : tags) {
-        if (text.size() > 1) text += ',';
-        text += jsonString(key) + ":" + jsonString(value);
-    }
-    return text + "}";
+    return tags.empty() ? std::string{} : encodeStringFields(tags);
 }
 
 static SortTags decodeTags(const std::string& text, std::optional<double>* rating) {

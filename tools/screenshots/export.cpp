@@ -27,8 +27,8 @@ std::vector<Element> rows(Element parent, const char* key) {
 class Source {
 public:
     Source(const std::string& user, const std::string& password) : user_(user), password_(password) {
-        auto body = "{\"username\":" + jsonString(user) + ",\"password\":" + jsonString(password) + "}";
-        tangerine::Response login(client_, std::string(origin) + "/auth/login", L"POST", L"Content-Type: application/json\r\n", body);
+        tangerine::Response login(client_, std::string(origin) + "/auth/login", L"POST", L"Content-Type: application/json\r\n",
+                                  tangerine::navidromeLoginBody(user, password));
         if (login.status != 200) throw Error("Navidrome refused the login.");
         Document doc(login.text());
         auto token = field(doc.root, "token");
