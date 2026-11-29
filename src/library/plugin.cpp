@@ -3134,9 +3134,45 @@ void View::resizeColumns() {
 }
 
 LRESULT CALLBACK searchProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR view) {
-    if (msg == WM_GETDLGCODE || msg == WM_KEYDOWN) {
+    if (msg == WM_GETDLGCODE || msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_CHAR) {
         const int id = GetDlgCtrlID(hwnd);
-        if (w == VK_F2 || w == VK_F5 || (w == VK_RETURN && (id == IDC_QUERY || id == IDC_ADD_SERVER))) {
+        const HWND browser = reinterpret_cast<HWND>(view);
+        const bool control = GetKeyState(VK_CONTROL) < 0;
+        const bool alt = GetKeyState(VK_MENU) < 0;
+        const bool shift = GetKeyState(VK_SHIFT) < 0;
+        const bool list = id == IDC_TRACKS || id == IDC_DETAIL_TILES || id == IDC_RESULTS ||
+            (id >= IDC_FILTER_FIRST && id <= IDC_FILTER_THIRD);
+        if (msg == WM_CHAR) {
+            if (w == 6 && control && !shift && !alt) return 0; // Ctrl+F
+            if (list && (w == 1 || (!control && !alt && !shift && (w == 'j' || w == 'J')))) return 0;
+            return DefSubclassProc(hwnd, msg, w, l);
+        }
+        if (list && !control && !alt && !shift && w == 'J') {
+            if (msg == WM_GETDLGCODE) return DefSubclassProc(hwnd, msg, w, l) | DLGC_WANTMESSAGE;
+            constexpr UINT jumpToTrack = 40194; // WINAMP_JUMPFILE
+            if (!(l & (1L << 30))) PostMessageW(plugin.hwndWinampParent, WM_COMMAND, jumpToTrack, 0);
+            return 0;
+        }
+        if (control && !shift && !alt && w == 'A' && list) {
+            if (msg == WM_GETDLGCODE) return DefSubclassProc(hwnd, msg, w, l) | DLGC_WANTMESSAGE;
+            ListView_SetItemState(hwnd, -1, LVIS_SELECTED, LVIS_SELECTED);
+            return 0;
+        }
+        if (control && !shift && !alt && w == 'F') {
+            HWND query = GetDlgItem(browser, IDC_QUERY);
+            if (IsWindowVisible(query) && IsWindowEnabled(query)) {
+                if (msg == WM_GETDLGCODE) return DefSubclassProc(hwnd, msg, w, l) | DLGC_WANTMESSAGE;
+                SetFocus(query);
+                SendMessageW(query, EM_SETSEL, 0, -1);
+                return 0;
+            }
+        }
+        if (alt && !control && !shift && w == VK_LEFT && IsWindowVisible(GetDlgItem(browser, IDC_BACK))) {
+            if (msg == WM_GETDLGCODE) return DefSubclassProc(hwnd, msg, w, l) | DLGC_WANTMESSAGE;
+            if (!(l & (1L << 30))) SendMessageW(browser, WM_COMMAND, IDC_BACK, 0);
+            return 0;
+        }
+        if (!alt && (w == VK_F2 || w == VK_F5 || (w == VK_RETURN && (id == IDC_QUERY || id == IDC_ADD_SERVER)))) {
             if (msg == WM_GETDLGCODE) return DefSubclassProc(hwnd, msg, w, l) | DLGC_WANTMESSAGE;
             const int command = w == VK_RETURN && id == IDC_ADD_SERVER ? id : (w == VK_F2 ? IDC_EDIT_VIEW : IDC_SEARCH);
             SendMessageW(reinterpret_cast<HWND>(view), WM_COMMAND, command, 0);
