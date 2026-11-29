@@ -3007,7 +3007,8 @@ void View::layout(int width, int height) {
     const int footer = std::max(row + gap * 2, height - row - gap);
     EnableWindow(GetDlgItem(hwnd, IDC_BACK), !history.empty());
     place(IDC_BACK, gap, 24);
-    place(IDC_SEARCH_LABEL, gap, 4);
+    left += 3 * gap;
+    place(IDC_SEARCH_LABEL, gap, 0);
     const HWND sortButton = GetDlgItem(hwnd, IDC_SORT_MENU);
     auto buttonFont = reinterpret_cast<HFONT>(SendMessageW(sortButton, WM_GETFONT, 0, 0));
     auto oldFont = buttonFont ? SelectObject(dc, buttonFont) : nullptr;
