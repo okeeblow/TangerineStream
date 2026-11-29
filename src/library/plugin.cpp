@@ -2986,9 +2986,8 @@ void View::layout(int width, int height) {
         DrawTextW(dc, label, -1, &extent, DT_CALCRECT | DT_SINGLELINE);
         if (saved) SelectObject(dc, saved);
         int measured = int(extent.right) + MulDiv(padding, dpi, 96);
-        if (hostLibrary.nativeControls()) {
-            const DWORD ideal = id == IDC_SEARCH_LABEL ? MLSkinnedStatic_GetIdealSize(control, nullptr)
-                                                       : MLSkinnedButton_GetIdealSize(control, nullptr);
+        if (id != IDC_SEARCH_LABEL && hostLibrary.nativeControls()) {
+            const DWORD ideal = MLSkinnedButton_GetIdealSize(control, nullptr);
             measured = std::max(measured, int(LOWORD(ideal)));
         }
         return measured;
