@@ -108,6 +108,24 @@ function(add_wacup_plugin target)
     endif()
 endfunction()
 
+add_library(tangerine_migrations STATIC src/storage/migrations.cpp)
+target_include_directories(tangerine_migrations PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_features(tangerine_migrations PRIVATE cxx_std_17)
+target_link_libraries(tangerine_migrations PUBLIC tangerine_sqlite)
+include(cmake/Migrations.cmake)
+embed_migrations(tangerine_migrations)
+
+add_library(tangerine_catalog STATIC src/catalog/browse.cpp src/network/server.cpp src/storage/store.cpp)
+target_include_directories(tangerine_catalog PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_compile_features(tangerine_catalog PUBLIC cxx_std_17)
+target_compile_definitions(tangerine_catalog PRIVATE WINVER=0x0601 _WIN32_WINNT=0x0601 UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(tangerine_catalog PRIVATE tangerine_migrations simdjson::simdjson uriparser::uriparser winhttp crypt32 bcrypt)
+if(MINGW)
+    target_compile_options(tangerine_catalog PRIVATE -Wall -Wextra -Wpedantic)
+elseif(MSVC)
+    set_property(TARGET tangerine_catalog tangerine_migrations PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 set_property(SOURCE src/resources/input.rc src/resources/plugin.rc APPEND PROPERTY OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/tangerine.ico"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/tangerine_product.h")
@@ -123,18 +141,9 @@ target_link_libraries(in_tangerinestream PRIVATE user32)
 add_wacup_plugin(ml_tangerinestream
     src/library/plugin.cpp src/library/browse_sort.cpp src/library/library_view.cpp
     src/ui/list_scroll.cpp src/ui/view_editor.cpp
-    src/network/server.cpp src/storage/store.cpp src/playback/playback.cpp src/media/artwork.cpp
+    src/playback/playback.cpp src/media/artwork.cpp
     src/host/host_metadata.cpp ${host_player_sources} src/host/host_library.cpp
     src/host/compat/winamp-2.9x/library.cpp src/host/compat/winamp-2.9x/skin.cpp src/resources/plugin.rc)
-add_library(tangerine_migrations STATIC src/storage/migrations.cpp)
-target_include_directories(tangerine_migrations PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_features(tangerine_migrations PRIVATE cxx_std_17)
-target_link_libraries(tangerine_migrations PUBLIC tangerine_sqlite)
-if(MSVC)
-    set_property(TARGET tangerine_migrations PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-endif()
-include(cmake/Migrations.cmake)
-embed_migrations(tangerine_migrations)
 # The 5.666 package omits the Wasabi service headers.
 foreach(target IN ITEMS in_tangerinestream ml_tangerinestream)
     target_include_directories(${target} SYSTEM PRIVATE
@@ -142,7 +151,7 @@ foreach(target IN ITEMS in_tangerinestream ml_tangerinestream)
         "${CMAKE_CURRENT_SOURCE_DIR}/SDKs/Winamp-5.55/Agave")
 endforeach()
 target_link_libraries(ml_tangerinestream PRIVATE
-    date::date simdjson::simdjson uriparser::uriparser tangerine_migrations comctl32 winhttp crypt32 bcrypt windowscodecs ole32 gdi32 uuid uxtheme)
+    tangerine_catalog date::date comctl32 windowscodecs ole32 gdi32 uuid uxtheme)
 
 if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
     add_subdirectory(src/host/winamp3 EXCLUDE_FROM_ALL)

@@ -147,7 +147,7 @@ void refreshCatalog() {
         for (const auto& server : servers) {
             if (stopping) break;
             try {
-                cacheAlbumSampler(profiles->connection(server.id), profiles->musicDirectory(server.id),
+                cacheAlbumSampler(profiles->catalogStore(), server.id, profiles->musicDirectory(server.id),
                                   profiles->albumSelection(server.id), stopping, completedTracks);
             } catch (const std::exception&) {
                 failures += server.name + ": Could not refresh the album sampler. Check your connection and server setup.\n";

@@ -1,5 +1,7 @@
 #include "catalog.hpp"
+#include "catalog/browse.hpp"
 #include "network/server.hpp"
+#include "storage/store.hpp"
 
 #include <algorithm>
 #include <cwchar>
@@ -68,13 +70,13 @@ void cacheMp3(HttpClient& http, ServerApi& api, const Track& track, const fs::pa
 }
 } // namespace
 
-void cacheAlbumSampler(const Server& server, const std::filesystem::path& musicDirectory,
+void cacheAlbumSampler(Store& store, Id server, const std::filesystem::path& musicDirectory,
                        std::vector<std::string> albums, const std::atomic_bool& stopping,
                        std::vector<SamplerTrack>& tracks) {
     HttpClient http;
-    auto api = http.connect(server);
+    auto api = http.connect(store.server(server));
     if (albums.empty()) {
-        const auto page = api->browse({BrowseKind::albums, {}, {}}, {}, 0);
+        const auto page = fetchCatalogPage(store, *api, server, {BrowseKind::albums, {}, {}});
         for (const auto& item : page.items) {
             if (!item.target.id.empty()) albums.push_back(item.target.id);
             if (albums.size() == 3) break;
@@ -82,7 +84,7 @@ void cacheAlbumSampler(const Server& server, const std::filesystem::path& musicD
     }
     for (const auto& albumId : albums) {
         if (stopping) break;
-        const auto album = api->browse({BrowseKind::albumTracks, albumId, {}}, {}, 0);
+        const auto album = fetchCatalogPage(store, *api, server, {BrowseKind::albumTracks, albumId, {}});
         const auto count = std::min(tracksPerAlbum, album.tracks.size());
         for (size_t i = 0; i < count && !stopping; ++i) {
             const auto& track = album.tracks[i];

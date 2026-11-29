@@ -10,7 +10,7 @@ public:
     std::vector<Server> list() { return store_.servers(); }
     bool enabled(Id id) const;
     std::vector<Server> enabledServers();
-    Server connection(Id id) { return store_.server(id); }
+    Store& catalogStore() { return store_; }
     Id save(Server server, bool enabled = true);
     void remove(Id id);
     std::filesystem::path musicDirectory(Id id) const;
