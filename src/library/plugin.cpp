@@ -2980,8 +2980,18 @@ void View::layout(int width, int height) {
         wchar_t label[48]{};
         GetDlgItemTextW(hwnd, id, label, 48);
         RECT extent{};
+        const HWND control = GetDlgItem(hwnd, id);
+        auto font = reinterpret_cast<HFONT>(SendMessageW(control, WM_GETFONT, 0, 0));
+        auto saved = font ? SelectObject(dc, font) : nullptr;
         DrawTextW(dc, label, -1, &extent, DT_CALCRECT | DT_SINGLELINE);
-        return int(extent.right) + MulDiv(padding, dpi, 96);
+        if (saved) SelectObject(dc, saved);
+        int measured = int(extent.right) + MulDiv(padding, dpi, 96);
+        if (hostLibrary.nativeControls()) {
+            const DWORD ideal = id == IDC_SEARCH_LABEL ? MLSkinnedStatic_GetIdealSize(control, nullptr)
+                                                       : MLSkinnedButton_GetIdealSize(control, nullptr);
+            measured = std::max(measured, int(LOWORD(ideal)));
+        }
+        return measured;
     };
     auto move = [&](int id, int x, int y, int w, int h) {
         SetWindowPos(GetDlgItem(hwnd, id), nullptr, x, y, std::max(0, w), std::max(0, h),
@@ -2995,9 +3005,9 @@ void View::layout(int width, int height) {
         left += w + gap;
     };
     const int footer = std::max(row + gap * 2, height - row - gap);
-    visible(IDC_BACK, !history.empty());
-    if (!history.empty()) place(IDC_BACK, gap, 8);
-    place(IDC_SEARCH_LABEL, gap, 0);
+    EnableWindow(GetDlgItem(hwnd, IDC_BACK), !history.empty());
+    place(IDC_BACK, gap, 24);
+    place(IDC_SEARCH_LABEL, gap, 4);
     const HWND sortButton = GetDlgItem(hwnd, IDC_SORT_MENU);
     auto buttonFont = reinterpret_cast<HFONT>(SendMessageW(sortButton, WM_GETFONT, 0, 0));
     auto oldFont = buttonFont ? SelectObject(dc, buttonFont) : nullptr;
@@ -3015,11 +3025,13 @@ void View::layout(int width, int height) {
     const int menuLeft = std::max(0, optionsLeft - gap - menuWidth);
     const int sourceWidth = std::min(controlWidth(IDC_SOURCE_MENU, 12), width / 3);
     const int sourceLeft = std::max(0, menuLeft - gap - sourceWidth);
-    move(IDC_QUERY, left, gap, sourceLeft - gap - left, row);
-    move(IDC_SOURCE_MENU, sourceLeft, gap, sourceWidth, row);
-    move(IDC_SORT_MENU, menuLeft, gap, std::min(menuWidth, optionsLeft - menuLeft), row);
-    move(IDC_VIEW_OPTIONS, optionsLeft, gap, row, row);
-    const int listTop = row + gap * 2;
+    const bool wrapMenus = sourceLeft < left + row * 2 + gap;
+    const int menuTop = wrapMenus ? row + gap * 2 : gap;
+    move(IDC_QUERY, left, gap, (wrapMenus ? width : sourceLeft) - gap - left, row);
+    move(IDC_SOURCE_MENU, sourceLeft, menuTop, sourceWidth, row);
+    move(IDC_SORT_MENU, menuLeft, menuTop, std::min(menuWidth, optionsLeft - menuLeft), row);
+    move(IDC_VIEW_OPTIONS, optionsLeft, menuTop, row, row);
+    const int listTop = menuTop + row + gap;
     const bool filters = filtered(), preview = hasPreview(), split = filters || preview;
     const bool right = filters ? options.filtersRight : options.albumsRight;
     RECT first{gap, listTop, std::max(gap, width - gap), std::max(listTop, footer - gap)}, second = first;
@@ -3197,7 +3209,7 @@ LRESULT CALLBACK searchProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, D
                 return 0;
             }
         }
-        if (alt && !control && !shift && w == VK_LEFT && IsWindowVisible(GetDlgItem(browser, IDC_BACK))) {
+        if (alt && !control && !shift && w == VK_LEFT && IsWindowEnabled(GetDlgItem(browser, IDC_BACK))) {
             if (msg == WM_GETDLGCODE) return DefSubclassProc(hwnd, msg, w, l) | DLGC_WANTMESSAGE;
             if (!(l & (1L << 30))) SendMessageW(browser, WM_COMMAND, IDC_BACK, 0);
             return 0;
