@@ -21,7 +21,7 @@
 #include "bfc/rootwnd.h"
 
 namespace {
-using namespace tangerine::winamp3;
+using namespace tangerine::wasabi;
 constexpr GUID componentId{0xe5325f6c, 0x524f, 0x4dc6, {0x86, 0xdb, 0xcf, 0xd5, 0xe4, 0xa8, 0xaf, 0xc7}};
 constexpr wchar_t windowClass[] = L"TangerineStreamWasabi";
 constexpr UINT catalogReady = WM_APP + 1;
@@ -30,7 +30,7 @@ constexpr UINT showLibrary = WM_APP + 3;
 constexpr UINT showSetup = WM_APP + 4;
 constexpr UINT_PTR restoreLibrary = 1;
 constexpr UINT_PTR selectSources = 2;
-static_assert(WA_COMPONENT_VERSION == 7 && sizeof(void*) == 4, "Winamp3 uses the x86 ABI 7 component interface");
+static_assert(WA_COMPONENT_VERSION == 7 && sizeof(void*) == 4, "The Wasabi component requires x86 and component ABI 7");
 
 HINSTANCE module = nullptr;
 ComponentAPI* host = nullptr;
@@ -301,19 +301,19 @@ class TangerineComponent final : public WaComponent {
             const auto size = GetModuleFileNameW(nullptr, executable, std::size(executable));
             if (size && size < std::size(executable))
                 profile = std::filesystem::path(executable).parent_path() / TS_PRODUCT_NAME_W;
-            tangerine::winamp3::registerThinger(host);
+            tangerine::wasabi::registerThinger(host);
             break;
         }
         case DEREGISTERSERVICES:
             stop();
-            tangerine::winamp3::unregisterThinger();
+            tangerine::wasabi::unregisterThinger();
             host = nullptr;
             break;
         case ONNOTIFY:
             if (count && *static_cast<int*>(params[0]) == WAC_NOTIFY_BEFORELOADINGSKINELEMENTS && !profile.empty()) {
                 // The player can display the Thinger before the playlist service reaches ONAPPRUNNING.
                 connectControls();
-                try { tangerine::winamp3::loadThingerSkin(module, profile); }
+                try { tangerine::wasabi::loadThingerSkin(module, profile); }
                 catch (const std::exception&) { }
             }
             if (count && *static_cast<int*>(params[0]) == WAC_NOTIFY_SKINGUILOADED)
