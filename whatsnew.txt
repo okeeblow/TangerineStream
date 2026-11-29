@@ -1,3 +1,6 @@
+Tangerine Stream 0.65 (November 28th, 2026):
+* new icons for the categories in the library tree
+
 Tangerine Stream 0.64 (November 28th, 2026):
 * put Tangerine Stream in the Winamp3 Thinger
 * made the fruit work on a stock WasabiPlayer 499g install too
