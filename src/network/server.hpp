@@ -16,6 +16,7 @@ using Parameters = std::vector<std::pair<std::string, std::string>>;
 std::string md5(const std::string& value);
 std::string queryString(const Parameters& parameters);
 std::string jsonString(std::string_view value);
+std::string navidromeLoginBody(std::string_view user, std::string_view password);
 
 bool acceptsCodec(const InputExtensions& inputs, std::string_view codec);
 
