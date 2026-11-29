@@ -1,4 +1,5 @@
 #include "playback/playback.hpp"
+#include "catalog/browse.hpp"
 #include "ui/list_scroll.hpp"
 #include "ui/dpi.hpp"
 #include "media/artwork.hpp"
@@ -147,12 +148,8 @@ struct Search {
 
 struct SearchResult {
     HWND view;
-    std::uint64_t serial;
-    BrowsePage page;
-    std::string error;
-    bool cached = false;
-    bool restart = false;
-    double seconds = 0;
+    BrowseResult browse;
+    double seconds;
 };
 
 struct AlbumResultTracks {
@@ -518,8 +515,7 @@ std::vector<Track> App::resolveTracks(Id server, const BrowseLocation& target, b
             if (remote) {
                 try {
                     if (!api) api = http.connect(store.server(server));
-                    page = api->browse(location, {}, offset);
-                    store.rememberPage(server, location, true, offset, page);
+                    page = fetchCatalogPage(store, *api, server, location, {}, offset);
                 } catch (const ConnectionError&) {
                     store.connectionFailed(server);
                     remote = false;
@@ -608,8 +604,7 @@ void App::sendTrackRecords(const std::vector<Track>& tracks, SelectionAction act
 }
 
 void App::browse() {
-    struct Session { Server profile; std::unique_ptr<ServerApi> api; };
-    std::map<Id, Session> sessions;
+    CatalogBrowser catalog(store, http);
     for (;;) {
         Search search;
         {
@@ -637,51 +632,12 @@ void App::browse() {
             search = std::move(*request);
             request.reset();
         }
-        SearchResult ready{search.view, search.serial, {}, {}};
         const auto started = Clock::now();
-        try {
-            ready.cached = search.cached || search.location.kind == BrowseKind::offline ||
-                localLocation(search.location) || !store.networkAvailable(search.server);
-            if (!ready.cached) {
-                try {
-                    auto profile = store.server(search.server);
-                    auto& session = sessions[profile.id];
-                    if (!session.api || profile.native != session.profile.native || profile.url != session.profile.url ||
-                        profile.password != session.profile.password) {
-                        session.api = http.connect(profile);
-                        session.profile = std::move(profile);
-                    }
-                    const bool filterPlaylist = search.location.kind == BrowseKind::playlistTracks &&
-                        !search.query.empty();
-                    const auto remoteQuery = filterPlaylist ? std::string{} : search.query;
-                    ready.page = session.api->browse(search.location, remoteQuery, search.offset);
-                    store.rememberPage(search.server, search.location, remoteQuery.empty(), search.offset, ready.page);
-                    if (filterPlaylist) {
-                        auto filter = wide(search.query);
-                        auto& tracks = ready.page.tracks;
-                        tracks.erase(std::remove_if(tracks.begin(), tracks.end(), [&](const Track& track) {
-                            return !matches(track.title, filter) && !matches(track.artist, filter) &&
-                                !matches(track.album, filter);
-                        }), tracks.end());
-                    }
-                } catch (const ConnectionError&) {
-                    store.connectionFailed(search.server);
-                    sessions.erase(search.server);
-                    ready.cached = true;
-                }
-            }
-            if (ready.cached) {
-                ready.restart = !search.cached && search.offset != 0;
-                ready.page = store.cachedPage(search.server, search.location, search.query,
-                                              ready.restart ? 0 : search.offset);
-            }
-        } catch (const std::exception& error) {
-            ready.error = error.what();
-        }
-        ready.seconds = std::chrono::duration<double>(Clock::now() - started).count();
+        auto page = catalog.browse(search.server, search.location, search.query, search.offset, search.cached);
+        const auto seconds = std::chrono::duration<double>(Clock::now() - started).count();
         std::scoped_lock lock(searchMutex);
-        if (!stopping && serial == ready.serial) {
-            result = std::move(ready);
+        if (!stopping && serial == search.serial) {
+            result = SearchResult{search.view, std::move(page), seconds};
             PostMessageW(search.view, viewReady, 0, 0);
         }
     }
@@ -1786,9 +1742,10 @@ void View::fillTiles() {
     if (row < goal && !failed) PostMessageW(hwnd, populateTiles, 0, 0);
 }
 
-void View::receive(SearchResult result) {
+void View::receive(SearchResult search) {
+    auto& result = search.browse;
     if (result.restart) { startSearch(); return; }
-    browseSeconds += result.seconds;
+    browseSeconds += search.seconds;
     loading = false;
     auto& source = sources.at(nextSource);
     source.cached = result.cached;
