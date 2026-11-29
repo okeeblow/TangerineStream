@@ -7,7 +7,9 @@ namespace tangerine {
 void HostPlayer::attach(HWND window) {
     window_ = window;
     version_ = static_cast<unsigned>(send(IPC_GETVERSION));
+#ifndef _WIN64
     unicode_ = version_ >= 0x5030;
+#endif
 }
 
 LRESULT HostPlayer::send(UINT command, WPARAM value) const {
@@ -64,12 +66,16 @@ InputExtensions HostPlayer::inputExtensions() const {
     return result;
 }
 
-In_Module* HostPlayer::selectInput(const wchar_t* filename, const In_Module* exclude) const {
-    if (version_ >= 0x5050) {
-        auto* module = reinterpret_cast<In_Module*>(send(IPC_CANPLAY, reinterpret_cast<WPARAM>(filename)));
-        return reinterpret_cast<UINT_PTR>(module) > 1 && module != exclude ? module : nullptr;
-    }
-    return selectLegacyInput(window_, filename, exclude);
+HostInputModule* HostPlayer::selectInput(const wchar_t* filename, const HostInputModule* exclude) const {
+#ifndef _WIN64
+    if (version_ < 0x5050) return selectLegacyInput(window_, filename, exclude);
+#endif
+    auto* module = reinterpret_cast<HostInputModule*>(send(IPC_CANPLAY, reinterpret_cast<WPARAM>(filename)));
+    if (reinterpret_cast<UINT_PTR>(module) <= 1 || module == exclude) return nullptr;
+#ifdef _WIN64
+    if (module->version != wacup::inputVersion) return nullptr;
+#endif
+    return module;
 }
 
 } // namespace tangerine

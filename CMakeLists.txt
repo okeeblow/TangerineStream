@@ -136,7 +136,12 @@ set_property(SOURCE src/resources/plugin.rc APPEND PROPERTY OBJECT_DEPENDS ${nav
 set(host_player_sources src/host/host_player.cpp src/host/compat/winamp-2.9x/player.cpp)
 add_wacup_plugin(in_tangerinestream
     src/playback/input.cpp src/playback/progressive_input.cpp
-    ${host_player_sources} src/host/compat/winamp-2.9x/input_abi.cpp src/resources/input.rc)
+    ${host_player_sources} src/resources/input.rc)
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    target_sources(in_tangerinestream PRIVATE src/host/input/wacup_x64.cpp)
+else()
+    target_sources(in_tangerinestream PRIVATE src/host/input/decoder_x86.cpp src/host/compat/winamp-2.9x/input_abi.cpp)
+endif()
 target_compile_definitions(in_tangerinestream PRIVATE UNICODE_INPUT_PLUGIN)
 target_link_libraries(in_tangerinestream PRIVATE user32)
 
