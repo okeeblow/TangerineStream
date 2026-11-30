@@ -69,6 +69,7 @@ private:
     struct TrackRequest { Id key; bool priority; };
     std::deque<TrackRequest> tracks_;
     std::set<Id> pendingTracks_;
+    std::map<Id, bool> prefetchingTracks_; // Promote a running prefetch after it finishes.
     std::vector<Thumbnail> complete_;
     HWND view_ = nullptr;
     Generation generation_ = 0;
@@ -76,7 +77,7 @@ private:
 
     void load();
     bool workAvailable() const;
-    void loadTrack(Id key, IWICImagingFactory* factory);
+    void loadTrack(Id key, bool requested, IWICImagingFactory* factory);
     void refreshCover(const Request& request, IWICImagingFactory* factory);
     void notifyPlayer(UINT message, Id key);
     void stop();

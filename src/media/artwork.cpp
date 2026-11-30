@@ -230,7 +230,11 @@ void ArtworkLoader::requestTrack(Id key, bool priority) {
             if (!priority) return;
             auto queued = std::find_if(tracks_.begin(), tracks_.end(),
                 [key](const TrackRequest& request) { return request.key == key; });
-            if (queued == tracks_.end()) return;
+            if (queued == tracks_.end()) {
+                auto prefetch = prefetchingTracks_.find(key);
+                if (prefetch != prefetchingTracks_.end()) prefetch->second = true;
+                return;
+            }
             tracks_.erase(queued);
         } else {
             if (tracks_.size() >= 64) {
@@ -269,7 +273,7 @@ void ArtworkLoader::stageCover(const Track& track, bool changed) {
     }
 }
 
-void ArtworkLoader::loadTrack(Id key, IWICImagingFactory* factory) {
+void ArtworkLoader::loadTrack(Id key, bool requested, IWICImagingFactory* factory) {
     auto track = store_.track(key);
     if (!track.key || !store_.networkAvailable(track.server)) return;
     try {
@@ -282,7 +286,7 @@ void ArtworkLoader::loadTrack(Id key, IWICImagingFactory* factory) {
         }
         if (!data.empty()) {
             stageCover(track);
-            if (metadataCheckDue(nextCheckMs, nowMs())) {
+            if (requested && metadataCheckDue(nextCheckMs, nowMs())) {
                 item.target.server = track.server;
                 std::scoped_lock lock(mutex_);
                 rechecks_.push_back({0, -1, playbackCoverSize, std::move(item), key});
@@ -290,13 +294,16 @@ void ArtworkLoader::loadTrack(Id key, IWICImagingFactory* factory) {
             }
         }
     } catch (const std::exception&) {}
-    if (!store_.lyrics(key, true) && store_.networkAvailable(track.server)) {
+    if (store_.networkAvailable(track.server)) {
+        const auto retryAt = store_.claimLyricsCheck(key, requested);
+        if (!retryAt) return;
         try {
-            auto lyrics = http_.connect(store_.server(track.server))->lyrics(track);
-            store_.saveLyrics(key, lyrics);
-            if (!lyrics.plain.empty()) notifyPlayer(lyricsReadyMessage, key);
+            auto account = store_.server(track.server);
+            auto lyrics = http_.connect(account)->lyrics(track);
+            if (store_.saveLyrics(account, key, retryAt, lyrics)) notifyPlayer(lyricsReadyMessage, key);
         } catch (const ConnectionError&) {
             store_.connectionFailed(track.server);
+            store_.retryMissingLyricsAfterReconnect(key, retryAt);
         } catch (const std::exception&) {}
     }
 }
@@ -362,6 +369,7 @@ void ArtworkLoader::load() {
             if (!tracks_.empty() && (tracks_.front().priority || requests_.empty())) {
                 track = tracks_.front().key;
                 background = !tracks_.front().priority;
+                if (background) prefetchingTracks_.emplace(track, false);
                 tracks_.pop_front();
             } else if (!requests_.empty()) {
                 request = std::move(requests_.front());
@@ -377,9 +385,16 @@ void ArtworkLoader::load() {
             if (background) ++backgroundLoads_;
         }
         if (track) {
-            try { loadTrack(track, factory.Get()); } catch (const std::exception&) {}
+            try { loadTrack(track, !background, factory.Get()); } catch (const std::exception&) {}
             std::scoped_lock lock(mutex_);
-            pendingTracks_.erase(track);
+            auto prefetch = prefetchingTracks_.find(track);
+            if (prefetch != prefetchingTracks_.end() && prefetch->second) {
+                tracks_.push_front({track, true});
+                ready_.notify_one();
+            } else {
+                pendingTracks_.erase(track);
+            }
+            if (prefetch != prefetchingTracks_.end()) prefetchingTracks_.erase(prefetch);
         } else if (recheck) {
             try { refreshCover(request, factory.Get()); } catch (const std::exception&) {}
         } else {

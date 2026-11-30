@@ -433,9 +433,13 @@ void App::preparePlayback(const Track& track, const wchar_t* filename) {
 
 void App::updateLyrics(Id key) {
     std::scoped_lock lock(sidecarMutex);
-    if (sidecarKey != key || sidecarReference.empty() || !lyricsFile.empty()) return;
+    if (sidecarKey != key || sidecarReference.empty()) return;
     auto lyrics = store.lyrics(key);
-    if (!lyrics || lyrics->plain.empty()) return;
+    if (!lyrics) return;
+    if (lyrics->plain.empty()) {
+        if (!lyricsFile.empty() && DeleteFileW(lyricsFile.c_str())) lyricsFile.clear();
+        return;
+    }
     auto path = sidecarReference;
     path.replace_extension(L".txt");
     auto temporary = path;
