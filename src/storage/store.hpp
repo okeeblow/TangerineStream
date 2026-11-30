@@ -86,8 +86,10 @@ public:
     std::optional<CoverRecheck> claimCoverRecheck(const Server& account, const LibraryItem& item);
     std::string saveArtwork(Id server, const LibraryItem& item, int requestedMaxEdgePx, int cachedLongestEdgePx,
                             std::string data, const CoverRecheck* recheck = nullptr);
-    std::optional<Lyrics> lyrics(Id key, bool fresh = false);
-    void saveLyrics(Id key, const Lyrics& lyrics);
+    std::optional<Lyrics> lyrics(Id key, bool* checkDue = nullptr);
+    std::int64_t claimLyricsCheck(Id key, bool recheckCached);
+    void retryMissingLyricsAfterReconnect(Id key, std::int64_t retryAtMs);
+    bool saveLyrics(const Server& account, Id key, std::int64_t retryAtMs, const Lyrics& lyrics);
     void pin(const std::vector<Track>& tracks, bool permanent);
     void syncFavorites(Id server, const std::vector<Track>& tracks);
     std::vector<Track> pendingPins(Id server, bool upgradeFavorites, const InputExtensions& inputs);

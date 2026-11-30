@@ -33,9 +33,10 @@ std::optional<std::string> trackMetadata(Store& store, ArtworkLoader& artwork,
     if (is(L"length") && track.duration) return std::to_string(Id(track.duration) * 1000);
     if (is(L"length_seconds") && track.duration) return std::to_string(track.duration);
     if (is(L"lyrics") || is(L"unsyncedlyrics") || is(L"unsynced lyrics")) {
-        const auto lyrics = store.lyrics(track.key);
+        bool checkDue;
+        const auto lyrics = store.lyrics(track.key, &checkDue);
+        if (checkDue && store.networkAvailable(track.server)) artwork.requestTrack(track.key, true);
         if (lyrics && !lyrics->plain.empty()) return lyrics->plain;
-        if (!lyrics && store.networkAvailable(track.server)) artwork.requestTrack(track.key, true);
     }
     return {};
 }

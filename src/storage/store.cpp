@@ -862,21 +862,59 @@ std::string Store::saveArtwork(Id server, const LibraryItem& item, int requested
     return data;
 }
 
-std::optional<Lyrics> Store::lyrics(Id key, bool fresh) {
+namespace {
+bool lyricsCheckDue(bool missing, std::int64_t checked, std::int64_t retryAt, std::int64_t now) {
+    constexpr auto missingLyricsInterval = std::chrono::milliseconds(std::chrono::hours(24));
+    const auto interval = missing ? missingLyricsInterval : metadataRecheckInterval;
+    return metadataCheckDue(retryAt, now) && (checked > now || checked <= now - interval.count());
+}
+}
+
+std::optional<Lyrics> Store::lyrics(Id key, bool* checkDue) {
     std::scoped_lock lock(mutex_);
-    auto lyrics = prepare("SELECT plain,structured,checked_at_ms FROM lyrics WHERE track=?");
+    auto lyrics = prepare("SELECT plain,structured,checked_at_ms,retry_at_ms FROM lyrics WHERE track=?");
     lyrics.bind(key);
-    if (!lyrics.row()) return {};
+    if (!lyrics.row()) {
+        if (checkDue) *checkDue = true;
+        return {};
+    }
     Lyrics result{lyrics.text(0), lyrics.text(1)};
-    if (fresh && result.plain.empty() && lyrics.integer(2) < nowMs() - 86'400'000) return {};
+    if (checkDue) *checkDue = lyricsCheckDue(result.plain.empty(), lyrics.integer(2), lyrics.integer(3), nowMs());
     return result;
 }
 
-void Store::saveLyrics(Id key, const Lyrics& lyrics) {
+std::int64_t Store::claimLyricsCheck(Id key, bool recheckCached) {
     std::scoped_lock lock(mutex_);
-    prepare("INSERT INTO lyrics VALUES(?,?,?,?) ON CONFLICT(track) DO UPDATE SET"
-        " plain=excluded.plain,structured=excluded.structured,checked_at_ms=excluded.checked_at_ms")
-        .bind(key).bind(lyrics.plain).bind(lyrics.structured).bind(nowMs()).run();
+    const auto now = nowMs();
+    auto cached = prepare("SELECT plain='',checked_at_ms,retry_at_ms FROM lyrics WHERE track=?");
+    cached.bind(key);
+    if (cached.row()) {
+        const bool missing = cached.integer(0) != 0;
+        if ((!missing && !recheckCached) || !lyricsCheckDue(missing, cached.integer(1), cached.integer(2), now)) return 0;
+    }
+    const auto retryAt = now + metadataRetryInterval.count();
+    prepare("INSERT INTO lyrics(track,plain,structured,checked_at_ms,retry_at_ms) VALUES(?,'','',0,?)"
+        " ON CONFLICT(track) DO UPDATE SET retry_at_ms=excluded.retry_at_ms").bind(key).bind(retryAt).run();
+    return retryAt;
+}
+
+void Store::retryMissingLyricsAfterReconnect(Id key, std::int64_t retryAtMs) {
+    std::scoped_lock lock(mutex_);
+    prepare("UPDATE lyrics SET retry_at_ms=0 WHERE track=? AND retry_at_ms=? AND plain=''")
+        .bind(key).bind(retryAtMs).run();
+}
+
+bool Store::saveLyrics(const Server& account, Id key, std::int64_t retryAtMs, const Lyrics& lyrics) {
+    std::scoped_lock lock(mutex_);
+    auto old = prepare("SELECT plain,structured FROM lyrics JOIN tracks ON tracks.key=lyrics.track"
+        " JOIN servers ON servers.id=tracks.server WHERE lyrics.track=? AND retry_at_ms=?"
+        " AND servers.id=? AND configured=1 AND connection_revision=?");
+    old.bind(key).bind(retryAtMs).bind(account.id).bind(account.connectionRevision);
+    if (!old.row()) return false;
+    const bool changed = old.text(0) != lyrics.plain || (!lyrics.plain.empty() && old.text(1) != lyrics.structured);
+    prepare("UPDATE lyrics SET plain=?,structured=?,checked_at_ms=?,retry_at_ms=0 WHERE track=?")
+        .bind(lyrics.plain).bind(lyrics.structured).bind(nowMs()).bind(key).run();
+    return changed;
 }
 
 void Store::pin(const std::vector<Track>& tracks, bool permanent) {

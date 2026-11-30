@@ -632,13 +632,18 @@ public:
     Lyrics lyrics(const Track& track) override {
         Parameters params{{"id", track.id}};
         Lyrics result;
+        bool answered = false;
+        bool lookupFailed = false;
         auto structured = [&](bool enhanced) {
             auto parameters = params;
             if (enhanced) parameters.emplace_back("enhanced", "true");
             try {
-                return api("getLyricsBySongId", std::move(parameters), &result.structured);
+                auto response = api("getLyricsBySongId", std::move(parameters), &result.structured);
+                answered = true;
+                return response;
             } catch (const SubsonicError& error) {
                 if (error.code != 0 && error.code != 10 && error.code != 70) throw;
+                if (error.code == 0 && !enhanced) lookupFailed = true;
                 return JsonDocument{};
             }
         };
@@ -665,10 +670,13 @@ public:
             try {
                 result.plain = windowsLines(api("getLyrics", {{"artist", track.artist}, {"title", track.title}})
                     .at("lyrics").at("value").string());
+                answered = true;
             } catch (const SubsonicError& error) {
                 if (error.code != 0 && error.code != 10 && error.code != 70) throw;
+                if (error.code == 0) lookupFailed = true;
             }
         }
+        if (result.plain.empty() && (!answered || lookupFailed)) throw Error("Could not verify lyrics on this server.");
         return result;
     }
 
