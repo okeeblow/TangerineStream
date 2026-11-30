@@ -1,6 +1,7 @@
 #include "playback/playback.hpp"
 #include "catalog/browse.hpp"
 #include "ui/list_scroll.hpp"
+#include "ui/split_pane_preview.hpp"
 #include "ui/dpi.hpp"
 #include "media/artwork.hpp"
 #include "catalog/browse_sort.hpp"
@@ -45,6 +46,7 @@ constexpr auto artworkViewportChanged = WM_APP + 6;
 constexpr auto detailsReady = WM_APP + 7;
 constexpr auto filtersChanged = WM_APP + 8;
 constexpr auto populateTiles = WM_APP + 9;
+constexpr auto dividerReleased = WM_APP + 10;
 constexpr UINT_PTR playbackTimer = 0x7151;
 constexpr UINT_PTR viewTimer = 1;
 constexpr UINT_PTR searchTimer = 2;
@@ -1355,6 +1357,7 @@ public:
             app->artwork.requestTrack(trackAt(row).key);
     }
     void layout(int width, int height);
+    void finishDividerDrag();
     void beginDrag(const NMLISTVIEW& notification);
     void drag(POINT point, bool released);
     void cancelDrag();
@@ -1430,7 +1433,10 @@ private:
     std::map<Id, std::string> cacheLabels;
     bool detailsPending = false;
     bool previewFocus = false, fillingFilters = false, projecting = false;
-    int splitStart = 0, splitLength = 0;
+    SplitPanePreview panePreview;
+    RECT paneBounds{};
+    int paneGap = 0;
+    void layoutPanes(int dividerPosition, bool dragging);
     static void CALLBACK dividerMoved(HWND divider, INT pos, LPARAM param);
     HIMAGELIST images = nullptr;
     bool detailRows = false;
@@ -2828,21 +2834,30 @@ void View::configureView(int id) {
     setCoverSize(size);
 }
 
-void CALLBACK View::dividerMoved(HWND, INT position, LPARAM param) {
+void CALLBACK View::dividerMoved(HWND divider, INT position, LPARAM param) {
     auto& view = *reinterpret_cast<View*>(param);
-    if (view.splitLength <= 0) return;
-    const bool right = view.filtered() ? view.options.filtersRight : view.options.albumsRight;
-    int pos = position;
+    const bool vertical = GetDlgCtrlID(divider) == IDC_DIVIDER_V;
+    const int start = vertical ? view.paneBounds.left : view.paneBounds.top;
+    const int length = (vertical ? view.paneBounds.right : view.paneBounds.bottom) - start;
+    if (length <= 0) return;
     if (hostLibrary.nativeControls()) {
-        POINT pt{};
-        if (!GetCursorPos(&pt) || !ScreenToClient(view.hwnd, &pt)) return;
-        pos = right ? pt.x : pt.y;
+        POINT cursor{};
+        if (!GetCursorPos(&cursor) || !ScreenToClient(view.hwnd, &cursor)) return;
+        position = vertical ? cursor.x : cursor.y;
     }
-    view.options.splitPercent = std::clamp(MulDiv(pos - view.splitStart, 100, view.splitLength), 15, 85);
-    RECT rc{};
-    GetClientRect(view.hwnd, &rc);
-    view.layout(rc.right, rc.bottom);
+    const int percent = std::clamp(MulDiv(position - start, 100, length), 15, 85);
+    if (percent == view.options.splitPercent) return;
+    view.options.splitPercent = percent;
+    const bool dragging = GetCapture() == divider &&
+                          (view.panePreview.visible() || view.panePreview.present(view.hwnd, view.paneBounds));
+    view.layoutPanes(start + MulDiv(length, percent, 100), dragging);
     SetTimer(view.hwnd, splitTimer, 200, nullptr);
+}
+
+void View::finishDividerDrag() {
+    if (!panePreview.visible()) return;
+    RedrawWindow(hwnd, &paneBounds, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    panePreview.close();
 }
 
 void layoutWelcome(HWND hwnd, int width, int height) {
@@ -2871,6 +2886,7 @@ void layoutWelcome(HWND hwnd, int width, int height) {
 }
 
 void View::layout(int width, int height) {
+    finishDividerDrag();
     if (servers.empty()) {
         if (welcomePane) {
             layoutWelcome(welcomePane, width, height);
@@ -2943,46 +2959,20 @@ void View::layout(int width, int height) {
     const int listTop = menuTop + row + gap;
     const bool filters = filtered(), preview = hasPreview(), split = filters || preview;
     const bool right = filters ? options.filtersRight : options.albumsRight;
-    RECT first{gap, listTop, std::max(gap, width - gap), std::max(listTop, footer - gap)}, second = first;
+    paneBounds = {gap, listTop, std::max(gap, width - gap), std::max(listTop, footer - gap)};
+    paneGap = gap;
     visible(IDC_DIVIDER_H, split && !right);
     visible(IDC_DIVIDER_V, split && right);
-    if (split) {
-        splitStart = right ? first.left : first.top;
-        splitLength = right ? first.right - first.left : first.bottom - first.top;
-        int middle = splitStart + MulDiv(splitLength, options.splitPercent, 100);
-        const int bar = std::max(4, gap * 2);
-        if (preview && showTiles() && !right && options.splitPercent == 45) {
-            const int caption = options.coverTitles && !options.coverDetails ? 2 * metrics.tmHeight : 0;
-            const int coverRow = tileSize + caption + row + gap * 2;
-            if (splitLength >= coverRow + bar + row * 2) middle = std::max(middle, splitStart + coverRow);
-        }
-        if (right) {
-            first.right = middle; second.left = middle + bar;
-            move(IDC_DIVIDER_V, middle, first.top, bar, first.bottom - first.top);
-        } else {
-            first.bottom = middle; second.top = middle + bar;
-            move(IDC_DIVIDER_H, first.left, middle, first.right - first.left, bar);
-        }
-    }
-    auto placePane = [&](int id, RECT bounds) {
-        move(id, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top);
-    };
-    placePane(GetDlgCtrlID(list), filters ? second : first);
     visible(IDC_RESULTS, preview);
-    if (preview) placePane(IDC_RESULTS, second);
-    for (int i = 0; i < 3; ++i) {
-        const int n = static_cast<int>(options.filters.size());
-        visible(IDC_FILTER_FIRST + i, filters && i < n);
-        if (!filters || i >= n) continue;
-        RECT pane = first;
-        if (right) {
-            pane.top += MulDiv(first.bottom - first.top, i, n);
-            pane.bottom = first.top + MulDiv(first.bottom - first.top, i + 1, n) - (i + 1 < n ? gap : 0);
-        } else {
-            pane.left += MulDiv(first.right - first.left, i, n);
-            pane.right = first.left + MulDiv(first.right - first.left, i + 1, n) - (i + 1 < n ? gap : 0);
-        }
-        placePane(IDC_FILTER_FIRST + i, pane);
+    for (int i = 0; i < 3; ++i)
+        visible(IDC_FILTER_FIRST + i, filters && i < static_cast<int>(options.filters.size()));
+    const int start = right ? paneBounds.left : paneBounds.top;
+    const int length = (right ? paneBounds.right : paneBounds.bottom) - start;
+    int middle = start + MulDiv(length, options.splitPercent, 100);
+    if (preview && showTiles() && !right && options.splitPercent == 45) {
+        const int caption = options.coverTitles && !options.coverDetails ? 2 * metrics.tmHeight : 0;
+        const int coverRow = tileSize + caption + row + gap * 2;
+        if (length >= coverRow + std::max(4, gap * 2) + row * 2) middle = std::max(middle, start + coverRow);
     }
     left = gap;
     auto action = [&](int id, bool show) {
@@ -2996,7 +2986,50 @@ void View::layout(int width, int height) {
     move(IDC_STATUS, left, footer, width - gap - left, row);
     SelectObject(dc, previous);
     ReleaseDC(hwnd, dc);
+    layoutPanes(middle, false);
+}
+
+void View::layoutPanes(int dividerPosition, bool dragging) {
+    const UINT flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW |
+                       (dragging ? SWP_NOREDRAW | SWP_NOCOPYBITS : 0);
+    auto place = [flags](HWND control, const RECT& bounds) {
+        SetWindowPos(control, nullptr, bounds.left, bounds.top, std::max(0L, bounds.right - bounds.left),
+                     std::max(0L, bounds.bottom - bounds.top), flags);
+    };
+    const bool filters = filtered(), preview = hasPreview();
+    const bool right = filters ? options.filtersRight : options.albumsRight;
+    RECT first = paneBounds, second = paneBounds;
+    if (filters || preview) {
+        RECT divider = paneBounds;
+        const int thickness = std::max(4, paneGap * 2);
+        if (right) {
+            first.right = divider.left = dividerPosition;
+            second.left = divider.right = dividerPosition + thickness;
+        } else {
+            first.bottom = divider.top = dividerPosition;
+            second.top = divider.bottom = dividerPosition + thickness;
+        }
+        place(GetDlgItem(hwnd, right ? IDC_DIVIDER_V : IDC_DIVIDER_H), divider);
+    }
+    place(list, filters ? second : first);
+    if (preview) place(GetDlgItem(hwnd, IDC_RESULTS), second);
+    if (filters) {
+        const int n = std::min(3, static_cast<int>(options.filters.size()));
+        for (int i = 0; i < n; ++i) {
+            RECT pane = first;
+            if (right) {
+                pane.top += MulDiv(first.bottom - first.top, i, n);
+                pane.bottom = first.top + MulDiv(first.bottom - first.top, i + 1, n) - (i + 1 < n ? paneGap : 0);
+            } else {
+                pane.left += MulDiv(first.right - first.left, i, n);
+                pane.right = first.left + MulDiv(first.right - first.left, i + 1, n) - (i + 1 < n ? paneGap : 0);
+            }
+            place(GetDlgItem(hwnd, IDC_FILTER_FIRST + i), pane);
+        }
+    }
+
     resizeColumns();
+    if (dragging) panePreview.present(hwnd, paneBounds);
     scheduleArtwork();
 }
 
@@ -3085,6 +3118,11 @@ void View::resizeColumns() {
 }
 
 LRESULT CALLBACK searchProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR view) {
+    if (msg == WM_CAPTURECHANGED) {
+        const int id = GetDlgCtrlID(hwnd);
+        if (id == IDC_DIVIDER_H || id == IDC_DIVIDER_V)
+            SendMessageW(reinterpret_cast<HWND>(view), dividerReleased, 0, 0);
+    }
     if (msg == WM_GETDLGCODE || msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_CHAR) {
         const int id = GetDlgCtrlID(hwnd);
         const HWND browser = reinterpret_cast<HWND>(view);
@@ -3171,8 +3209,11 @@ INT_PTR CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             break;
         case WM_CANCELMODE: case WM_CAPTURECHANGED: view->cancelDrag(); break;
         case WM_KEYDOWN: if (w == VK_ESCAPE) view->cancelDrag(); break;
+        case dividerReleased: view->finishDividerDrag(); return TRUE;
         case WM_SIZE: view->layout(LOWORD(l), HIWORD(l)); return TRUE;
-        case WM_SHOWWINDOW: view->scheduleArtwork(); break;
+        case WM_SHOWWINDOW:
+            if (!w) view->finishDividerDrag();
+            view->scheduleArtwork(); break;
         case WM_COMMAND: view->command(LOWORD(w), HIWORD(w)); return TRUE;
         case WM_NOTIFY: {
             auto notification = reinterpret_cast<NMHDR*>(l);
