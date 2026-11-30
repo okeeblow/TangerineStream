@@ -16,10 +16,20 @@ namespace tangerine {
 
 class Statement;
 
+std::string artworkKey(const LibraryItem& item);
+
+struct CoverRecheck {
+    std::int64_t retryAtMs;
+    std::int64_t connectionRevision;
+    int requestedEdgePx;
+    int cachedEdgePx;
+};
+
 struct CachedArtwork {
     std::string data;
     int requestedMaxEdgePx = 0;
     int cachedLongestEdgePx = 0; // Zero until the cached image has been measured.
+    std::int64_t nextCheckMs = 0;
 
     bool canReuseFor(int targetEdgePx) const {
         if (cachedLongestEdgePx >= targetEdgePx || requestedMaxEdgePx >= targetEdgePx) return true;
@@ -71,8 +81,11 @@ public:
     CachedArtwork artwork(Id server, const LibraryItem& item);
     bool stageCover(const Track& track, const LibraryItem& song, const LibraryItem& album);
     void activeCover(Id key);
+    Track activeCoverTrack();
     void recordCachedCoverEdge(Id server, const LibraryItem& item, int requestedMaxEdgePx, int cachedLongestEdgePx);
-    std::string saveArtwork(Id server, const LibraryItem& item, int requestedMaxEdgePx, int cachedLongestEdgePx, std::string data);
+    std::optional<CoverRecheck> claimCoverRecheck(const Server& account, const LibraryItem& item);
+    std::string saveArtwork(Id server, const LibraryItem& item, int requestedMaxEdgePx, int cachedLongestEdgePx,
+                            std::string data, const CoverRecheck* recheck = nullptr);
     std::optional<Lyrics> lyrics(Id key, bool fresh = false);
     void saveLyrics(Id key, const Lyrics& lyrics);
     void pin(const std::vector<Track>& tracks, bool permanent);

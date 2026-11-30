@@ -16,6 +16,11 @@ using Id = std::int64_t;
 constexpr std::int64_t MiB = 1024 * 1024;
 constexpr int pageSize = 100;
 constexpr auto metadataRecheckInterval = std::chrono::milliseconds(std::chrono::hours(24)) * 333 / 100; // 3.33 days
+constexpr auto metadataRetryInterval = std::chrono::milliseconds(std::chrono::hours(6));
+
+inline bool metadataCheckDue(std::int64_t nextCheckMs, std::int64_t now) {
+    return nextCheckMs <= now || nextCheckMs > now + metadataRecheckInterval.count();
+}
 
 using InputExtensions = std::set<std::string, std::less<>>;
 bool acceptsExtension(const InputExtensions& inputs, std::string suffix);

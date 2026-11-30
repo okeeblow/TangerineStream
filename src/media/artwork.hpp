@@ -15,6 +15,8 @@ namespace tangerine {
 struct Thumbnail {
     int row;
     std::vector<std::uint32_t> pixels;
+    std::pair<Id, std::string> cover;
+    std::int64_t nextCheckMs = 0;
 };
 
 class HttpClient;
@@ -35,9 +37,10 @@ public:
     void cancel(Generation generation);
     void setViewport(Generation generation, int size, const std::function<LibraryItem(int)>& itemAt,
                      const std::vector<int>& rowsInPriorityOrder, std::size_t visibleCount);
-    std::vector<Thumbnail> take(Generation generation);
+    using CoverKeys = std::set<std::pair<Id, std::string>>;
+    std::vector<Thumbnail> take(Generation generation, CoverKeys* changed = nullptr);
     void requestTrack(Id key, bool priority = false);
-    void stageCover(const Track& track);
+    void stageCover(const Track& track, bool changed = false);
     std::string trackArtwork(const Track& track);
 
 private:
@@ -46,6 +49,7 @@ private:
         int row;
         int size;
         LibraryItem item;
+        Id track = 0;
     };
 
     Store& store_;
@@ -56,6 +60,9 @@ private:
     std::condition_variable ready_;
     std::vector<std::thread> workers_;
     std::deque<Request> requests_;
+    std::deque<Request> rechecks_;
+    CoverKeys changedCovers_;
+    std::uint64_t coverRevision_ = 0;
     std::set<int> startedRows_; // In flight or waiting for the view to collect.
     std::set<int> visibleRows_; // Missing visible tiles, until collected by the view.
     unsigned backgroundLoads_ = 0;
@@ -70,6 +77,7 @@ private:
     void load();
     bool workAvailable() const;
     void loadTrack(Id key, IWICImagingFactory* factory);
+    void refreshCover(const Request& request, IWICImagingFactory* factory);
     void notifyPlayer(UINT message, Id key);
     void stop();
 };

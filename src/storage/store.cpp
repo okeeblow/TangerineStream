@@ -669,22 +669,18 @@ std::string Store::albumCover(Id server, const std::string& albumId) {
     return cover.row() ? cover.text(0) : "";
 }
 
-namespace {
-
 std::string artworkKey(const LibraryItem& item) {
     if (!item.coverId.empty() && item.target.kind != BrowseKind::artistAlbums) return "cover:" + item.coverId;
     return std::to_string(static_cast<int>(item.target.kind)) + ":" + item.target.id;
 }
 
-} // namespace
-
 CachedArtwork Store::artwork(Id server, const LibraryItem& item) {
     std::scoped_lock lock(mutex_);
     auto key = artworkKey(item);
-    auto artwork = prepare("SELECT data,requested_max_edge_px,cached_longest_edge_px FROM artwork WHERE server=? AND cover_key=?");
+    auto artwork = prepare("SELECT data,requested_max_edge_px,cached_longest_edge_px,next_check_ms FROM artwork WHERE server=? AND cover_key=?");
     artwork.bind(server).bind(key);
     if (!artwork.row()) return {};
-    CachedArtwork cached{artwork.blob(0), static_cast<int>(artwork.integer(1)), static_cast<int>(artwork.integer(2))};
+    CachedArtwork cached{artwork.blob(0), static_cast<int>(artwork.integer(1)), static_cast<int>(artwork.integer(2)), artwork.integer(3)};
     prepare("UPDATE artwork SET last_used_at_ms=? WHERE server=? AND cover_key=?")
         .bind(nowMs()).bind(server).bind(key).run();
     return cached;
@@ -693,6 +689,11 @@ CachedArtwork Store::artwork(Id server, const LibraryItem& item) {
 void Store::activeCover(Id key) {
     std::scoped_lock lock(mutex_);
     activeCover_ = key;
+}
+
+Track Store::activeCoverTrack() {
+    std::scoped_lock lock(mutex_);
+    return activeCover_ ? loadTrack(activeCover_, true) : Track{};
 }
 
 // WACUP can look for folder art as soon as a marker enters the playlist.
@@ -779,10 +780,39 @@ void Store::recordCachedCoverEdge(Id server, const LibraryItem& item, int reques
         .bind(cachedLongestEdgePx).bind(server).bind(artworkKey(item)).bind(requestedMaxEdgePx).run();
 }
 
-std::string Store::saveArtwork(Id server, const LibraryItem& item, int requestedMaxEdgePx, int cachedLongestEdgePx, std::string data) {
+std::optional<CoverRecheck> Store::claimCoverRecheck(const Server& account, const LibraryItem& item) {
+    std::scoped_lock lock(mutex_);
+    const auto now = nowMs();
+    const auto retryAt = now + metadataRetryInterval.count();
+    auto claim = prepare("UPDATE artwork SET next_check_ms=? WHERE server=? AND cover_key=?"
+        " AND (next_check_ms<=? OR next_check_ms>?) AND EXISTS"
+        " (SELECT 1 FROM servers WHERE id=artwork.server AND configured=1 AND connection_revision=?)"
+        " RETURNING requested_max_edge_px,cached_longest_edge_px");
+    claim.bind(retryAt).bind(account.id).bind(artworkKey(item)).bind(now).bind(now + metadataRecheckInterval.count())
+        .bind(account.connectionRevision);
+    if (!claim.row()) return {};
+    CoverRecheck result{retryAt, account.connectionRevision, static_cast<int>(claim.integer(0)), static_cast<int>(claim.integer(1))};
+    claim.run();
+    return result;
+}
+
+std::string Store::saveArtwork(Id server, const LibraryItem& item, int requestedMaxEdgePx, int cachedLongestEdgePx,
+                               std::string data, const CoverRecheck* recheck) {
     std::scoped_lock lock(mutex_);
     Transaction transaction(db_);
     const auto key = artworkKey(item);
+    const auto now = nowMs();
+    const auto nextCheck = now + metadataRecheckInterval.count();
+    if (recheck) {
+        auto current = prepare("SELECT 1 FROM artwork JOIN servers ON servers.id=artwork.server"
+            " WHERE server=? AND cover_key=? AND next_check_ms=? AND configured=1 AND connection_revision=?");
+        current.bind(server).bind(key).bind(recheck->retryAtMs).bind(recheck->connectionRevision);
+        if (!current.row()) return {};
+        prepare("UPDATE artwork SET next_check_ms=?,requested_max_edge_px=max(requested_max_edge_px,?)"
+                " WHERE server=? AND cover_key=? AND data=?")
+            .bind(nextCheck).bind(requestedMaxEdgePx).bind(server).bind(key).bindBlob(data).run();
+        if (sqlite3_changes(db_)) { transaction.commit(); return {}; }
+    }
     std::int64_t previousBytes = 0;
     {
         auto old = prepare("SELECT requested_max_edge_px,cached_longest_edge_px,length(data) FROM artwork WHERE server=? AND cover_key=?");
@@ -795,7 +825,7 @@ std::string Store::saveArtwork(Id server, const LibraryItem& item, int requested
                 ? previousCachedEdgePx >= cachedLongestEdgePx : previousRequestedMaxEdgePx >= requestedMaxEdgePx;
             if (!cachedLongestEdgePx && previousCachedEdgePx) requestedMaxEdgePx = previousRequestedMaxEdgePx;
             requestedMaxEdgePx = std::max(requestedMaxEdgePx, previousRequestedMaxEdgePx);
-            if (keepCachedCover) {
+            if (keepCachedCover && !recheck) {
                 auto kept = prepare("UPDATE artwork SET requested_max_edge_px=?,last_used_at_ms=? WHERE server=? AND cover_key=? RETURNING data");
                 kept.bind(requestedMaxEdgePx).bind(nowMs()).bind(server).bind(key);
                 kept.row();
@@ -806,10 +836,10 @@ std::string Store::saveArtwork(Id server, const LibraryItem& item, int requested
             }
         }
     }
-    prepare("INSERT INTO artwork(server,cover_key,data,last_used_at_ms,requested_max_edge_px,cached_longest_edge_px) VALUES(?,?,?,?,?,?)"
-        " ON CONFLICT(server,cover_key) DO UPDATE SET data=excluded.data,last_used_at_ms=excluded.last_used_at_ms,"
+    prepare("INSERT INTO artwork(server,cover_key,data,last_used_at_ms,requested_max_edge_px,cached_longest_edge_px,next_check_ms) VALUES(?,?,?,?,?,?,?)"
+        " ON CONFLICT(server,cover_key) DO UPDATE SET data=excluded.data,last_used_at_ms=excluded.last_used_at_ms,next_check_ms=excluded.next_check_ms,"
         " requested_max_edge_px=excluded.requested_max_edge_px,cached_longest_edge_px=excluded.cached_longest_edge_px")
-        .bind(server).bind(key).bindBlob(data).bind(nowMs()).bind(requestedMaxEdgePx).bind(cachedLongestEdgePx).run();
+        .bind(server).bind(key).bindBlob(data).bind(now).bind(requestedMaxEdgePx).bind(cachedLongestEdgePx).bind(nextCheck).run();
     prepare("UPDATE playlist_covers SET cover_key='' WHERE cover_key=? AND track IN"
         " (SELECT key FROM tracks WHERE server=?)").bind(key).bind(server).run();
     std::int64_t bytes = 0;

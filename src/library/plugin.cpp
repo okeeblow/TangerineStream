@@ -420,9 +420,9 @@ void App::finishPlayback() {
 
 void App::preparePlayback(const Track& track, const wchar_t* filename) {
     finishPlayback();
+    store.activeCover(track.key);
     if (std::wstring_view(filename).find(L"://") == std::wstring_view::npos) {
         std::scoped_lock lock(sidecarMutex);
-        store.activeCover(track.key);
         sidecarKey = track.key;
         sidecarReference = filename;
     }
@@ -1440,7 +1440,7 @@ public:
         if (!artworkUpdatePosted)
             artworkUpdatePosted = PostMessageW(hwnd, artworkViewportChanged, 0, 0) != FALSE;
     }
-    void updateArtworkViewport();
+    void updateArtworkViewport(bool coversChanged = false);
     void fillTiles();
     void readList(std::optional<ViewOptions> layout = {});
     void searchChanged() { if (query != getText(hwnd, IDC_QUERY)) startSearch(); }
@@ -1477,6 +1477,8 @@ private:
     struct ImageSlot {
         int row;
         std::uint64_t read;
+        std::pair<Id, std::string> cover;
+        std::int64_t nextCheckMs;
     };
     struct TileRange {
         int first = 0, end = 0;
@@ -1538,7 +1540,7 @@ private:
     ArtworkLoader::Generation artGeneration = 0;
     std::vector<ImageSlot> slots;
     std::map<int, int> slotForRow;
-    std::set<int> missingArt;
+    std::map<int, std::pair<Id, std::string>> missingArt;
     std::uint64_t artRead = 0;
     bool artworkUpdatePosted = false;
     TileRange visibleArt, nearbyArt;
@@ -2094,12 +2096,16 @@ void View::replaceRows(const std::function<void()>& replace) {
         visibleArt = nearbyArt = {};
         missingArt.clear();
         slotForRow.clear();
-        for (auto& slot : slots) slot = {-1, 0};
+        for (auto& slot : slots) {
+            slot.row = -1;
+            slot.read = 0;
+        }
         for (int row = 0; !painted.empty() && row < rowCount(); ++row) {
             auto found = painted.find(imageIdentity(row));
             if (found == painted.end()) continue;
             int slot = found->second.front();
-            slots[slot - 1] = {row, ++artRead};
+            slots[slot - 1].row = row;
+            slots[slot - 1].read = ++artRead;
             slotForRow[row] = slot;
             found->second.pop_front();
             if (found->second.empty()) painted.erase(found);
@@ -2263,20 +2269,24 @@ View::TileRange View::visibleTileRows() const {
     return {first, std::max(first, end)};
 }
 
-void View::updateArtworkViewport() {
+void View::updateArtworkViewport(bool coversChanged) {
     const auto visible = visibleTileRows();
     artworkUpdatePosted = false;
     const int margin = std::min(visible.count(), std::max(1, (imageBudget() - visible.count()) / 2));
     const TileRange nearby{std::max(0, visible.first - margin),
                            visible.end + std::min(margin, rowCount() - visible.end)};
-    if (visible.first == visibleArt.first && visible.end == visibleArt.end &&
+    if (!coversChanged && visible.first == visibleArt.first && visible.end == visibleArt.end &&
         nearby.first == nearbyArt.first && nearby.end == nearbyArt.end) return;
     visibleArt = visible;
     nearbyArt = nearby;
     std::vector<int> rows;
     rows.reserve(nearby.count());
+    const auto now = nowMs();
     auto add = [&](int row) {
-        if (!slotForRow.count(row) && !missingArt.count(row)) rows.push_back(row);
+        if (missingArt.count(row)) return;
+        auto existing = slotForRow.find(row);
+        if (existing == slotForRow.end() ||
+            (visible.contains(row) && metadataCheckDue(slots[existing->second - 1].nextCheckMs, now))) rows.push_back(row);
     };
     for (int row = visible.first; row < visible.end; ++row) add(row);
     const auto visibleCount = rows.size();
@@ -2296,17 +2306,25 @@ void View::updateArtworkViewport() {
 
 void View::receiveArtwork() {
     const auto maxImages = static_cast<std::size_t>(std::max(imageBudget(), nearbyArt.count()));
-    for (const auto& thumbnail : app->artwork.take(artGeneration)) {
+    ArtworkLoader::CoverKeys changed;
+    for (const auto& thumbnail : app->artwork.take(artGeneration, &changed)) {
         if (!images || !nearbyArt.contains(thumbnail.row)) continue;
         auto bitmap = thumbnailBitmap(tileSize, thumbnail.pixels);
         if (!bitmap) {
-            missingArt.insert(thumbnail.row);
+            if (!slotForRow.count(thumbnail.row)) missingArt[thumbnail.row] = thumbnail.cover;
             continue;
         }
         int index = -1;
-        if (slots.size() < maxImages) {
+        ImageSlot slot{thumbnail.row, ++artRead, thumbnail.cover, thumbnail.nextCheckMs};
+        auto existing = slotForRow.find(thumbnail.row);
+        if (existing != slotForRow.end()) {
+            if (ImageList_Replace(images, existing->second, bitmap, nullptr)) {
+                index = existing->second;
+                slots[index - 1] = std::move(slot);
+            }
+        } else if (slots.size() < maxImages) {
             index = ImageList_Add(images, bitmap, nullptr);
-            if (index > 0) slots.push_back({thumbnail.row, ++artRead});
+            if (index > 0) slots.push_back(std::move(slot));
         } else {
             auto oldest = std::min_element(slots.begin(), slots.end(),
                 [this](const ImageSlot& a, const ImageSlot& b) {
@@ -2316,7 +2334,7 @@ void View::receiveArtwork() {
             int candidate = static_cast<int>(oldest - slots.begin()) + 1;
             if (ImageList_Replace(images, candidate, bitmap, nullptr)) {
                 slotForRow.erase(oldest->row);
-                *oldest = {thumbnail.row, ++artRead};
+                *oldest = std::move(slot);
                 index = candidate;
             }
         }
@@ -2324,9 +2342,17 @@ void View::receiveArtwork() {
         if (index > 0) {
             slotForRow[thumbnail.row] = index;
             if (visibleArt.contains(thumbnail.row)) ListView_RedrawItems(list, thumbnail.row, thumbnail.row);
-        } else {
-            missingArt.insert(thumbnail.row);
+        } else if (existing == slotForRow.end()) {
+            missingArt[thumbnail.row] = thumbnail.cover;
         }
+    }
+    if (!changed.empty()) {
+        for (auto& slot : slots) if (changed.count(slot.cover)) slot.nextCheckMs = 0;
+        for (auto it = missingArt.begin(); it != missingArt.end();) {
+            if (changed.count(it->second)) it = missingArt.erase(it);
+            else ++it;
+        }
+        updateArtworkViewport(true);
     }
 }
 

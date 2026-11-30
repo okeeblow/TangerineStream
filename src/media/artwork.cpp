@@ -81,8 +81,10 @@ std::optional<int> coverLongestEdgePx(IWICImagingFactory* factory, api_service* 
 }
 
 std::string loadArtwork(Store& store, HttpClient& http, IWICImagingFactory* factory, api_service* services,
-                        Id server, const LibraryItem& item, int targetEdgePx) {
+                        Id server, const LibraryItem& item, int targetEdgePx, std::int64_t& nextCheckMs) {
     auto cached = store.artwork(server, item);
+    nextCheckMs = cached.nextCheckMs;
+    if (!cached.data.empty() && metadataCheckDue(nextCheckMs, nowMs())) return std::move(cached.data);
     if (!cached.canReuseFor(targetEdgePx) && !cached.data.empty() && !cached.cachedLongestEdgePx) {
         cached.cachedLongestEdgePx = coverLongestEdgePx(factory, services, cached.data).value_or(0);
         if (cached.cachedLongestEdgePx)
@@ -93,8 +95,10 @@ std::string loadArtwork(Store& store, HttpClient& http, IWICImagingFactory* fact
             auto data = http.connect(store.server(server))->cover(item, targetEdgePx);
             if (artworkExtension(data)) {
                 auto receivedEdgePx = coverLongestEdgePx(factory, services, data);
-                if (receivedEdgePx && (*receivedEdgePx || !cached.cachedLongestEdgePx))
+                if (receivedEdgePx && (*receivedEdgePx || !cached.cachedLongestEdgePx)) {
+                    nextCheckMs = nowMs() + metadataRecheckInterval.count();
                     return store.saveArtwork(server, item, targetEdgePx, *receivedEdgePx, std::move(data));
+                }
             }
         } catch (const ConnectionError&) {
             store.connectionFailed(server);
@@ -162,6 +166,11 @@ void ArtworkLoader::stop() {
 
 ArtworkLoader::Generation ArtworkLoader::reset(HWND view) {
     std::scoped_lock lock(mutex_);
+    // The same view can remap rows while retaining their painted covers.
+    if (view_ != view) {
+        rechecks_.erase(std::remove_if(rechecks_.begin(), rechecks_.end(), [](const Request& r) { return !r.track; }), rechecks_.end());
+        changedCovers_.clear();
+    }
     view_ = view;
     requests_.clear();
     startedRows_.clear();
@@ -176,6 +185,8 @@ void ArtworkLoader::cancel(Generation generation) {
     if (generation_ != generation) return;
     view_ = nullptr;
     requests_.clear();
+    rechecks_.erase(std::remove_if(rechecks_.begin(), rechecks_.end(), [](const Request& r) { return !r.track; }), rechecks_.end());
+    changedCovers_.clear();
     startedRows_.clear();
     visibleRows_.clear();
     complete_.clear();
@@ -198,9 +209,11 @@ void ArtworkLoader::setViewport(Generation generation, int size, const std::func
     ready_.notify_all();
 }
 
-std::vector<Thumbnail> ArtworkLoader::take(Generation generation) {
+std::vector<Thumbnail> ArtworkLoader::take(Generation generation, CoverKeys* changed) {
     std::scoped_lock lock(mutex_);
     if (generation != generation_) return {};
+    if (changed) changed->swap(changedCovers_);
+    changedCovers_.clear();
     for (const auto& thumbnail : complete_) {
         startedRows_.erase(thumbnail.row);
         visibleRows_.erase(thumbnail.row);
@@ -237,7 +250,7 @@ std::string ArtworkLoader::trackArtwork(const Track& track) {
     auto cached = store_.artwork(track.server, songArtwork(track));
     if (cached.data.empty() && !track.albumId.empty())
         cached = store_.artwork(track.server, albumArtwork(store_, track));
-    if (!cached.canReuseFor(playbackCoverSize) && store_.networkAvailable(track.server))
+    if ((!cached.canReuseFor(playbackCoverSize) || metadataCheckDue(cached.nextCheckMs, nowMs())) && store_.networkAvailable(track.server))
         requestTrack(track.key, true);
     return std::move(cached.data);
 }
@@ -247,9 +260,9 @@ void ArtworkLoader::notifyPlayer(UINT message, Id key) {
     if (message) PostMessageW(player_, message, static_cast<DWORD>(bits), static_cast<LPARAM>(bits >> 32));
 }
 
-void ArtworkLoader::stageCover(const Track& track) {
+void ArtworkLoader::stageCover(const Track& track, bool changed) {
     try {
-        if (store_.stageCover(track, songArtwork(track), albumArtwork(store_, track)))
+        if (store_.stageCover(track, songArtwork(track), albumArtwork(store_, track)) || changed)
             notifyPlayer(coverReadyMessage, track.key);
     } catch (const std::exception&) {
         // A cover write failure must not interrupt playback or enqueueing.
@@ -260,10 +273,22 @@ void ArtworkLoader::loadTrack(Id key, IWICImagingFactory* factory) {
     auto track = store_.track(key);
     if (!track.key || !store_.networkAvailable(track.server)) return;
     try {
-        auto data = loadArtwork(store_, http_, factory, services_, track.server, songArtwork(track), playbackCoverSize);
-        if (data.empty() && !track.albumId.empty())
-            data = loadArtwork(store_, http_, factory, services_, track.server, albumArtwork(store_, track), playbackCoverSize);
-        if (!data.empty()) stageCover(track);
+        auto item = songArtwork(track);
+        std::int64_t nextCheckMs;
+        auto data = loadArtwork(store_, http_, factory, services_, track.server, item, playbackCoverSize, nextCheckMs);
+        if (data.empty() && !track.albumId.empty()) {
+            item = albumArtwork(store_, track);
+            data = loadArtwork(store_, http_, factory, services_, track.server, item, playbackCoverSize, nextCheckMs);
+        }
+        if (!data.empty()) {
+            stageCover(track);
+            if (metadataCheckDue(nextCheckMs, nowMs())) {
+                item.target.server = track.server;
+                std::scoped_lock lock(mutex_);
+                rechecks_.push_back({0, -1, playbackCoverSize, std::move(item), key});
+                ready_.notify_one();
+            }
+        }
     } catch (const std::exception&) {}
     if (!store_.lyrics(key, true) && store_.networkAvailable(track.server)) {
         try {
@@ -276,11 +301,47 @@ void ArtworkLoader::loadTrack(Id key, IWICImagingFactory* factory) {
     }
 }
 
+void ArtworkLoader::refreshCover(const Request& request, IWICImagingFactory* factory) {
+    const auto& item = request.item;
+    const auto server = item.target.server;
+    if (localLocation(item.target) || !store_.networkAvailable(server)) return;
+    auto account = store_.server(server);
+    auto claim = store_.claimCoverRecheck(account, item);
+    if (!claim) return;
+    // Ask for the best cached resolution even when a small tile triggered the check.
+    const int size = std::max({request.size, claim->requestedEdgePx, claim->cachedEdgePx});
+    std::string data;
+    try { data = http_.connect(account)->cover(item, size); }
+    catch (const ConnectionError&) { store_.connectionFailed(server); return; }
+    if (!artworkExtension(data)) return;
+    auto edge = coverLongestEdgePx(factory, services_, data);
+    if (!edge || (!*edge && claim->cachedEdgePx)) return;
+    if (store_.saveArtwork(server, item, size, *edge, std::move(data), &*claim).empty()) return;
+
+    const auto key = artworkKey(item);
+    {
+        std::scoped_lock lock(mutex_);
+        if (view_ && !stopping_) {
+            ++coverRevision_;
+            changedCovers_.emplace(server, key);
+            PostMessageW(view_, readyMessage, 0, 0);
+        }
+    }
+    if (request.track) {
+        auto track = store_.track(request.track);
+        if (track.key) stageCover(track, true);
+    }
+    const auto active = store_.activeCoverTrack();
+    if (active.key && active.key != request.track && active.server == server &&
+        (artworkKey(songArtwork(active)) == key || artworkKey(albumArtwork(store_, active)) == key))
+        stageCover(active, true);
+}
+
 bool ArtworkLoader::workAvailable() const {
     if (!tracks_.empty() && tracks_.front().priority) return true;
     if (!requests_.empty() && visibleRows_.count(requests_.front().row)) return true;
     return visibleRows_.empty() && backgroundLoads_ < maxBackgroundLoads &&
-           (!requests_.empty() || !tracks_.empty());
+           (!requests_.empty() || !tracks_.empty() || !rechecks_.empty());
 }
 
 void ArtworkLoader::load() {
@@ -292,6 +353,8 @@ void ArtworkLoader::load() {
         Request request;
         Id track = 0;
         bool background;
+        bool recheck = false;
+        std::uint64_t coverRevision = 0;
         {
             std::unique_lock lock(mutex_);
             ready_.wait(lock, [this] { return stopping_ || workAvailable(); });
@@ -300,11 +363,16 @@ void ArtworkLoader::load() {
                 track = tracks_.front().key;
                 background = !tracks_.front().priority;
                 tracks_.pop_front();
-            } else {
+            } else if (!requests_.empty()) {
                 request = std::move(requests_.front());
                 requests_.pop_front();
                 startedRows_.insert(request.row);
+                coverRevision = coverRevision_;
                 background = !visibleRows_.count(request.row);
+            } else {
+                request = std::move(rechecks_.front());
+                rechecks_.pop_front();
+                recheck = background = true;
             }
             if (background) ++backgroundLoads_;
         }
@@ -312,12 +380,16 @@ void ArtworkLoader::load() {
             try { loadTrack(track, factory.Get()); } catch (const std::exception&) {}
             std::scoped_lock lock(mutex_);
             pendingTracks_.erase(track);
+        } else if (recheck) {
+            try { refreshCover(request, factory.Get()); } catch (const std::exception&) {}
         } else {
-            Thumbnail thumbnail{request.row, {}};
             const Id server = request.item.target.server;
+            Thumbnail thumbnail{request.row, {}, {server, artworkKey(request.item)}};
+            bool hasData = false;
             try {
                 if (factory) {
-                    auto bytes = loadArtwork(store_, http_, factory.Get(), services_, server, request.item, request.size);
+                    auto bytes = loadArtwork(store_, http_, factory.Get(), services_, server, request.item, request.size, thumbnail.nextCheckMs);
+                    hasData = !bytes.empty();
                     thumbnail.pixels = decode(factory.Get(), bytes, request.size);
                 }
             } catch (const std::exception&) {
@@ -325,8 +397,21 @@ void ArtworkLoader::load() {
             }
             std::scoped_lock lock(mutex_);
             if (!stopping_ && view_ && generation_ == request.generation) {
-                complete_.push_back(std::move(thumbnail));
-                PostMessageW(view_, readyMessage, 0, 0);
+                if (coverRevision != coverRevision_) {
+                    // A refresh finished during this read. Collect current pixels before publishing the tile.
+                    startedRows_.erase(request.row);
+                    if (visibleRows_.count(request.row)) requests_.push_front(std::move(request));
+                    else requests_.push_back(std::move(request));
+                    ready_.notify_one();
+                } else {
+                    const auto now = nowMs();
+                    if (hasData && visibleRows_.count(request.row) && metadataCheckDue(thumbnail.nextCheckMs, now)) {
+                        rechecks_.push_back(std::move(request));
+                        thumbnail.nextCheckMs = now + metadataRetryInterval.count();
+                    }
+                    complete_.push_back(std::move(thumbnail));
+                    PostMessageW(view_, readyMessage, 0, 0);
+                }
             }
         }
         if (background) {
