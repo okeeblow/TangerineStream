@@ -1,5 +1,5 @@
 #include "playback/playback.hpp"
-#include "catalog/browse.hpp"
+#include "catalog/sync.hpp"
 #include "ui/list_scroll.hpp"
 #include "ui/split_pane_preview.hpp"
 #include "ui/dpi.hpp"
@@ -25,6 +25,7 @@
 #include <functional>
 #include <iterator>
 #include <optional>
+#include <random>
 #include <set>
 #include <thread>
 #include <tuple>
@@ -40,7 +41,6 @@ namespace {
 constexpr wchar_t pluginName[] = TS_PRODUCT_NAME_W;
 constexpr auto viewReady = WM_APP + 1;
 constexpr auto profilesChanged = WM_APP + 2;
-constexpr auto moreRequested = WM_APP + 4;
 constexpr auto selectionChanged = WM_APP + 5;
 constexpr auto artworkViewportChanged = WM_APP + 6;
 constexpr auto detailsReady = WM_APP + 7;
@@ -135,20 +135,22 @@ struct Navigation {
     bool branch;
 };
 
+struct SearchResult {
+    HWND view = nullptr;
+    std::shared_ptr<BrowsePage> rows;
+    std::shared_ptr<const BrowsePage> projectedRows;
+    ViewProjection projection;
+    std::optional<ViewOptions> layout;
+    SortChoice sort{};
+    std::map<Id, std::uint64_t> revisions;
+    std::string error;
+    double seconds = 0;
+};
+using ReadList = std::function<SearchResult(const Cancelled&)>;
 struct Search {
     HWND view;
     std::uint64_t serial;
-    Id server;
-    BrowseLocation location;
-    std::string query;
-    int offset;
-    bool cached;
-};
-
-struct SearchResult {
-    HWND view;
-    BrowseResult browse;
-    double seconds;
+    ReadList read;
 };
 
 struct AlbumResultTracks {
@@ -221,10 +223,10 @@ public:
     }
     ~App() { stop(); finishPlayback(); }
 
-    void search(HWND view, Id server, const BrowseLocation& location, std::string query, int offset, bool cached) {
+    void search(HWND view, ReadList read) {
         {
             std::scoped_lock lock(searchMutex);
-            request = Search{view, ++serial, server, location, std::move(query), offset, cached};
+            request = Search{view, ++serial, std::move(read)};
             result.reset();
         }
         searchReady.notify_one();
@@ -269,6 +271,7 @@ public:
         result.reset();
     }
     void wakeMaintenance(bool refresh = false) {
+        if (refresh) catalog.configure();
         {
             std::scoped_lock lock(maintenanceMutex);
             pendingMaintenance = true;
@@ -328,6 +331,7 @@ public:
 
     HttpClient http;
     Store store;
+    CatalogSync catalog{store, http};
     Playback playback;
     ArtworkLoader artwork;
     HostMetadataServices hostMetadata;
@@ -558,7 +562,6 @@ void App::sendTrackRecords(const std::vector<Track>& tracks, SelectionAction act
 }
 
 void App::browse() {
-    CatalogBrowser catalog(store, http);
     for (;;) {
         Search search;
         {
@@ -587,11 +590,18 @@ void App::browse() {
             request.reset();
         }
         const auto started = Clock::now();
-        auto page = catalog.browse(search.server, search.location, search.query, search.offset, search.cached);
-        const auto seconds = std::chrono::duration<double>(Clock::now() - started).count();
+        SearchResult rows;
+        try {
+            rows = search.read([&] {
+                std::scoped_lock lock(searchMutex);
+                return stopping || serial != search.serial;
+            });
+        } catch (const std::exception& e) { rows.error = e.what(); }
+        rows.view = search.view;
+        rows.seconds = std::chrono::duration<double>(Clock::now() - started).count();
         std::scoped_lock lock(searchMutex);
         if (!stopping && serial == search.serial) {
-            result = SearchResult{search.view, std::move(page), seconds};
+            result = std::move(rows);
             PostMessageW(search.view, viewReady, 0, 0);
         }
     }
@@ -599,14 +609,15 @@ void App::browse() {
 
 void App::maintain() {
     using namespace std::chrono;
-    std::map<Id, Clock::time_point> nextFavorites;
+    std::map<Id, std::pair<std::uint64_t, std::uint64_t>> pinnedRevisions;
+    std::map<Id, Clock::time_point> retryPins;
     for (;;) {
         {
             std::unique_lock lock(maintenanceMutex);
             maintenanceReady.wait_for(lock, seconds(5), [this] { return stopping || pendingMaintenance; });
             if (stopping) return;
             pendingMaintenance = false;
-            if (refreshFavorites) nextFavorites.clear();
+            if (refreshFavorites) { pinnedRevisions.clear(); retryPins.clear(); }
             refreshFavorites = false;
         }
         std::vector<Server> profiles;
@@ -633,21 +644,28 @@ void App::maintain() {
                 }
             }
             if (!store.networkAvailable(profile.id)) continue;
-            if (Clock::now() >= nextFavorites[profile.id] || !profile.cacheFavorites) {
-                std::string failure;
-                if (profile.cacheFavorites) {
+            const BrowseLocation favorites{BrowseKind::favorites, {}, {}, profile.id};
+            const BrowseLocation tracks{BrowseKind::tracks, {}, {}, profile.id};
+            if (profile.cacheFavorites && Clock::now() >= retryPins[profile.id]) {
+                const auto revision = std::make_pair(catalog.state(profile.id, favorites).revision,
+                                                     catalog.state(profile.id, tracks).revision);
+                auto previous = pinnedRevisions.find(profile.id);
+                if ((previous == pinnedRevisions.end() || previous->second != revision) &&
+                    store.hasBrowseList(profile.id, favorites) && store.hasBrowseList(profile.id, tracks)) {
+                    std::string failure;
                     try {
-                        nextFavorites[profile.id] = Clock::now() + minutes(10);
-                        auto favorites = connection().favorites(stopping);
-                        store.syncFavorites(profile.id, favorites);
+                        auto songs = resolveCollectionTracks(store, http, favorites, OfflineTracks::all);
+                        if (store.networkAvailable(profile.id)) {
+                            store.syncFavorites(profile.id, songs);
+                            pinnedRevisions[profile.id] = revision;
+                        }
                     } catch (const std::exception& error) {
-                        if (dynamic_cast<const ConnectionError*>(&error)) store.connectionFailed(profile.id);
                         failure = std::string("Favorite sync: ") + error.what();
-                        nextFavorites[profile.id] = Clock::now() + seconds(30);
+                        retryPins[profile.id] = Clock::now() + seconds(30);
                     }
+                    std::scoped_lock lock(maintenanceMutex);
+                    serviceStatus[profile.id].favorites = std::move(failure);
                 }
-                std::scoped_lock lock(maintenanceMutex);
-                serviceStatus[profile.id].favorites = std::move(failure);
             }
             std::string failure;
             try {
@@ -1341,7 +1359,8 @@ public:
     }
     void updateArtworkViewport();
     void fillTiles();
-    void fetchMore();
+    void readList(std::optional<ViewOptions> layout = {});
+    void searchChanged() { if (query != getText(hwnd, IDC_QUERY)) startSearch(); }
     void display(NMLVDISPINFOW& display);
     void activate(int index);
     void command(int id, int notification);
@@ -1352,10 +1371,6 @@ public:
         if (!selectionPending) selectionPending = PostMessageW(hwnd, selectionChanged, 0, 0) != FALSE;
     }
     void updateSelection();
-    void prefetchTrack(int row) {
-        if (showTracks() && row >= 0 && row < rowCount())
-            app->artwork.requestTrack(trackAt(row).key);
-    }
     void layout(int width, int height);
     void finishDividerDrag();
     void beginDrag(const NMLISTVIEW& notification);
@@ -1366,17 +1381,13 @@ public:
 private:
     struct Source {
         Id server;
-        int offset = 0;
-        bool more = true;
-        bool cached = false;
-        std::string error;
+        std::uint64_t revision = 0;
     };
     struct History {
         BrowseLocation location;
         std::string query;
         std::vector<LibraryItem> items;
         std::vector<Source> sources;
-        size_t nextSource;
         int focused;
         std::string order;
     };
@@ -1396,6 +1407,7 @@ private:
     std::vector<Track> draggedTracks;
     std::string query;
     SortChoice order = defaultSort(BrowseKind::albums);
+    unsigned shuffleSeed = std::random_device{}() | 1u;
     bool descending = false;
     std::string savedOrder() const { return std::string(descending ? "-" : "+") + order.key; }
     void applyOrder();
@@ -1404,11 +1416,8 @@ private:
     std::vector<Server> servers;
     std::vector<LibraryItem> items;
     std::vector<Track> tracks;
-    std::set<std::tuple<Id, BrowseKind, std::string>> knownItems;
-    std::set<Id> knownTracks;
     std::vector<Source> sources;
-    size_t nextSource = 0;
-    bool loading = false, more = false, morePosted = false;
+    bool loading = false;
     bool selectionPending = false;
     double browseSeconds = 0;
     std::wstring selectionSummary;
@@ -1455,10 +1464,11 @@ private:
         return std::min(192, static_cast<int>(24 * MiB / (tileSize * tileSize * 4)));
     }
 
-    BrowseKind sourceKind() const {
-        return location.kind == BrowseKind::albums && (options.mode != ViewMode::covers || !options.musicPreset.empty()) ?
+    BrowseKind sourceKind(const ViewOptions& settings) const {
+        return location.kind == BrowseKind::albums && (settings.mode != ViewMode::covers || !settings.musicPreset.empty()) ?
             BrowseKind::tracks : location.kind;
     }
+    BrowseKind sourceKind() const { return sourceKind(options); }
     bool groupedAlbums() const { return trackView(sourceKind()) && options.mode == ViewMode::covers; }
     bool filtered() const { return options.mode == ViewMode::filtered; }
     bool projectedList() const { return filtered() || (options.mode == ViewMode::list && trackView(sourceKind())); }
@@ -1519,7 +1529,7 @@ private:
         if (detailTiles()) ListView_DeleteAllItems(list);
         else ListView_SetItemCount(list, 0);
     }
-    void scheduleMore();
+    void replaceRows(const std::function<void()>& replace);
     void resetImages();
     int imageFor(int row);
     void back();
@@ -1587,9 +1597,8 @@ void View::resetContent() {
     fillingFilters = true;
     for (int i = 0; i < 3; ++i) ListView_SetItemCount(GetDlgItem(hwnd, IDC_FILTER_FIRST + i), 0);
     fillingFilters = false;
-    loading = more = morePosted = false;
+    loading = false;
     sources.clear();
-    nextSource = 0;
     browseSeconds = 0;
     selectionSummary.clear();
     message.clear();
@@ -1599,8 +1608,6 @@ void View::resetContent() {
     filterSelection = {};
     items.clear();
     tracks.clear();
-    knownItems.clear();
-    knownTracks.clear();
     resetImages();
     if (servers.empty()) {
         RECT bounds{};
@@ -1611,13 +1618,14 @@ void View::resetContent() {
     options = readViewOptions(location.kind, app->store.viewSettings(location.kind), app->store.textCatalog());
     auto saved = sourceKind() == location.kind ? app->store.browseOrder(location.kind) : options.trackSort;
     order = savedSort(sourceKind(), saved, defaultSort(location.kind, trackView(sourceKind())));
+    order.shuffleSeed = shuffleSeed;
     descending = order.descending;
     const Id scope = location.server ? location.server : (treeServer ? treeServer : app->filterServer);
     if (scope) currentServer = scope;
     else if (!servers.empty()) currentServer = servers.front().id;
     for (const auto& server : servers) {
         if (!scope || server.id == scope)
-            sources.push_back({server.id, 0, true, false, {}});
+            sources.push_back({server.id});
     }
     changePresentation();
     updateButtons();
@@ -1628,25 +1636,57 @@ void View::startSearch() {
     KillTimer(hwnd, searchTimer);
     query = getText(hwnd, IDC_QUERY);
     resetContent();
-    more = !sources.empty();
-    fetchMore();
-}
-
-void View::fetchMore() {
-    morePosted = false;
-    if (!more || loading || !currentServer) return;
-    loading = true;
-    updateButtons();
-    updateStatus();
-    const auto& source = sources.at(nextSource);
     auto request = location;
     request.kind = sourceKind();
-    app->search(hwnd, source.server, request, query, source.offset, source.cached);
+    for (const auto& source : sources) app->catalog.request(source.server, request);
+    readList();
 }
 
-void View::scheduleMore() {
-    if (!more || loading || morePosted) return;
-    morePosted = PostMessageW(hwnd, moreRequested, 0, 0) != 0;
+void View::readList(std::optional<ViewOptions> layout) {
+    if (sources.empty()) return;
+    loading = true;
+    auto request = location;
+    const auto& settings = layout ? *layout : options;
+    request.kind = sourceKind(settings);
+    auto sort = order;
+    sort.descending = descending;
+    if (layout) {
+        const auto saved = request.kind == location.kind ? app->store.browseOrder(location.kind) : settings.trackSort;
+        sort = savedSort(request.kind, saved, defaultSort(location.kind, trackView(request.kind)));
+        sort.shuffleSeed = shuffleSeed;
+        for (const auto& source : sources) app->catalog.request(source.server, request);
+    }
+    const bool project = settings.mode == ViewMode::filtered || trackView(request.kind);
+    auto reuse = layout && request.kind == sourceKind() ? projectionSource : nullptr;
+    app->search(hwnd, [owner = app.get(), sources = sources, request, query = query,
+        project, settings, selection = layout ? FilterSelection{} : filterSelection, sort, reuse,
+        layout = std::move(layout), labels = cacheLabels](const Cancelled& cancelled) {
+        SearchResult result;
+        result.layout = layout;
+        result.sort = sort;
+        result.rows = std::make_shared<BrowsePage>();
+        for (const auto& source : sources) {
+            if (cancelled()) return result;
+            if (reuse) { result.revisions[source.server] = source.revision; continue; }
+            result.revisions[source.server] = owner->catalog.state(source.server, request).revision;
+            auto rows = owner->store.browseList(source.server, request, query);
+            for (auto& item : rows.items) item.target.server = source.server;
+            std::move(rows.items.begin(), rows.items.end(), std::back_inserter(result.rows->items));
+            std::move(rows.tracks.begin(), rows.tracks.end(), std::back_inserter(result.rows->tracks));
+        }
+        if (project) {
+            result.projectedRows = reuse ? reuse : result.rows;
+            result.projection = projectRows(*result.projectedRows, trackView(request.kind), settings, selection,
+                sort, sort.descending, {}, labels, cancelled);
+        }
+        else if (!cancelled()) {
+            if (reuse) *result.rows = *reuse;
+            if (trackView(request.kind)) sortRows(result.rows->tracks, sort, sort.descending);
+            else sortRows(result.rows->items, sort, sort.descending);
+        }
+        return result;
+    });
+    updateStatus();
 }
 
 void View::updateRowCount() {
@@ -1701,67 +1741,38 @@ void View::fillTiles() {
 }
 
 void View::receive(SearchResult search) {
-    auto& result = search.browse;
-    if (result.restart) { startSearch(); return; }
-    browseSeconds += search.seconds;
     loading = false;
-    auto& source = sources.at(nextSource);
-    source.cached = result.cached;
-    source.error = std::move(result.error);
-    const auto oldCount = tracks.size() + items.size();
-    const bool emptyPage = result.page.items.empty() && result.page.tracks.empty();
-    for (auto& item : result.page.items) {
-        item.target.server = source.server;
-        if (knownItems.emplace(source.server, item.target.kind, item.target.id).second)
-            items.push_back(std::move(item));
-    }
-    const bool pagedTracks = sourceKind() == BrowseKind::tracks || sourceKind() == BrowseKind::offline;
-    for (auto& track : result.page.tracks) {
-        if (!pagedTracks || knownTracks.insert(track.key).second) tracks.push_back(std::move(track));
-    }
-    // A repeated server page must not get stuck in an endless scroll loop.
-    source.more = source.error.empty() && result.page.more && source.offset <= INT_MAX - 2 * pageSize &&
-                  (emptyPage || items.size() + tracks.size() != oldCount);
-    source.offset += pageSize;
-    more = false;
-    for (size_t step = 1; step <= sources.size(); ++step) {
-        const auto i = (nextSource + step) % sources.size();
-        if (sources[i].more) { nextSource = i; more = true; break; }
-    }
-    // A single live album list already comes from the server in alphabetical order.
-    // Other global orders need every source page before exposing their row indices.
-    if (projectedList() || groupedAlbums()) {
-        if (more) { updateStatus(); scheduleMore(); return; }
-        auto sourceRows = std::make_shared<BrowsePage>();
-        sourceRows->tracks = std::move(tracks);
-        sourceRows->items = std::move(items);
-        projectionSource = std::move(sourceRows);
-        project();
-        return;
-    }
-    const bool streamOrder = std::string_view(order.key) == "sequence" ||
-        (sources.size() == 1 && !source.cached && sourceKind() == BrowseKind::albums &&
-         query.empty() && std::string_view(order.key) == "name" && !descending);
-    if (!streamOrder && more) {
-        updateStatus();
-        scheduleMore();
-        return;
-    }
-    if (!streamOrder) applyOrder();
-    else updateRowCount();
-    if (!oldCount || !streamOrder) prefetchTrack(0);
-    if (emptyPage || rowCount() < 12 || (more && sources[nextSource].offset == 0)) scheduleMore();
+    if (!search.error.empty()) { message = std::move(search.error); updateStatus(); return; }
+    browseSeconds = search.seconds;
+    for (auto& source : sources) source.revision = search.revisions.at(source.server);
+    app->submitDetails(hwnd, {});
+    projecting = detailsPending = false;
+    replaceRows([&] {
+        if (search.layout) {
+            options = std::move(*search.layout);
+            order = search.sort;
+            descending = order.descending;
+            filterSelection = {};
+        }
+        projection = std::move(search.projection);
+        projectionSource = std::move(search.projectedRows);
+        items.clear();
+        tracks.clear();
+        if (!projectionSource) { items = std::move(search.rows->items); tracks = std::move(search.rows->tracks); }
+    });
 }
 
 void View::chooseOrder(SortChoice choice, bool reverse) {
     const auto previous = savedOrder();
+    if (std::string_view(choice.key) == "random") shuffleSeed = std::random_device{}() | 1u;
     order = choice;
+    order.shuffleSeed = shuffleSeed;
     descending = reverse;
     if (previous == savedOrder() && std::string_view(order.key) != "random") return;
     if (sourceKind() == location.kind) app->store.saveBrowseOrder(location.kind, savedOrder());
     else { options.trackSort = savedOrder(); saveOptions(); }
-    if (projectionSource) { changePresentation(); project(true); }
-    else if (loading || more || std::string_view(order.key) == "sequence") startSearch();
+    if (loading || std::string_view(order.key) == "sequence") readList();
+    else if (projectionSource) { changePresentation(); project(true); }
     else applyOrder();
 }
 
@@ -1810,12 +1821,14 @@ void View::applyOrder() {
 }
 
 void View::refresh() {
-    if (!loading && location.kind != BrowseKind::offline && !localLocation(location)) {
+    auto request = location;
+    request.kind = sourceKind();
+    if (!loading && !projecting) {
         for (const auto& source : sources) {
-            if (source.cached && app->store.networkAvailable(source.server)) { startSearch(); return; }
+            if (app->catalog.state(source.server, request).revision != source.revision) { readList(); return; }
         }
     }
-    if (!detailsPending && !loading && !more) {
+    if (!detailsPending && !loading) {
         std::map<Id, std::string> visible;
         auto collect = [&](HWND control, int total, bool preview) {
             auto first = std::max(0, ListView_GetTopIndex(control));
@@ -1861,7 +1874,6 @@ void View::display(NMLVDISPINFOW& display) {
         if (item.pszText && item.cchTextMax > 0) lstrcpynW(item.pszText, text.c_str(), item.cchTextMax);
     }
     if (item.mask & LVIF_IMAGE) item.iImage = showTiles() ? imageFor(row) : I_IMAGENONE;
-    if ((!showTiles() || !images) && row >= rowCount() - 12) scheduleMore();
 }
 
 void View::displayOther(NMLVDISPINFOW& info) {
@@ -1913,7 +1925,8 @@ void View::filterSelectionChanged(int pane) {
     if (selected == filterSelection[pane]) return;
     filterSelection[pane] = std::move(selected);
     for (size_t i = pane + 1; i < filterSelection.size(); ++i) filterSelection[i].clear();
-    project();
+    if (loading) readList();
+    else project();
 }
 
 void View::receiveDetails(ViewDetails result) {
@@ -1956,22 +1969,59 @@ void View::receiveDetails(ViewDetails result) {
         return;
     }
     if (!projectionSource) return;
-    // Track rows keep their source index across sorts and filter changes. An album's
-    // first track identifies its old selection even if another track sorts first now.
-    std::map<int, UINT> selection;
-    auto remember = [&](int row, UINT state) {
-        if (row < 0 || row >= rowCount()) return;
-        int source = groupedAlbums() ? projection.albums[row].rows.front() : projection.matches[row];
-        selection[source] |= state;
+    replaceRows([&] { projection = std::move(result.projection); });
+}
+
+void View::replaceRows(const std::function<void()>& replace) {
+    using Identity = std::tuple<Id, BrowseKind, std::string, std::string>;
+    auto identity = [&](int row) -> Identity {
+        if (showTracks()) {
+            const auto& track = trackAt(row);
+            return {track.server, BrowseKind::song, track.id, {}};
+        }
+        const auto& item = itemAt(row);
+        return {item.target.server, item.target.kind, item.target.id,
+                item.target.id.empty() ? item.target.title + '\x1f' + item.subtitle : std::string{}};
     };
-    remember(ListView_GetNextItem(list, -1, LVNI_FOCUSED), LVIS_FOCUSED);
-    for (int i = ListView_GetNextItem(list, -1, LVNI_SELECTED); i >= 0; i = ListView_GetNextItem(list, i, LVNI_SELECTED))
-        remember(i, LVIS_SELECTED);
-    clearList();
+    auto imageIdentity = [&](int row) {
+        return std::make_pair(identity(row), showTracks() ? trackAt(row).coverId : itemAt(row).coverId);
+    };
+    std::map<std::pair<Identity, std::string>, std::deque<int>> painted;
+    for (auto [row, slot] : slotForRow)
+        if (row >= 0 && row < rowCount()) painted[imageIdentity(row)].push_back(slot);
+    std::map<Identity, std::deque<UINT>> selected;
+    const int focused = ListView_GetNextItem(list, -1, LVNI_FOCUSED);
+    const int first = showTiles() ? visibleTileRows().first : ListView_GetTopIndex(list);
+    std::optional<Identity> anchor;
+    RECT oldBounds{};
+    if (first >= 0 && first < rowCount() && ListView_GetItemRect(list, first, &oldBounds, LVIR_BOUNDS))
+        anchor = identity(first);
+    for (int row = ListView_GetNextItem(list, -1, LVNI_SELECTED); row >= 0 && row < rowCount();
+         row = ListView_GetNextItem(list, row, LVNI_SELECTED))
+        selected[identity(row)].push_back(LVIS_SELECTED | (row == focused ? LVIS_FOCUSED : 0));
+    if (focused >= 0 && focused < rowCount() && !ListView_GetItemState(list, focused, LVIS_SELECTED))
+        selected[identity(focused)].push_back(LVIS_FOCUSED);
+    restoreTileState.clear();
+    ListView_SetItemState(list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
     clearPreview();
-    resetImages();
     fillingFilters = true;
-    projection = std::move(result.projection);
+    replace();
+    if (images && showTiles()) {
+        artGeneration = app->artwork.reset(hwnd);
+        visibleArt = nearbyArt = {};
+        missingArt.clear();
+        slotForRow.clear();
+        for (auto& slot : slots) slot = {-1, 0};
+        for (int row = 0; !painted.empty() && row < rowCount(); ++row) {
+            auto found = painted.find(imageIdentity(row));
+            if (found == painted.end()) continue;
+            int slot = found->second.front();
+            slots[slot - 1] = {row, ++artRead};
+            slotForRow[row] = slot;
+            found->second.pop_front();
+            if (found->second.empty()) painted.erase(found);
+        }
+    } else if (images) resetImages();
     if (filtered()) {
         for (size_t pane = 0; pane < options.filters.size(); ++pane) {
             auto control = GetDlgItem(hwnd, IDC_FILTER_FIRST + static_cast<int>(pane));
@@ -1996,20 +2046,21 @@ void View::receiveDetails(ViewDetails result) {
     fillingFilters = false;
     changePresentation();
     updateRowCount();
-    for (int i = 0; !selection.empty() && i < rowCount(); ++i) {
-        UINT state = 0;
-        auto restore = [&](int source) {
-            auto it = selection.find(source);
-            if (it != selection.end()) { state |= it->second; selection.erase(it); }
-        };
-        if (groupedAlbums()) for (int row : projection.albums[i].rows) restore(row);
-        else restore(projection.matches[i]);
-        if (!state) continue;
-        if (detailTiles() && i >= ListView_GetItemCount(list)) restoreTileState[i] = state;
-        else {
-            ListView_SetItemState(list, i, state, LVIS_SELECTED | LVIS_FOCUSED);
-            if (state & LVIS_FOCUSED) ListView_EnsureVisible(list, i, FALSE);
+    for (int i = 0; (!selected.empty() || anchor) && i < rowCount(); ++i) {
+        auto key = identity(i);
+        if (anchor && *anchor == key) {
+            RECT bounds{};
+            if (ListView_GetItemRect(list, i, &bounds, LVIR_BOUNDS))
+                ListView_Scroll(list, 0, bounds.top - oldBounds.top);
+            anchor.reset();
         }
+        auto found = selected.find(key);
+        if (found == selected.end()) continue;
+        const UINT state = found->second.front();
+        if (detailTiles() && i >= ListView_GetItemCount(list)) restoreTileState[i] = state;
+        else ListView_SetItemState(list, i, state, LVIS_SELECTED | LVIS_FOCUSED);
+        found->second.pop_front();
+        if (found->second.empty()) selected.erase(found);
     }
     queueSelectionUpdate();
 }
@@ -2135,7 +2186,6 @@ void View::updateArtworkViewport() {
     const int margin = std::min(visible.count(), std::max(1, (imageBudget() - visible.count()) / 2));
     const TileRange nearby{std::max(0, visible.first - margin),
                            visible.end + std::min(margin, rowCount() - visible.end)};
-    if (visible.count() && nearby.end == rowCount()) scheduleMore();
     if (visible.first == visibleArt.first && visible.end == visibleArt.end &&
         nearby.first == nearbyArt.first && nearby.end == nearbyArt.end) return;
     visibleArt = visible;
@@ -2325,7 +2375,7 @@ void View::activate(int index) {
         return;
     }
     auto target = itemAt(index).target;
-    history.push_back({location, query, std::move(items), std::move(sources), nextSource, index, savedOrder()});
+    history.push_back({location, query, std::move(items), std::move(sources), index, savedOrder()});
     location = std::move(target);
     SetDlgItemTextW(hwnd, IDC_QUERY, L"");
     startSearch();
@@ -2343,25 +2393,16 @@ void View::back() {
     resetContent();
     if (projectedList() || groupedAlbums() || savedOrder() != outer.order) { startSearch(); return; }
     for (const auto& source : outer.sources) {
-        const bool useCache = location.kind == BrowseKind::offline || localLocation(location) ||
-                              !app->store.networkAvailable(source.server);
-        if (source.offset && useCache != source.cached) {
-            startSearch();
-            SetFocus(list);
-            return;
-        }
+        app->catalog.request(source.server, location);
+        if (source.revision != app->catalog.state(source.server, location).revision) { readList(); return; }
     }
     items = std::move(outer.items);
     sources = std::move(outer.sources);
-    nextSource = outer.nextSource;
-    more = !sources.empty() && sources[nextSource].more;
-    for (const auto& item : items) knownItems.emplace(item.target.server, item.target.kind, item.target.id);
     updateRowCount();
     if (outer.focused >= 0 && outer.focused < rowCount()) {
         ListView_SetItemState(list, outer.focused, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
         ListView_EnsureVisible(list, outer.focused, FALSE);
     }
-    if (more && sources[nextSource].offset == 0) scheduleMore();
     SetFocus(list);
 }
 
@@ -2416,22 +2457,24 @@ void View::updateStatus() {
     auto server = selected();
     if (!server) return;
     std::wstring status;
-    if ((loading || more || projecting) && !ListView_GetItemCount(list)) {
-        const auto loaded = items.size() + tracks.size();
-        status = loaded ? L"Loading... " + std::to_wstring(loaded) : L"Loading...";
-    }
+    auto request = location;
+    request.kind = sourceKind();
+    const bool waiting = std::any_of(sources.begin(), sources.end(), [&](const Source& source) {
+        return app->catalog.state(source.server, request).pending;
+    });
+    if ((loading || projecting || waiting) && !rowCount()) status = L"Loading...";
     else if (!message.empty()) status = wide(message);
     else if (!app->playbackTrackingError.empty()) status = wide(app->playbackTrackingError);
     else {
         if (rowCount() == 0) status = showTracks() ? L"No tracks" : L"No results";
         else status = selectionSummary;
-        if (loading) status += L"  |  Loading more...";
         const bool offline = app->store.offlineMode();
         std::int64_t pendingListens = 0;
         for (const auto& source : sources) {
             pendingListens += app->store.pendingListenCount(source.server);
-            auto error = source.error.empty() ? app->maintenanceError(source.server) : source.error;
-            if (error.empty() && !offline && source.cached && location.kind != BrowseKind::offline &&
+            auto error = app->catalog.state(source.server, request).error;
+            if (error.empty()) error = app->maintenanceError(source.server);
+            if (error.empty() && !offline && !app->store.networkAvailable(source.server) && location.kind != BrowseKind::offline &&
                 !localLocation(location)) error = "Server offline";
             if (!error.empty()) {
                 const auto profile = std::find_if(servers.begin(), servers.end(),
@@ -2705,7 +2748,13 @@ void View::command(int id, int notification) {
     case IDC_QUERY:
         if (notification == EN_CHANGE) SetTimer(hwnd, searchTimer, 300, nullptr);
         break;
-    case IDC_SEARCH: startSearch(); break;
+    case IDC_SEARCH: {
+        if (query != getText(hwnd, IDC_QUERY)) { startSearch(); break; }
+        auto request = location;
+        request.kind = sourceKind();
+        for (const auto& source : sources) app->catalog.request(source.server, request, true);
+        break;
+    }
     case IDC_OFFLINE:
         app->store.setOfflineMode(!app->store.offlineMode());
         app->wakeMaintenance(true);
@@ -2779,44 +2828,21 @@ void View::configureView(int id) {
     if (next.mode != options.mode && next.trackColumns == defaultTrackColumns(location.kind, options.mode))
         next.trackColumns = defaultTrackColumns(location.kind, next.mode);
     if (next.mode != options.mode && next.mode == ViewMode::covers) next.albumArt = true;
-    const auto previousSource = sourceKind();
-    auto previousRows = projectionSource;
     const bool refilter = !reload && filtered() && next.filters != options.filters;
     const bool wasPreview = hasPreview();
-    // Keep the old row mapping valid until the native control releases its selection.
-    if (reload) clearList();
-    options = std::move(next);
-    if (newPreset) {
-        for (auto& preset : musicPresets(location.kind)) if (preset.key == options.musicPreset && preset.sort) {
-            const auto& choices = sortChoices(sourceKind());
-            auto choice = std::find_if(choices.begin(), choices.end(), [&](const SortChoice& c) { return std::string_view(c.key) == preset.sort; });
-            if (choice != choices.end()) {
-                order = *choice;
-                descending = true;
-                if (sourceKind() == location.kind) app->store.saveBrowseOrder(location.kind, savedOrder());
-                else options.trackSort = savedOrder();
-            }
-            break;
+    if (reload) {
+        const auto source = sourceKind(next);
+        for (const auto& preset : musicPresets(location.kind)) {
+            if (!newPreset || preset.key != next.musicPreset || !preset.sort) continue;
+            const auto saved = std::string("-") + preset.sort;
+            if (source == location.kind) app->store.saveBrowseOrder(source, saved);
+            else next.trackSort = saved;
         }
-    }
-    saveOptions();
-    if (reload && previousSource == sourceKind() && (projectedList() || groupedAlbums()) &&
-        (previousRows || (!loading && !more && (!tracks.empty() || !items.empty())))) {
-        if (!previousRows) {
-            auto rows = std::make_shared<BrowsePage>();
-            rows->tracks = std::move(tracks);
-            rows->items = std::move(items);
-            previousRows = std::move(rows);
-        }
-        clearPreview();
-        filterSelection = {};
-        projection = {};
-        projectionSource = previousRows;
-        resetImages();
-        changePresentation();
-        project();
-    } else if (reload) startSearch();
-    else {
+        app->store.saveViewSettings(location.kind, writeViewOptions(location.kind, next));
+        readList(std::move(next));
+    } else {
+        options = std::move(next);
+        saveOptions();
         if (wasPreview && !hasPreview()) {
             clearPreview();
             if (!projecting) { app->submitDetails(hwnd, {}); detailsPending = false; }
@@ -3255,14 +3281,12 @@ INT_PTR CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             if (notification->code == LVN_ITEMCHANGED) {
                 const auto& change = *reinterpret_cast<const NMLISTVIEW*>(l);
                 if ((change.uOldState ^ change.uNewState) & LVIS_SELECTED) view->queueSelectionUpdate();
-                if ((change.uNewState & LVIS_FOCUSED) && !(change.uOldState & LVIS_FOCUSED))
-                    view->prefetchTrack(change.iItem);
             }
             break;
         }
         case WM_TIMER:
             if (w == viewTimer) view->refresh();
-            if (w == searchTimer) view->command(IDC_SEARCH, 0);
+            if (w == searchTimer) { KillTimer(hwnd, searchTimer); view->searchChanged(); }
             if (w == splitTimer) { KillTimer(hwnd, splitTimer); view->saveOptions(); }
             return TRUE;
         case profilesChanged:
@@ -3279,7 +3303,6 @@ INT_PTR CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         case ArtworkLoader::readyMessage: view->receiveArtwork(); return TRUE;
         case artworkViewportChanged: view->updateArtworkViewport(); return TRUE;
         case populateTiles: view->fillTiles(); return TRUE;
-        case moreRequested: view->fetchMore(); return TRUE;
         case selectionChanged: view->updateSelection(); return TRUE;
         case WM_DESTROY:
             if (app) app->forgetView(hwnd);

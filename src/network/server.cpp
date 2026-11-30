@@ -1,13 +1,14 @@
 #include "network/server.hpp"
+#include "network/event_stream.hpp"
 #include "tangerine_product.h"
 
-#include <charconv>
 #include <bcrypt.h>
 #include <algorithm>
 #include <simdjson.h>
 #include <uriparser/Uri.h>
 #include <cctype>
 #include <chrono>
+#include <charconv>
 #include <climits>
 #include <cstdlib>
 #include <iterator>
@@ -74,8 +75,10 @@ Address splitUrl(const std::wstring& url) {
 
 class SubsonicError : public Error {
 public:
-    SubsonicError(int code, const std::string& message) : Error(message), code(code) {}
+    SubsonicError(int code, const std::string& message, bool fromEnvelope = false)
+        : Error(message), code(code), fromEnvelope(fromEnvelope) {}
     int code;
+    bool fromEnvelope;
 };
 
 // Missing optional fields behave like empty collections or strings in both APIs.
@@ -103,6 +106,15 @@ struct Json {
                 if (field.key == key) found = field.value;
         }
         return found;
+    }
+    Json requiredObject(std::string_view key) const {
+        auto field = at(key);
+        if (!field.value.is_object()) throw Error("Missing library response object: " + std::string(key));
+        return field;
+    }
+    JsonArray entries() const {
+        if (!value.error() && !value.is_null() && !value.is_array()) throw Error("Invalid library response array.");
+        return array();
     }
     JsonArray array() const { return {value.get_array()}; }
     std::string string() const {
@@ -265,7 +277,7 @@ MediaMetadata mediaMetadata(const Json& node) {
 
 void appendTrack(std::vector<Track>& result, Id server, const Json& item) {
     auto id = item.at("id").string();
-    if (!usableId(id)) return;
+    if (!usableId(id)) throw Error("The server returned a track without a usable ID.");
     Track track;
     track.server = server;
     track.id = std::move(id);
@@ -297,41 +309,43 @@ void appendTrack(std::vector<Track>& result, Id server, const Json& item) {
 }
 
 void appendTracks(std::vector<Track>& result, Id server, const Json& items) {
-    for (Json item : items.array()) appendTrack(result, server, item);
+    for (Json item : items.entries()) appendTrack(result, server, item);
 }
 
 std::string itemCount(int count, const char* singular, const char* plural) {
     return std::to_string(count) + " " + (count == 1 ? singular : plural);
 }
 
+void appendItem(std::vector<LibraryItem>& result, const Json& node, BrowseKind kind, const std::wstring& query) {
+    auto name = node.at("name").string();
+    if (name.empty()) name = node.at("title").string();
+    if (kind == BrowseKind::genreAlbums) name = node.at("value").string();
+    auto id = kind == BrowseKind::genreAlbums ? name : node.at("id").string();
+    if (!usableId(id)) throw Error("The server returned a library entry without a usable ID.");
+    if (name.empty()) name = id;
+    auto artist = node.at("artist").string();
+    if (!matches(name, query) && !matches(artist, query)) return;
+    std::string subtitle = std::move(artist);
+    switch (kind) {
+    case BrowseKind::genreAlbums:
+    case BrowseKind::artistAlbums:
+        subtitle = itemCount(node.at("albumCount").seconds(), "album", "albums");
+        break;
+    case BrowseKind::playlistTracks:
+        subtitle = itemCount(node.at("songCount").seconds(), "track", "tracks");
+        break;
+    default: break;
+    }
+    const auto& count = node.at("songCount");
+    result.push_back({{kind, std::move(id), std::move(name)}, std::move(subtitle),
+                      node.at("coverArt").string(), kind == BrowseKind::song ? 1 :
+                      (count.value.is_number() ? count.seconds() : -1),
+                      node.at("duration").seconds(), mediaMetadata(node)});
+}
+
 void appendItems(std::vector<LibraryItem>& result, const Json& items, BrowseKind kind,
                  const std::wstring& query = {}) {
-    for (Json node : items.array()) {
-        auto name = node.at("name").string();
-        if (name.empty()) name = node.at("title").string();
-        if (kind == BrowseKind::genreAlbums) name = node.at("value").string();
-        auto id = kind == BrowseKind::genreAlbums ? name : node.at("id").string();
-        if (!usableId(id)) continue;
-        if (name.empty()) name = id;
-        auto artist = node.at("artist").string();
-        if (!matches(name, query) && !matches(artist, query)) continue;
-        std::string subtitle = std::move(artist);
-        switch (kind) {
-        case BrowseKind::genreAlbums:
-        case BrowseKind::artistAlbums:
-            subtitle = itemCount(node.at("albumCount").seconds(), "album", "albums");
-            break;
-        case BrowseKind::playlistTracks:
-            subtitle = itemCount(node.at("songCount").seconds(), "track", "tracks");
-            break;
-        default: break;
-        }
-        const auto& count = node.at("songCount");
-        result.push_back({{kind, std::move(id), std::move(name)}, std::move(subtitle),
-                          node.at("coverArt").string(), kind == BrowseKind::song ? 1 :
-                          (count.value.is_number() ? count.seconds() : -1),
-                          node.at("duration").seconds(), mediaMetadata(node)});
-    }
+    for (Json node : items.entries()) appendItem(result, node, kind, query);
 }
 
 struct AudioFormat {
@@ -418,6 +432,56 @@ class Subsonic : public ServerApi {
 public:
     Subsonic(HttpClient& http, Server server) : http_(http), server_(std::move(server)) {}
     void ping() override { api("ping"); }
+    LibraryStatus libraryStatus(const std::string& previousScan) override {
+        LibraryStatus result;
+        try {
+            auto response = api("getScanStatus");
+            result.navidrome = _stricmp(response.at("type").string().c_str(), "navidrome") == 0;
+            const auto status = response.at("scanStatus");
+            result.scanning = status.at("scanning").boolean().value_or(false);
+            result.scan = status.at("lastScan").string();
+        } catch (const SubsonicError& e) {
+            if (e.code >= 40 && e.code < 50) throw;
+        }
+        if (!result.scanning && result.scan.empty()) {
+            const auto prior = previousScan.compare(0, 6, "index:") == 0 ? previousScan.substr(6) : "0";
+            try {
+                auto reply = api("getIndexes", {{"ifModifiedSince", prior}});
+                result.navidrome |= _stricmp(reply.at("type").string().c_str(), "navidrome") == 0;
+                auto modified = reply.at("indexes").at("lastModified").number();
+                if (modified && *modified > 0 && *modified < 1.0e15)
+                    result.scan = "index:" + std::to_string(static_cast<std::int64_t>(*modified));
+                else if (reply.at("indexes").value.error() && prior != "0") result.scan = previousScan;
+            } catch (const SubsonicError& e) {
+                if (e.code >= 40 && e.code < 50) throw;
+            }
+        }
+        return result;
+    }
+
+    BrowsePage changedObject(BrowseKind collection, const std::string& id) override {
+        BrowsePage page;
+        const bool album = collection == BrowseKind::albums, song = collection == BrowseKind::tracks;
+        const bool playlist = collection == BrowseKind::playlists;
+        const auto key = song ? "song" : album ? "album" : playlist ? "playlist" : "artist";
+        try {
+            auto response = api(song ? "getSong" : album ? "getAlbum" : playlist ? "getPlaylist" : "getArtist", {{"id", id}});
+            auto item = response.at(key);
+            if (item.at("id").string() != id) throw CatalogMismatch("Unexpected object in library update.");
+            if (song) appendTrack(page.tracks, server_.id, item);
+            else {
+                const auto target = album ? BrowseKind::albumTracks : playlist ? BrowseKind::playlistTracks : BrowseKind::artistAlbums;
+                appendItem(page.items, item, target, {});
+                if (album) {
+                    appendTracks(page.relatedTracks, server_.id, item.at("song"));
+                    for (auto& track : page.relatedTracks) if (track.albumId.empty()) track.albumId = id;
+                }
+            }
+        } catch (const SubsonicError& e) {
+            if (e.code != 70 || !e.fromEnvelope) throw;
+        }
+        return page;
+    }
 
     BrowsePage browse(const BrowseLocation& location, const std::string& query, int offset) override {
         BrowsePage result;
@@ -428,46 +492,47 @@ public:
             return albums(location, query, offset);
         case BrowseKind::genres: {
             auto response = api("getGenres");
-            appendItems(result.items, response.at("genres").at("genre"), BrowseKind::genreAlbums, filter);
+            appendItems(result.items, response.requiredObject("genres").at("genre"), BrowseKind::genreAlbums, filter);
             break;
         }
         case BrowseKind::albumArtists: {
             auto response = api("getArtists");
-            for (Json index : response.at("artists").at("index").array())
+            for (Json index : response.requiredObject("artists").at("index").entries())
                 appendItems(result.items, index.at("artist"), BrowseKind::artistAlbums, filter);
             break;
         }
         case BrowseKind::artists: {
             auto response = api("search3", {{"query", query}, {"albumCount", "0"}, {"songCount", "0"},
                 {"artistCount", std::to_string(pageSize)}, {"artistOffset", std::to_string(offset)}});
-            const auto& entries = response.at("searchResult3").at("artist");
+            const auto& entries = response.requiredObject("searchResult3").at("artist");
             result.more = entries.array().size() == pageSize;
             appendItems(result.items, entries, BrowseKind::artistAlbums);
             break;
         }
         case BrowseKind::artistAlbums: {
             auto response = api("getArtist", {{"id", location.id}});
-            appendItems(result.items, response.at("artist").at("album"), BrowseKind::albumTracks, filter);
+            appendItems(result.items, response.requiredObject("artist").at("album"), BrowseKind::albumTracks, filter);
             break;
         }
         case BrowseKind::folders: {
             auto response = api("getMusicFolders");
-            const auto& folders = response.at("musicFolders").at("musicFolder");
-            for (Json folder : folders.array()) {
+            const auto& folders = response.requiredObject("musicFolders").at("musicFolder");
+            for (Json folder : folders.entries()) {
                 // Some servers encode the library ID as a JSON number.
                 auto number = folder.at("id").number();
                 auto id = number && *number >= 0 && *number <= INT_MAX
                     ? std::to_string(static_cast<int>(*number)) : folder.at("id").string();
                 auto name = folder.at("name").string();
-                if (usableId(id) && matches(name, filter))
+                if (!usableId(id)) throw Error("The server returned a folder without a usable ID.");
+                if (matches(name, filter))
                     result.items.push_back({{BrowseKind::folderIndex, std::move(id), std::move(name)}, {}, {}});
             }
             break;
         }
         case BrowseKind::folderIndex: {
             auto response = api("getIndexes", {{"musicFolderId", location.id}});
-            const auto& indexes = response.at("indexes");
-            for (Json index : indexes.at("index").array())
+            const auto& indexes = response.requiredObject("indexes");
+            for (Json index : indexes.at("index").entries())
                 appendItems(result.items, index.at("artist"), BrowseKind::directory, filter);
             appendDirectory(result.items, indexes.at("child"), filter);
             appendDirectoryTracks(result.relatedTracks, indexes.at("child"));
@@ -475,18 +540,19 @@ public:
         }
         case BrowseKind::directory: {
             auto response = api("getMusicDirectory", {{"id", location.id}});
-            appendDirectory(result.items, response.at("directory").at("child"), filter);
-            appendDirectoryTracks(result.relatedTracks, response.at("directory").at("child"));
+            const auto children = response.requiredObject("directory").at("child");
+            appendDirectory(result.items, children, filter);
+            appendDirectoryTracks(result.relatedTracks, children);
             break;
         }
         case BrowseKind::playlists: {
             auto response = api("getPlaylists");
-            appendItems(result.items, response.at("playlists").at("playlist"), BrowseKind::playlistTracks, filter);
+            appendItems(result.items, response.requiredObject("playlists").at("playlist"), BrowseKind::playlistTracks, filter);
             break;
         }
         case BrowseKind::favorites: {
             auto response = api("getStarred2");
-            const auto& starred = response.at("starred2");
+            const auto& starred = response.requiredObject("starred2");
             appendStarred(result.items, starred, filter);
             appendTracks(result.relatedTracks, server_.id, starred.at("song"));
             break;
@@ -497,19 +563,19 @@ public:
             return result;
         case BrowseKind::albumTracks: {
             auto response = api("getAlbum", {{"id", location.id}});
-            appendTracks(result.tracks, server_.id, response.at("album").at("song"));
+            appendTracks(result.tracks, server_.id, response.requiredObject("album").at("song"));
             for (auto& track : result.tracks)
                 if (track.albumId.empty()) track.albumId = location.id;
             break;
         }
         case BrowseKind::playlistTracks: {
             auto response = api("getPlaylist", {{"id", location.id}});
-            appendTracks(result.tracks, server_.id, response.at("playlist").at("entry"));
+            appendTracks(result.tracks, server_.id, response.requiredObject("playlist").at("entry"));
             break;
         }
         case BrowseKind::song: {
             auto response = api("getSong", {{"id", location.id}});
-            appendTrack(result.tracks, server_.id, response.at("song"));
+            appendTrack(result.tracks, server_.id, response.requiredObject("song"));
             break;
         }
         case BrowseKind::offline:
@@ -587,35 +653,7 @@ public:
         auto response = api("search3", {{"query", query}, {"artistCount", "0"}, {"albumCount", "0"},
             {"songCount", std::to_string(pageSize)}, {"songOffset", std::to_string(offset)}});
         std::vector<Track> result;
-        appendTracks(result, server_.id, response.at("searchResult3").at("song"));
-        return result;
-    }
-
-    BrowsePage favorites(const std::atomic_bool& stopping) override {
-        auto response = api("getStarred2");
-        const auto& starred = response.at("starred2");
-        if (!starred.value.is_object())
-            throw Error("The server returned an unexpected favorites response.");
-        BrowsePage result;
-        appendStarred(result.items, starred, {});
-        appendTracks(result.tracks, server_.id, starred.at("song"));
-        std::set<std::string> albums;
-        for (Json entry : starred.at("album").array()) albums.insert(entry.at("id").string());
-        for (Json entry : starred.at("artist").array()) {
-            if (stopping) throw Error("Favorite sync interrupted.");
-            const auto artist = api("getArtist", {{"id", entry.at("id").string()}});
-            for (Json album : artist.at("artist").at("album").array())
-                albums.insert(album.at("id").string());
-        }
-        for (const auto& id : albums) {
-            if (stopping) throw Error("Favorite sync interrupted.");
-            if (id.empty()) continue;
-            auto album = api("getAlbum", {{"id", id}});
-            auto first = result.tracks.size();
-            appendTracks(result.tracks, server_.id, album.at("album").at("song"));
-            for (; first < result.tracks.size(); ++first)
-                if (result.tracks[first].albumId.empty()) result.tracks[first].albumId = id;
-        }
+        appendTracks(result, server_.id, response.requiredObject("searchResult3").at("song"));
         return result;
     }
 
@@ -724,18 +762,19 @@ private:
     }
 
     void appendDirectoryTracks(std::vector<Track>& result, const Json& items) {
-        for (Json node : items.array()) {
+        for (Json node : items.entries()) {
             if (!node.at("isDir").boolean().value_or(false)) appendTrack(result, server_.id, node);
         }
     }
 
     static void appendDirectory(std::vector<LibraryItem>& result, const Json& items,
                                 const std::wstring& query) {
-        for (Json node : items.array()) {
+        for (Json node : items.entries()) {
             auto id = node.at("id").string();
             auto title = node.at("title").string();
             auto artist = node.at("artist").string();
-            if (!usableId(id) || (!matches(title, query) && !matches(artist, query))) continue;
+            if (!usableId(id)) throw Error("The server returned a directory entry without a usable ID.");
+            if (!matches(title, query) && !matches(artist, query)) continue;
             if (title.empty()) title = id;
             auto kind = node.at("isDir").boolean().value_or(false) ? BrowseKind::directory : BrowseKind::song;
             result.push_back({{kind, std::move(id), std::move(title)}, std::move(artist),
@@ -749,7 +788,7 @@ private:
         if (location.kind == BrowseKind::albums && !query.empty()) {
             auto response = api("search3", {{"query", query}, {"artistCount", "0"}, {"songCount", "0"},
                 {"albumCount", std::to_string(pageSize)}, {"albumOffset", std::to_string(offset)}});
-            const auto& entries = response.at("searchResult3").at("album");
+            const auto& entries = response.requiredObject("searchResult3").at("album");
             result.more = entries.array().size() == pageSize;
             appendItems(result.items, entries, BrowseKind::albumTracks);
         } else {
@@ -760,7 +799,7 @@ private:
                 params.emplace_back("genre", location.id);
             }
             auto response = api("getAlbumList2", std::move(params));
-            const auto& entries = response.at("albumList2").at("album");
+            const auto& entries = response.requiredObject("albumList2").at("album");
             result.more = entries.array().size() == pageSize;
             appendItems(result.items, entries, BrowseKind::albumTracks, wide(query));
         }
@@ -847,7 +886,7 @@ private:
             const auto& error = result.at("error");
             auto reason = error.at("message").string();
             throw SubsonicError(error.at("code").seconds(),
-                reason.empty() ? "The Subsonic request failed." : reason.substr(0, 300));
+                reason.empty() ? "The Subsonic request failed." : reason.substr(0, 300), true);
         }
         if (original) *original = std::move(payload);
         envelope.value = result.value;
@@ -858,6 +897,73 @@ private:
 class Navidrome final : public Subsonic {
 public:
     using Subsonic::Subsonic;
+
+    AlbumIndexPage albumIndex(int offset) override {
+        AlbumIndexPage page;
+        auto nodes = list("album", offset, "importedAt", {}, true, &page.total);
+        for (Json node : nodes.array()) {
+            auto id = node.at("id").string();
+            if (!usableId(id)) throw CatalogMismatch("Navidrome returned an album without an ID.");
+            page.albums.emplace_back(std::move(id), node.at("importedAt").string());
+        }
+        return page;
+    }
+
+    BrowsePage albumSongs(const std::string& id, int offset) override {
+        auto nodes = list("song", offset, "id", {{"album_id", id}});
+        BrowsePage page;
+        appendTracks(page.tracks, server_.id, nodes);
+        if (page.tracks.size() != nodes.array().size() ||
+            std::any_of(page.tracks.begin(), page.tracks.end(), [&](const Track& t) { return t.albumId != id; }))
+            throw CatalogMismatch("Navidrome returned an incomplete album.");
+        page.more = page.tracks.size() == pageSize;
+        return page;
+    }
+
+    BrowsePage changedObject(BrowseKind collection, const std::string& id) override {
+        const bool song = collection == BrowseKind::tracks, album = collection == BrowseKind::albums;
+        const bool playlist = collection == BrowseKind::playlists;
+        const char* resource = song ? "song" : album ? "album" : playlist ? "playlist" : "artist";
+        Parameters filters{{"id", id}};
+        if (collection == BrowseKind::albumArtists) filters.emplace_back("role", "albumartist");
+        auto nodes = list(resource, 0, "id", std::move(filters));
+        BrowsePage page;
+        for (Json node : nodes.array()) {
+            if (node.at("id").string() != id) throw CatalogMismatch("Navidrome did not filter by object ID.");
+            if (song) appendTrack(page.tracks, server_.id, node);
+            else {
+                appendItem(page.items, node, album ? BrowseKind::albumTracks :
+                    playlist ? BrowseKind::playlistTracks : BrowseKind::artistAlbums, {});
+                if (!page.items.empty() && page.items.back().coverId.empty())
+                    page.items.back().coverId = (album ? "al-" : playlist ? "pl-" : "ar-") + id;
+            }
+        }
+        return page;
+    }
+
+    bool listenForChanges(HANDLE stop, const EventReceiver& receive) override {
+        const auto address = splitUrl(wide(server_.url + "/api/events"));
+        auto headers = L"Accept: text/event-stream\r\nx-nd-authorization: Bearer " + wide(login()) + L"\r\n";
+        return readEventStream(address.host, address.port, address.secure, address.target, headers, stop,
+            [&](const std::string& event, const std::string& data) {
+                if (event == "serverStart") { receive({}); return; }
+                if (event != "refreshResource") return;
+                auto json = parseJson(data);
+                auto object = json.value.get_object();
+                if (object.error()) throw Error("Invalid Navidrome refresh notification.");
+                ResourceChanges changes;
+                for (auto field : object.value_unsafe()) {
+                    const Json ids(field.value);
+                    auto& values = changes[std::string(field.key)];
+                    if (ids.string() == "*") values.insert("*");
+                    for (Json entry : ids.array()) {
+                        auto value = entry.string();
+                        if (usableId(value)) values.insert(std::move(value));
+                    }
+                }
+                if (!changes.empty()) receive(changes);
+            });
+    }
 
     BrowsePage browse(const BrowseLocation& location, const std::string& query, int offset) override {
         const char* endpoint = nullptr;
@@ -899,9 +1005,10 @@ public:
 private:
     std::string token_;
 
-    JsonDocument list(const char* endpoint, int offset, const char* order, Parameters parameters) {
+    JsonDocument list(const char* endpoint, int offset, const char* order, Parameters parameters,
+                      bool descending = false, int* total = nullptr) {
         parameters.insert(parameters.end(), {{"_start", std::to_string(offset)},
-            {"_end", std::to_string(offset + pageSize)}, {"_sort", order}, {"_order", "ASC"}});
+            {"_end", std::to_string(offset + pageSize)}, {"_sort", order}, {"_order", descending ? "DESC" : "ASC"}});
         auto url = server_.url + "/api/" + endpoint + queryString(parameters);
         auto response = authorizedGet(url);
         if (response->status == 401) {
@@ -910,6 +1017,12 @@ private:
         }
         auto renewed = response->header(L"x-nd-authorization");
         if (validToken(renewed)) token_ = std::move(renewed);
+        if (total) {
+            auto count = response->header(L"x-total-count");
+            int value = -1;
+            auto parsed = std::from_chars(count.data(), count.data() + count.size(), value);
+            if (parsed.ec == std::errc{} && parsed.ptr == count.data() + count.size() && value >= 0) *total = value;
+        }
         auto items = readJson(*response);
         if (!items.value.is_array())
             throw Error("Navidrome returned an unexpected library response.");

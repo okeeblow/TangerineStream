@@ -1,0 +1,27 @@
+#pragma once
+
+#include "core/model.hpp"
+#include <memory>
+
+namespace tangerine {
+class Store;
+class HttpClient;
+
+struct CatalogState {
+    std::uint64_t revision = 0;
+    bool pending = false;
+    std::string error;
+};
+
+class CatalogSync {
+public:
+    CatalogSync(Store& store, HttpClient& http);
+    ~CatalogSync();
+    void configure();
+    void request(Id server, const BrowseLocation& location, bool force = false);
+    CatalogState state(Id server, const BrowseLocation& location);
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+} // namespace tangerine

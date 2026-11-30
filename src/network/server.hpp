@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <winhttp.h>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <list>
 #include <mutex>
@@ -33,6 +34,17 @@ struct CloseInternetHandle {
 using InternetHandle = std::unique_ptr<void, CloseInternetHandle>;
 
 class ServerApi;
+
+struct LibraryStatus {
+    bool navidrome = false, scanning = false;
+    std::string scan;
+};
+struct AlbumIndexPage {
+    std::vector<std::pair<std::string, std::string>> albums; // ID and scanner import timestamp, newest first.
+    int total = -1;
+};
+using ResourceChanges = std::map<std::string, std::set<std::string>>;
+using EventReceiver = std::function<void(const ResourceChanges&)>;
 
 class HttpClient {
 public:
@@ -75,10 +87,16 @@ class ServerApi {
 public:
     virtual ~ServerApi() = default;
     virtual void ping() = 0;
+    virtual LibraryStatus libraryStatus(const std::string& previousScan) = 0;
+    virtual AlbumIndexPage albumIndex(int) { throw Error("Album change detection is unavailable."); }
+    virtual BrowsePage changedObject(BrowseKind collection, const std::string& id) = 0;
+    virtual BrowsePage albumSongs(const std::string& id, int offset) {
+        return browse({BrowseKind::albumTracks, id, {}}, {}, offset);
+    }
+    virtual bool listenForChanges(HANDLE, const EventReceiver&) { return false; }
     virtual BrowsePage browse(const BrowseLocation& location, const std::string& query, int offset) = 0;
     virtual std::string cover(const LibraryItem& item, int size) = 0;
     virtual Lyrics lyrics(const Track& track) = 0;
-    virtual BrowsePage favorites(const std::atomic_bool& stopping) = 0;
     virtual AudioStream stream(const Track& track, const StreamQuality& quality,
                                const InputExtensions& inputs, unsigned excluded = 0) = 0;
     virtual void submitListens(const std::vector<PendingListen>& listens) = 0;
