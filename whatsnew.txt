@@ -1,3 +1,6 @@
+Tangerine Stream 0.666 (November 29th, 2026):
+* both library panes now repaint while you drag the divider
+
 Tangerine Stream 0.66 (November 28th, 2026):
 * keyboard shortcuts in the Media Library
 * play, enqueue or cache a whole collection from the library view
