@@ -147,7 +147,7 @@ target_link_libraries(in_tangerinestream PRIVATE user32)
 
 add_wacup_plugin(ml_tangerinestream
     src/library/plugin.cpp src/library/library_view.cpp
-    src/ui/list_scroll.cpp src/ui/view_editor.cpp
+    src/ui/list_scroll.cpp src/ui/split_pane_preview.cpp src/ui/view_editor.cpp
     src/playback/playback.cpp src/media/artwork.cpp
     src/host/host_metadata.cpp ${host_player_sources} src/host/host_library.cpp
     src/host/compat/winamp-2.9x/library.cpp src/host/compat/winamp-2.9x/skin.cpp src/resources/plugin.rc)
