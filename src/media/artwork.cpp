@@ -337,6 +337,26 @@ void ArtworkLoader::load() {
     }
 }
 
+HBITMAP tintedResourceIcon(HINSTANCE module, int resource, int edgePx, COLORREF ink) {
+    const auto png = FindResourceW(module, MAKEINTRESOURCEW(resource), RT_RCDATA);
+    if (!png) return nullptr;
+    const auto data = static_cast<const char*>(LockResource(LoadResource(module, png)));
+    if (!data) return nullptr;
+    std::string bytes(data, SizeofResource(module, png));
+    ComApartment apartment;
+    ComPtr<IWICImagingFactory> factory;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&factory)))) return nullptr;
+    auto pixels = decode(factory.Get(), bytes, edgePx);
+    for (auto& pixel : pixels) {
+        const auto alpha = pixel >> 24;
+        auto channel = [alpha](BYTE value) { return (alpha * value + 127) / 255; };
+        pixel = (alpha << 24) | (channel(GetRValue(ink)) << 16) |
+                (channel(GetGValue(ink)) << 8) | channel(GetBValue(ink));
+    }
+    return thumbnailBitmap(edgePx, pixels);
+}
+
 HBITMAP thumbnailBitmap(int size, const std::vector<std::uint32_t>& pixels) {
     if (pixels.size() != static_cast<std::size_t>(size) * size) return nullptr;
     BITMAPINFO info{};

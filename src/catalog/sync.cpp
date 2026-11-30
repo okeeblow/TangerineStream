@@ -101,7 +101,7 @@ public:
     }
     bool matchesProfile(const Server& profile) const {
         return profile.url == profile_.url && profile.user == profile_.user &&
-            profile.password == profile_.password && profile.native == profile_.native;
+            profile.connectionRevision == profile_.connectionRevision && profile.native == profile_.native;
     }
     void request(const BrowseLocation& location, bool force) {
         if (location.kind == Kind::offline || localLocation(location)) return;

@@ -37,6 +37,8 @@ public:
 
     std::vector<Server> servers();
     Server server(Id id);
+    bool rememberServerSoftware(const Server& account, const std::string& softwareType);
+    void scheduleSoftwareCheck(const Server& account, std::int64_t nextCheckMs);
     void saveProfiles(std::vector<Server>& profiles, int rollingMiB, bool unified,
                       const std::vector<Id>& removed = {});
     bool unifiedTree();

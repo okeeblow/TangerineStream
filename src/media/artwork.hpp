@@ -75,5 +75,6 @@ private:
 };
 
 HBITMAP thumbnailBitmap(int size, const std::vector<std::uint32_t>& pixels);
+HBITMAP tintedResourceIcon(HINSTANCE module, int resource, int edgePx, COLORREF ink);
 
 } // namespace tangerine

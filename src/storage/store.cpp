@@ -158,30 +158,48 @@ void Store::setSetting(const char* key, const std::string& value) {
 std::vector<Server> Store::servers() {
     std::scoped_lock lock(mutex_);
     auto statement = prepare("SELECT id,name,url,user,native,cache_favorites,unmetered_format,unmetered_kbps,"
-        "metered_format,metered_kbps,upgrade_favorites FROM servers WHERE configured=1 ORDER BY name,id");
+        "metered_format,metered_kbps,upgrade_favorites,software_type,connection_revision,next_software_check_ms "
+        "FROM servers WHERE configured=1 ORDER BY name,id");
     std::vector<Server> result;
     while (statement.row())
         result.push_back({statement.integer(0), statement.text(1), statement.text(2), statement.text(3), {},
                           statement.integer(4) != 0, statement.integer(5) != 0,
                           {statement.text(6), static_cast<int>(statement.integer(7))},
-                          {statement.text(8), static_cast<int>(statement.integer(9))}, statement.integer(10) != 0});
+                          {statement.text(8), static_cast<int>(statement.integer(9))}, statement.integer(10) != 0,
+                          statement.text(11), statement.integer(12), statement.integer(13)});
     return result;
 }
 
 Server Store::loadServer(Id id) {
     auto statement = prepare("SELECT name,url,user,password,native,cache_favorites,unmetered_format,unmetered_kbps,"
-        "metered_format,metered_kbps,upgrade_favorites FROM servers WHERE id=? AND configured=1");
+        "metered_format,metered_kbps,upgrade_favorites,software_type,connection_revision,next_software_check_ms "
+        "FROM servers WHERE id=? AND configured=1");
     statement.bind(id);
     if (!statement.row()) throw Error("The selected server is unavailable.");
     return {id, statement.text(0), statement.text(1), statement.text(2), unprotect(statement.text(3)),
             statement.integer(4) != 0, statement.integer(5) != 0,
             {statement.text(6), static_cast<int>(statement.integer(7))},
-            {statement.text(8), static_cast<int>(statement.integer(9))}, statement.integer(10) != 0};
+            {statement.text(8), static_cast<int>(statement.integer(9))}, statement.integer(10) != 0,
+            statement.text(11), statement.integer(12), statement.integer(13)};
 }
 
 Server Store::server(Id id) {
     std::scoped_lock lock(mutex_);
     return loadServer(id);
+}
+
+bool Store::rememberServerSoftware(const Server& account, const std::string& softwareType) {
+    std::scoped_lock lock(mutex_);
+    prepare("UPDATE servers SET software_type=? WHERE id=? AND configured=1 AND connection_revision=? "
+            "AND software_type<>?")
+        .bind(softwareType).bind(account.id).bind(account.connectionRevision).bind(softwareType).run();
+    return sqlite3_changes(db_) != 0;
+}
+
+void Store::scheduleSoftwareCheck(const Server& account, std::int64_t nextCheckMs) {
+    std::scoped_lock lock(mutex_);
+    prepare("UPDATE servers SET next_software_check_ms=? WHERE id=? AND configured=1 AND connection_revision=?")
+        .bind(nextCheckMs).bind(account.id).bind(account.connectionRevision).run();
 }
 
 Id Store::saveProfile(const Server& server) {
@@ -209,6 +227,10 @@ Id Store::saveProfile(const Server& server) {
             auto conflict = prepare("SELECT id FROM servers WHERE url=? AND user=? AND id<>?");
             conflict.bind(server.url).bind(server.user).bind(id);
             if (conflict.row()) throw Error("This address already has a profile for this username. Use Add server to reconnect it.");
+            // An HTTP-to-HTTPS upgrade keeps the library, but the new origin must identify itself.
+            if (!sameServerEndpoint(saved.text(0), server.url, false))
+                prepare("UPDATE servers SET software_type='',next_software_check_ms=0,"
+                        "connection_revision=connection_revision+1 WHERE id=?").bind(id).run();
         }
         if ((saved.integer(1) != 0) != server.native) {
             prepare("UPDATE catalog_lists SET checked_at_ms=1,scan='' WHERE server=?").bind(id).run();
@@ -217,7 +239,8 @@ Id Store::saveProfile(const Server& server) {
         prepare("UPDATE servers SET name=?,native=?,cache_favorites=?,configured=1,url=? WHERE id=?")
             .bind(server.name).bind(server.native).bind(server.cacheFavorites).bind(server.url).bind(id).run();
         if (!server.password.empty())
-            prepare("UPDATE servers SET password=? WHERE id=?")
+            prepare("UPDATE servers SET password=?,connection_revision=connection_revision+1,"
+                    "next_software_check_ms=0 WHERE id=?")
                 .bind(protect(server.password)).bind(id).run();
     }
     prepare("UPDATE servers SET unmetered_format=?,unmetered_kbps=?,metered_format=?,metered_kbps=?,"
@@ -239,7 +262,8 @@ void Store::saveProfiles(std::vector<Server>& profiles, int rollingMiB, bool uni
     Transaction transaction(db_);
     auto configured = configured_;
     for (Id id : removed) {
-        prepare("UPDATE servers SET configured=0,password='' WHERE id=?").bind(id).run();
+        prepare("UPDATE servers SET configured=0,password='',software_type='',next_software_check_ms=0,"
+                "connection_revision=connection_revision+1 WHERE id=?").bind(id).run();
         configured.erase(id);
     }
     std::vector<Id> ids;

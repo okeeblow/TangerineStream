@@ -34,6 +34,9 @@ struct Server {
     StreamQuality unmetered{};
     StreamQuality metered{"mp3", 192};
     bool upgradeFavorites = false;
+    std::string softwareType;
+    std::int64_t connectionRevision = 0;
+    std::int64_t nextSoftwareCheckMs = 0;
 };
 
 using SortTags = std::map<std::string, std::string, std::less<>>;

@@ -430,8 +430,31 @@ std::string escapedDecisionToken(const std::string& token) {
 
 class Subsonic : public ServerApi {
 public:
-    Subsonic(HttpClient& http, Server server) : http_(http), server_(std::move(server)) {}
+    Subsonic(HttpClient& http, Server server, const HttpClient::SoftwareObserver& observer)
+        : http_(http), server_(std::move(server)), softwareObserver_(observer) {}
     void ping() override { api("ping"); }
+    std::string querySoftwareType() override {
+        // Some adapters expose a public ping. Confirm the account with a library read first.
+        std::string type;
+        try {
+            type = softwareType(api("getMusicFolders"));
+        } catch (const SubsonicError& error) {
+            if (error.code != 0 && error.code != 70) throw;
+            type = softwareType(api("getAlbumList2", {{"type", "alphabeticalByName"}, {"size", "1"}}));
+        }
+        if (!type.empty()) return type;
+        std::string product;
+        try {
+            type = softwareType(api("ping", {}, nullptr, {}, &product));
+        } catch (const SubsonicError& error) {
+            if (error.code != 70) throw;
+        }
+        if (!type.empty()) return type;
+        product = product.substr(0, product.find_first_of("/ ("));
+        for (auto legacy : {"Subsonic", "Libresonic", "Airsonic", "Madsonic", "Supysonic"})
+            if (_stricmp(product.c_str(), legacy) == 0) return legacy;
+        return {};
+    }
     LibraryStatus libraryStatus(const std::string& previousScan) override {
         LibraryStatus result;
         try {
@@ -753,7 +776,28 @@ protected:
     HttpClient& http_;
     Server server_;
 
+    void rememberSoftware(std::string type) {
+        if (type.empty()) return;
+        if (!softwareObserver_ || type == server_.softwareType) return;
+        try {
+            softwareObserver_(server_, type);
+            server_.softwareType = std::move(type);
+        } catch (const Error&) {
+            // A failed icon cache write must not interrupt the library request.
+        }
+    }
+
 private:
+    const HttpClient::SoftwareObserver& softwareObserver_;
+
+    static std::string softwareType(const Json& reply) {
+        auto type = reply.at("type").string();
+        if (type.size() > 128 || type.find('\0') != std::string::npos) return "unknown";
+        if (!type.empty()) return type;
+        const auto booksonic = reply.at("booksonic");
+        return booksonic.boolean().value_or(false) || booksonic.string() == "true" ? "Booksonic" : "";
+    }
+
     static void appendStarred(std::vector<LibraryItem>& items, const Json& starred,
                               const std::wstring& query) {
         appendItems(items, starred.at("album"), BrowseKind::albumTracks, query);
@@ -873,7 +917,7 @@ private:
         return supported;
     }
     JsonDocument api(const std::string& endpoint, Parameters parameters = {}, std::string* original = nullptr,
-             const std::string& body = {}) {
+             const std::string& body = {}, std::string* httpServer = nullptr) {
         Response response(http_, url(endpoint, std::move(parameters)), body.empty() ? L"GET" : L"POST",
                           body.empty() ? L"" : L"Content-Type: application/json\r\n", body);
         if (response.status == 404 || response.status == 501)
@@ -888,6 +932,9 @@ private:
             throw SubsonicError(error.at("code").seconds(),
                 reason.empty() ? "The Subsonic request failed." : reason.substr(0, 300), true);
         }
+        if (httpServer) *httpServer = response.header(WINHTTP_QUERY_SERVER);
+        if (softwareObserver_ && endpoint != "ping" && endpoint != "getOpenSubsonicExtensions")
+            rememberSoftware(softwareType(result));
         if (original) *original = std::move(payload);
         envelope.value = result.value;
         return envelope;
@@ -897,6 +944,12 @@ private:
 class Navidrome final : public Subsonic {
 public:
     using Subsonic::Subsonic;
+
+    std::string querySoftwareType() override {
+        auto type = Subsonic::querySoftwareType();
+        if (type.empty()) login(&type);
+        return type;
+    }
 
     AlbumIndexPage albumIndex(int offset) override {
         AlbumIndexPage page;
@@ -1038,12 +1091,19 @@ private:
         return std::make_unique<Response>(http_, url, L"GET",
             L"x-nd-authorization: Bearer " + wide(token_) + L"\r\n");
     }
-    std::string login() {
+    std::string login(std::string* software = nullptr) {
         Response response(http_, server_.url + "/auth/login", L"POST",
                           L"Content-Type: application/json\r\n", navidromeLoginBody(server_.user, server_.password));
-        auto token = readJson(response).at("token").string();
+        if (software && (response.status == 404 || response.status == 405 || response.status == 501))
+            return {}; // The authenticated Subsonic server has no native login endpoint.
+        auto account = readJson(response);
+        auto token = account.at("token").string();
         if (!validToken(token))
             throw Error("Navidrome login returned an invalid token.");
+        if (!account.at("subsonicSalt").string().empty() && !account.at("subsonicToken").string().empty()) {
+            rememberSoftware("navidrome");
+            if (software) *software = "navidrome";
+        }
         return token;
     }
 };
@@ -1204,14 +1264,14 @@ std::string normalizeUrl(std::string url) {
     return url;
 }
 
-bool sameServerEndpoint(const std::string& savedUrl, const std::string& editedUrl) {
+bool sameServerEndpoint(const std::string& savedUrl, const std::string& editedUrl, bool allowHttpsUpgrade) {
     if (savedUrl == editedUrl) return true;
     try {
         const auto saved = splitUrl(wide(savedUrl));
         const auto edited = splitUrl(wide(normalizeUrl(editedUrl)));
         if (_wcsicmp(saved.host.c_str(), edited.host.c_str()) || saved.target != edited.target) return false;
         if (saved.secure == edited.secure) return saved.port == edited.port;
-        return edited.secure && (saved.port == edited.port ||
+        return allowHttpsUpgrade && edited.secure && (saved.port == edited.port ||
             (saved.port == INTERNET_DEFAULT_HTTP_PORT && edited.port == INTERNET_DEFAULT_HTTPS_PORT));
     } catch (const Error&) {
         // The settings dialog also checks incomplete addresses as the user types.
@@ -1310,8 +1370,8 @@ std::string Response::text(std::size_t limit) {
 }
 
 std::unique_ptr<ServerApi> HttpClient::connect(const Server& server) {
-    if (server.native) return std::make_unique<Navidrome>(*this, server);
-    return std::make_unique<Subsonic>(*this, server);
+    if (server.native) return std::make_unique<Navidrome>(*this, server, softwareObserver_);
+    return std::make_unique<Subsonic>(*this, server, softwareObserver_);
 }
 
 } // namespace tangerine
