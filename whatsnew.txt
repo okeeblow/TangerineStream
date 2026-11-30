@@ -1,3 +1,8 @@
+Tangerine Stream 0.69 (November 29th, 2026):
+* recheck server software every 3.33 days
+* retry failed change notifications after 3.33 days
+* show cached covers and lyrics while fetching updates
+
 Tangerine Stream 0.66666 (November 29th, 2026):
 * redrew the little tree icons
 * server logos in the setup window

@@ -705,17 +705,16 @@ void App::maintain() {
             serviceStatus[profile.id].downloads = std::move(failure);
         }
         // Give pending downloads priority and check at most one account per maintenance pass.
-        constexpr auto checkIntervalMs = duration_cast<milliseconds>(hours(72)).count();
         for (const auto& profile : profiles) {
             if (stopping) return;
             const auto now = nowMs();
-            if (profile.nextSoftwareCheckMs > now && profile.nextSoftwareCheckMs <= now + checkIntervalMs) continue;
+            if (profile.nextSoftwareCheckMs > now && profile.nextSoftwareCheckMs <= now + metadataRecheckInterval.count()) continue;
             if (!store.networkAvailable(profile.id)) continue;
             try {
                 const auto account = store.server(profile.id);
                 store.scheduleSoftwareCheck(account, now + duration_cast<milliseconds>(hours(6)).count());
                 recordSoftware(account, http.connect(account)->querySoftwareType());
-                store.scheduleSoftwareCheck(account, now + checkIntervalMs);
+                store.scheduleSoftwareCheck(account, now + metadataRecheckInterval.count());
             } catch (const Error&) {} // Keep the last verified icon during a failed check.
             break;
         }

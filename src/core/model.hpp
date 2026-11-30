@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -14,6 +15,7 @@ namespace tangerine {
 using Id = std::int64_t;
 constexpr std::int64_t MiB = 1024 * 1024;
 constexpr int pageSize = 100;
+constexpr auto metadataRecheckInterval = std::chrono::milliseconds(std::chrono::hours(24)) * 333 / 100; // 3.33 days
 
 using InputExtensions = std::set<std::string, std::less<>>;
 bool acceptsExtension(const InputExtensions& inputs, std::string suffix);
