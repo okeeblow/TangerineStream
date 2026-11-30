@@ -203,18 +203,24 @@ private:
     void listen(Server nativeProfile) {
         auto delay = 5s;
         bool connectedBefore = false;
+        const auto now = nowMs();
+        if (profile_.nextEventCheckMs > now && profile_.nextEventCheckMs <= now + metadataRecheckInterval.count() &&
+            WaitForSingleObject(stopped_, static_cast<DWORD>(profile_.nextEventCheckMs - now)) != WAIT_TIMEOUT) return;
         while (!stopping_) {
+            bool supported = true;
             try {
                 auto api = http_.connect(nativeProfile);
-                if (!api->listenForChanges(stopped_, [&](const ResourceChanges& change) {
-                        if (change.empty() && connectedBefore) reconnect_ = true;
-                        if (change.empty()) { connectedBefore = true; receivingEvents_ = true; delay = 5s; }
-                        onEvent(change);
-                    })) return;
+                supported = api->listenForChanges(stopped_, [&](const ResourceChanges& change) {
+                    if (change.empty() && connectedBefore) reconnect_ = true;
+                    if (change.empty()) { connectedBefore = true; receivingEvents_ = true; delay = 5s; }
+                    onEvent(change);
+                });
+                if (!supported) store_.scheduleEventCheck(profile_, nowMs() + metadataRecheckInterval.count());
             } catch (const std::exception&) {}
             receivingEvents_ = false;
-            if (WaitForSingleObject(stopped_, static_cast<DWORD>(delay.count() * 1000)) != WAIT_TIMEOUT) return;
-            delay = std::min(delay * 2, 900s);
+            const auto retry = supported ? std::chrono::duration_cast<std::chrono::milliseconds>(delay) : metadataRecheckInterval;
+            if (WaitForSingleObject(stopped_, static_cast<DWORD>(retry.count())) != WAIT_TIMEOUT) return;
+            delay = supported ? std::min(delay * 2, 900s) : 5s;
         }
     }
     std::atomic_bool reconnect_{false};
