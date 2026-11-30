@@ -16,6 +16,26 @@ LRESULT HostPlayer::send(UINT command, WPARAM value) const {
     return SendMessageW(window_, WM_WA_IPC, value, command);
 }
 
+int HostPlayer::playlistIndex() const {
+    return static_cast<int>(send(IPC_GETLISTPOS));
+}
+
+int HostPlayer::playbackState() const {
+    return static_cast<int>(send(IPC_ISPLAYING));
+}
+
+int HostPlayer::playbackPositionMs() const {
+    return static_cast<int>(send(IPC_GETOUTPUTTIME));
+}
+
+void HostPlayer::clearPlaylist() const {
+    send(IPC_DELETE);
+}
+
+void HostPlayer::startPlayback() const {
+    send(IPC_STARTPLAY);
+}
+
 std::wstring HostPlayer::playlistFile(int index) const {
     if (index < 0) return {};
     const auto raw = send(unicode_ ? IPC_GETPLAYLISTFILEW : IPC_GETPLAYLISTFILE, index);
