@@ -39,6 +39,7 @@ struct Server {
     std::string softwareType;
     std::int64_t connectionRevision = 0;
     std::int64_t nextSoftwareCheckMs = 0;
+    std::int64_t nextEventCheckMs = 0;
 };
 
 using SortTags = std::map<std::string, std::string, std::less<>>;
