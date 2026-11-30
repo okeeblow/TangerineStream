@@ -2,17 +2,15 @@
 #include "host/compat/winamp-2.9x/player.hpp"
 #include "host/compat/winamp-2.9x/skin.hpp"
 #include <algorithm>
-#include <memory>
 #include <windowsx.h>
 
 namespace tangerine {
 namespace {
-struct LegacyDivider { bool vertical; MLDIVIDERMOVED callback; LPARAM context; };
-LRESULT CALLBACK dividerProc(HWND window, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
-    auto& divider = *reinterpret_cast<LegacyDivider*>(data);
+template<bool vertical>
+LRESULT CALLBACK dividerProc(HWND window, UINT msg, WPARAM w, LPARAM l, UINT_PTR callbackId, DWORD_PTR context) {
     switch (msg) {
     case WM_SETCURSOR:
-        SetCursor(LoadCursorW(nullptr, divider.vertical ? IDC_SIZEWE : IDC_SIZENS));
+        SetCursor(LoadCursorW(nullptr, vertical ? IDC_SIZEWE : IDC_SIZENS));
         return TRUE;
     case WM_LBUTTONDOWN:
         SetCapture(window);
@@ -21,7 +19,8 @@ LRESULT CALLBACK dividerProc(HWND window, UINT msg, WPARAM w, LPARAM l, UINT_PTR
         if (GetCapture() == window) {
             POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
             MapWindowPoints(window, GetParent(window), &point, 1);
-            divider.callback(window, divider.vertical ? point.x : point.y, divider.context);
+            auto moved = reinterpret_cast<MLDIVIDERMOVED>(callbackId);
+            moved(window, vertical ? point.x : point.y, static_cast<LPARAM>(context));
             return 0;
         }
         break;
@@ -29,8 +28,7 @@ LRESULT CALLBACK dividerProc(HWND window, UINT msg, WPARAM w, LPARAM l, UINT_PTR
         if (GetCapture() == window) ReleaseCapture();
         return 0;
     case WM_NCDESTROY:
-        RemoveWindowSubclass(window, dividerProc, id);
-        delete &divider;
+        RemoveWindowSubclass(window, dividerProc<vertical>, callbackId);
         break;
     }
     return DefSubclassProc(window, msg, w, l);
@@ -91,8 +89,10 @@ bool LegacyLibrary::skin(HWND control, UINT type) const {
 }
 
 void LegacyLibrary::divider(HWND control, bool vertical, MLDIVIDERMOVED callback, LPARAM context) const {
-    auto divider = std::make_unique<LegacyDivider>(LegacyDivider{vertical, callback, context});
-    if (SetWindowSubclass(control, dividerProc, 1, reinterpret_cast<DWORD_PTR>(divider.get()))) divider.release();
+    // The host can bypass this subclass during teardown. Keep its callback and
+    // context in the subclass registration so no allocation depends on WM_NCDESTROY.
+    SetWindowSubclass(control, vertical ? dividerProc<true> : dividerProc<false>,
+                      reinterpret_cast<UINT_PTR>(callback), static_cast<DWORD_PTR>(context));
 }
 
 void LegacyLibrary::sendTracks(itemRecordListW& tracks, bool enqueue, mlDropItemStruct* drop) const {
