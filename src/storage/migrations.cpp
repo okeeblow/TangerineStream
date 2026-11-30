@@ -81,7 +81,16 @@ void migrateLibrary(sqlite3* db) {
     if (schema < 0 || schema > latest)
         throw Error("Unsupported library database version " + std::to_string(schema) +
                     ". This plug-in supports versions 0 through " + std::to_string(latest) + ".");
-    if (hasColumn(db, "tracks", "duration")) upgradeStoredUnits(db);
+    if (hasColumn(db, "tracks", "duration")) {
+        upgradeStoredUnits(db);
+        // The first preview of schema 11 scheduled only event notifications.
+        if (schema == 11) {
+            if (!hasColumn(db, "artwork", "next_check_ms"))
+                Statement(db, "ALTER TABLE artwork ADD COLUMN next_check_ms INTEGER NOT NULL DEFAULT 0").run();
+            if (!hasColumn(db, "lyrics", "retry_at_ms"))
+                Statement(db, "ALTER TABLE lyrics ADD COLUMN retry_at_ms INTEGER NOT NULL DEFAULT 0").run();
+        }
+    }
     // Keep covers already cached by preview builds that used the original column names.
     if (schema >= 6 && schema <= 8) {
         auto renameArtworkColumn = [db](const char* previous, const char* current) {
