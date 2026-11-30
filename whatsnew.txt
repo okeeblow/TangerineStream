@@ -1,3 +1,8 @@
+Tangerine Stream 0.67 (November 29th, 2026):
+* check what software the server is running every 3.33 days
+* retry change notifications after 3.33 days, too
+* show the saved cover right away while checking for a newer one. same trick for lyrics when the song plays.
+
 Tangerine Stream 0.66666 (November 29th, 2026):
 * redrew the little icons in the library tree
 * server setup shows the logo for the software it found at that address
