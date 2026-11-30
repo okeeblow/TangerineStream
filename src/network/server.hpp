@@ -48,8 +48,11 @@ using EventReceiver = std::function<void(const ResourceChanges&)>;
 
 class HttpClient {
 public:
+    using SoftwareObserver = std::function<void(const Server&, const std::string&)>;
+    explicit HttpClient(SoftwareObserver observer = {}) : softwareObserver_(std::move(observer)) {}
     std::unique_ptr<ServerApi> connect(const Server& server);
 private:
+    SoftwareObserver softwareObserver_;
     friend class Response;
     std::shared_ptr<void> connection(const std::wstring& host, INTERNET_PORT port, bool secure);
     struct Origin {
@@ -87,6 +90,7 @@ class ServerApi {
 public:
     virtual ~ServerApi() = default;
     virtual void ping() = 0;
+    virtual std::string querySoftwareType() = 0;
     virtual LibraryStatus libraryStatus(const std::string& previousScan) = 0;
     virtual AlbumIndexPage albumIndex(int) { throw Error("Album change detection is unavailable."); }
     virtual BrowsePage changedObject(BrowseKind collection, const std::string& id) = 0;
@@ -103,6 +107,6 @@ public:
 };
 
 std::string normalizeUrl(std::string url);
-bool sameServerEndpoint(const std::string& savedUrl, const std::string& editedUrl);
+bool sameServerEndpoint(const std::string& savedUrl, const std::string& editedUrl, bool allowHttpsUpgrade = true);
 
 } // namespace tangerine

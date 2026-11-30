@@ -6,6 +6,7 @@
 #include "media/artwork.hpp"
 #include "catalog/browse_sort.hpp"
 #include "catalog/collection.hpp"
+#include "library/server_icons.hpp"
 #include "ui/view_editor.hpp"
 #include "host/host_metadata.hpp"
 #include "resources/resources.h"
@@ -133,6 +134,13 @@ struct Navigation {
     BrowseKind category;
     Id server;
     bool branch;
+};
+
+struct ServerBranch {
+    Id server;
+    std::string name;
+    int iconResource;
+    UINT_PTR treeItem = 0;
 };
 
 struct SearchResult {
@@ -329,19 +337,25 @@ public:
         return !file.empty() && playback.key(file) == key ? file : L"";
     }
 
-    HttpClient http;
+    const UINT navigationChanged = RegisterWindowMessageW(L"ml_tangerinestream.navigationChanged");
+    const UINT serverSoftwareChanged = RegisterWindowMessageW(L"ml_tangerinestream.serverSoftwareChanged");
     Store store;
+    void recordSoftware(const Server& account, const std::string& softwareType) {
+        if (store.rememberServerSoftware(account, softwareType))
+            PostMessageW(plugin.hwndWinampParent, serverSoftwareChanged, 0, 0);
+    }
+    HttpClient http{[this](const Server& account, const std::string& type) { recordSoftware(account, type); }};
     CatalogSync catalog{store, http};
     Playback playback;
     ArtworkLoader artwork;
     HostMetadataServices hostMetadata;
     HWND activeView = nullptr;
+    HWND settingsForm = nullptr;
     Id selectedServer = 0;
     Id filterServer = 0;
     UINT_PTR treeId = 0;
     std::map<UINT_PTR, Navigation> navigation;
-    std::vector<std::pair<Id, std::string>> serverBranches;
-    const UINT navigationChanged = RegisterWindowMessageW(L"ml_tangerinestream.navigationChanged");
+    std::vector<ServerBranch> serverBranches;
     bool attached = false;
     std::string playbackTrackingError;
 
@@ -690,6 +704,21 @@ void App::maintain() {
             std::scoped_lock lock(maintenanceMutex);
             serviceStatus[profile.id].downloads = std::move(failure);
         }
+        // Give pending downloads priority and check at most one account per maintenance pass.
+        constexpr auto checkIntervalMs = duration_cast<milliseconds>(hours(72)).count();
+        for (const auto& profile : profiles) {
+            if (stopping) return;
+            const auto now = nowMs();
+            if (profile.nextSoftwareCheckMs > now && profile.nextSoftwareCheckMs <= now + checkIntervalMs) continue;
+            if (!store.networkAvailable(profile.id)) continue;
+            try {
+                const auto account = store.server(profile.id);
+                store.scheduleSoftwareCheck(account, now + duration_cast<milliseconds>(hours(6)).count());
+                recordSoftware(account, http.connect(account)->querySoftwareType());
+                store.scheduleSoftwareCheck(account, now + checkIntervalMs);
+            } catch (const Error&) {} // Keep the last verified icon during a failed check.
+            break;
+        }
     }
 }
 
@@ -869,10 +898,12 @@ constexpr int coverSizeCommand = 1600;
 constexpr int coverSizes[] = {0, 100, 200, 300, 400, 600}; // 0 follows display DPI.
 
 LRESULT CALLBACK playerProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
-    if (app && msg && msg == app->navigationChanged) {
+    if (app && msg && (msg == app->navigationChanged || msg == app->serverSoftwareChanged)) {
         try {
-            refreshNavigation();
-            if (app->activeView) SendMessageW(app->activeView, profilesChanged, 0, 0);
+            if (app->treeId) refreshNavigation();
+            if (msg == app->serverSoftwareChanged && app->settingsForm)
+                SendMessageW(app->settingsForm, msg, 0, 0);
+            if (msg == app->navigationChanged && app->activeView) SendMessageW(app->activeView, profilesChanged, 0, 0);
         } catch (const std::exception& error) { showError(plugin.hwndLibraryParent, error); }
         return 0;
     }
@@ -929,11 +960,32 @@ struct Settings {
     std::future<std::vector<Server>> saving{};
     size_t savedSelection = 0;
     INT_PTR (__cdecl *skinDialogMessage)(HWND, UINT, WPARAM, LPARAM) = nullptr;
+    std::map<std::pair<int, COLORREF>, int> serverImages{};
 
     bool sameAccount(Id id, const std::string& url, const std::string& user) const {
         if (!id) return false;
         const auto& saved = savedAccounts.at(id);
         return saved.user == user && sameServerEndpoint(saved.url, url);
+    }
+
+    int serverImage(HWND list, int row) {
+        const auto& profile = profiles[row];
+        const auto saved = savedAccounts.find(profile.id);
+        const bool verifiedAddress = saved != savedAccounts.end() && saved->second.user == profile.user &&
+            sameServerEndpoint(saved->second.url, profile.url, false);
+        const int resource = verifiedAddress ? serverIconResource(saved->second.softwareType) : IDB_NAV_SERVER;
+        const auto key = std::make_pair(resource, hostLibrary.listTextColor(list, row));
+        auto found = serverImages.find(key);
+        if (found != serverImages.end()) return found->second;
+        auto images = ListView_GetImageList(list, LVSIL_SMALL);
+        int width, height;
+        if (!images || !ImageList_GetIconSize(images, &width, &height)) return I_IMAGENONE;
+        auto bitmap = tintedResourceIcon(plugin.hDllInstance, resource, width, key.second);
+        if (!bitmap) return I_IMAGENONE;
+        const int index = ImageList_Add(images, bitmap, nullptr);
+        DeleteObject(bitmap);
+        if (index >= 0) serverImages.emplace(key, index);
+        return index;
     }
 
     void passwordHint(HWND hwnd) const {
@@ -1017,11 +1069,12 @@ struct Settings {
             const auto& profile = profiles[i];
             auto label = wide(profile.name.empty() ? (profile.url.empty() ? "New server" : profile.url) : profile.name);
             LVITEMW row{};
-            row.mask = LVIF_TEXT;
+            row.mask = LVIF_TEXT | LVIF_IMAGE;
+            row.iImage = I_IMAGECALLBACK;
             row.iItem = static_cast<int>(i);
             row.pszText = label.data();
             if (row.iItem == ListView_GetItemCount(list)) ListView_InsertItem(list, &row);
-            else ListView_SetItemText(list, row.iItem, 0, row.pszText);
+            else ListView_SetItem(list, &row);
         }
         ListView_SetColumnWidth(list, 0, listViewportWidth(list));
         const bool hasProfile = !profiles.empty();
@@ -1058,6 +1111,7 @@ INT_PTR CALLBACK settingsFormProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     if (msg == WM_INITDIALOG) {
         settings = reinterpret_cast<Settings*>(l);
         SetWindowLongPtrW(hwnd, DWLP_USER, l);
+        app->settingsForm = hwnd;
         const auto skinMessage = library(ML_IPC_SKIN_WADLG_GETFUNC, 2);
         if (static_cast<UINT_PTR>(skinMessage) > 1)
             settings->skinDialogMessage = reinterpret_cast<decltype(settings->skinDialogMessage)>(skinMessage);
@@ -1065,8 +1119,12 @@ INT_PTR CALLBACK settingsFormProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         for (HWND control = GetWindow(hwnd, GW_CHILD); control; control = GetWindow(control, GW_HWNDNEXT)) {
             switch (GetDlgCtrlID(control)) {
             case IDC_SERVERS: {
+                ListView_SetUnicodeFormat(control, TRUE);
+                ListView_SetExtendedListViewStyleEx(control, LVS_EX_LABELTIP, LVS_EX_LABELTIP);
                 skinWindow(control, SKINNEDWND_TYPE_LISTVIEW, SWLVS_FULLROWSELECT | SWLVS_SELALWAYS | SWLVS_DOUBLEBUFFER);
                 attachListScrollbars(control);
+                const int edgePx = MulDiv(16, windowDpi(control), 96);
+                ListView_SetImageList(control, ImageList_Create(edgePx, edgePx, ILC_COLOR32, 4, 4), LVSIL_SMALL);
                 LVCOLUMNW column{};
                 ListView_InsertColumn(control, 0, &column);
                 break;
@@ -1099,6 +1157,25 @@ INT_PTR CALLBACK settingsFormProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         return TRUE;
     }
     if (!settings) return FALSE;
+    if (msg == WM_NCDESTROY && app->settingsForm == hwnd) app->settingsForm = nullptr;
+    if (msg == app->serverSoftwareChanged) {
+        for (const auto& profile : app->store.servers()) {
+            auto saved = settings->savedAccounts.find(profile.id);
+            if (saved != settings->savedAccounts.end() && saved->second.connectionRevision == profile.connectionRevision)
+                saved->second.softwareType = profile.softwareType;
+        }
+        InvalidateRect(GetDlgItem(hwnd, IDC_SERVERS), nullptr, FALSE);
+        return TRUE;
+    }
+    if (msg == WM_NOTIFY) {
+        const auto* header = reinterpret_cast<const NMHDR*>(l);
+        if (header->idFrom == IDC_SERVERS && header->code == LVN_GETDISPINFOW) {
+            auto& row = reinterpret_cast<NMLVDISPINFOW*>(l)->item;
+            if ((row.mask & LVIF_IMAGE) && row.iItem >= 0 && static_cast<size_t>(row.iItem) < settings->profiles.size())
+                row.iImage = settings->serverImage(header->hwndFrom, row.iItem);
+            return TRUE;
+        }
+    }
     if (settings->skinDialogMessage && (msg == WM_CTLCOLOREDIT ||
         (msg == WM_CTLCOLORSTATIC && !IsWindowEnabled(reinterpret_cast<HWND>(l)))))
         return settings->skinDialogMessage(hwnd, msg, w, l);
@@ -1146,7 +1223,14 @@ INT_PTR CALLBACK settingsFormProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         }
         if (!settings->loadingForm && HIWORD(w) == EN_CHANGE &&
             (LOWORD(w) == IDC_URL || LOWORD(w) == IDC_USERNAME || LOWORD(w) == IDC_PASSWORD)) {
-            if (LOWORD(w) != IDC_PASSWORD) settings->passwordHint(hwnd);
+            if (LOWORD(w) != IDC_PASSWORD && settings->selected < settings->profiles.size()) {
+                auto& profile = settings->profiles[settings->selected];
+                profile.url = getText(hwnd, IDC_URL);
+                profile.user = getText(hwnd, IDC_USERNAME);
+                settings->passwordHint(hwnd);
+                const int row = static_cast<int>(settings->selected);
+                ListView_RedrawItems(GetDlgItem(hwnd, IDC_SERVERS), row, row);
+            }
             settings->updateTreeOption(hwnd);
             return TRUE;
         }
@@ -3344,10 +3428,20 @@ void selectCategory(BrowseKind category, Id server) {
 
 void refreshNavigation() {
     const auto profiles = app->store.servers();
-    std::vector<std::pair<Id, std::string>> branches;
+    std::vector<ServerBranch> branches;
     if (profiles.size() > 1 && !app->store.unifiedTree())
-        for (const auto& profile : profiles) branches.emplace_back(profile.id, profile.name);
-    if (!app->navigation.empty() && branches == app->serverBranches) return;
+        for (const auto& profile : profiles)
+            branches.push_back({profile.id, profile.name, serverIconResource(profile.softwareType)});
+    auto& existing = app->serverBranches;
+    if (!app->navigation.empty() && std::equal(branches.begin(), branches.end(), existing.begin(), existing.end(),
+            [](const ServerBranch& a, const ServerBranch& b) { return a.server == b.server && a.name == b.name; })) {
+        for (size_t i = 0; i < branches.size(); ++i) {
+            const int icon = branches[i].iconResource;
+            if (existing[i].iconResource != icon && hostLibrary.setNavigationImage(existing[i].treeItem, icon))
+                existing[i].iconResource = icon;
+        }
+        return;
+    }
 
     const auto root = app->treeId;
     const auto selectedId = hostLibrary.selection();
@@ -3364,10 +3458,11 @@ void refreshNavigation() {
             app->navigation.emplace(addTreeItem(entry.name, entry.name, parent, false, entry.iconResource), Navigation{entry.kind, server, false});
     };
     if (branches.empty()) addCategories(root, 0);
-    for (const auto& [server, name] : branches) {
-        const auto parent = addTreeItem(wide(name), L"server-" + std::to_wstring(server), root, true, IDB_NAV_SERVER);
-        app->navigation.emplace(parent, Navigation{BrowseKind::albums, server, true});
-        addCategories(parent, server);
+    for (auto& branch : branches) {
+        branch.treeItem = addTreeItem(wide(branch.name), L"server-" + std::to_wstring(branch.server),
+                                      root, true, branch.iconResource);
+        app->navigation.emplace(branch.treeItem, Navigation{BrowseKind::albums, branch.server, true});
+        addCategories(branch.treeItem, branch.server);
     }
     app->serverBranches = std::move(branches);
     if (restore) selectCategory(category, filter);

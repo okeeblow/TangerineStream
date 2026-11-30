@@ -14,6 +14,8 @@ public:
     void attach(HWND library, HWND player, bool unicodePlaylist, HINSTANCE module);
     bool nativeControls() const { return nativeNavigation_; }
     UINT_PTR insert(std::wstring label, std::wstring invariant, UINT_PTR parent, bool branch, int iconResource);
+    bool setNavigationImage(UINT_PTR id, int iconResource);
+    COLORREF listTextColor(HWND list, int row) const;
     UINT_PTR selection() const;
     void select(UINT_PTR id) const;
     bool remove(UINT_PTR id);

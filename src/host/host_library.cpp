@@ -1,6 +1,7 @@
 #define _ML_HEADER_IMPMLEMENT
 #include "host/host_library.hpp"
 #include "core/model.hpp"
+#include <Winamp/wa_dlg.h>
 
 namespace tangerine {
 void HostLibrary::attach(HWND library, HWND player, bool unicodePlaylist, HINSTANCE module) {
@@ -63,6 +64,37 @@ UINT_PTR HostLibrary::insert(std::wstring label, std::wstring invariant, UINT_PT
         return item.id;
     }
     return legacy_.insert(label, parent, branch);
+}
+
+COLORREF HostLibrary::listTextColor(HWND list, int row) const {
+    if (!IsWindowEnabled(list)) return GetSysColor(COLOR_GRAYTEXT);
+    const bool selected = ListView_GetItemState(list, row, LVIS_SELECTED) != 0;
+    const bool active = GetFocus() == list;
+    const auto address = send(ML_IPC_SKIN_WADLG_GETFUNC, 1);
+    if (static_cast<UINT_PTR>(address) > 1) {
+        const auto color = reinterpret_cast<int (__cdecl *)(int)>(address);
+        if (!selected) return color(WADLG_ITEMFG);
+        return color(active ? WADLG_SELBAR_FGCOLOR : WADLG_INACT_SELBAR_FGCOLOR);
+    }
+    if (!selected) return ListView_GetTextColor(list);
+    return GetSysColor(active ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT);
+}
+
+bool HostLibrary::setNavigationImage(UINT_PTR id, int iconResource) {
+    if (!nativeNavigation_) return false;
+    NAVITEM item{};
+    item.cbSize = sizeof(item);
+    item.hItem = MLNavCtrl_FindItemById(library_, id);
+    if (!item.hItem) return false;
+    const int image = navigationImage(iconResource);
+    if (image < 0) return false;
+    item.mask = NIMF_IMAGE | NIMF_IMAGESEL | NIMF_STYLE;
+    item.styleMask = NIS_DEFAULTIMAGE;
+    item.iImage = item.iSelectedImage = image;
+    if (!MLNavItem_SetInfo(library_, &item)) return false;
+    NAVITEMINAVLIDATE redraw{item.hItem, nullptr, FALSE};
+    MLNavItem_Invalidate(library_, &redraw);
+    return true;
 }
 
 UINT_PTR HostLibrary::selection() const {
