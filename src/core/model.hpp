@@ -130,6 +130,11 @@ public:
     using Error::Error;
 };
 
+class CatalogMismatch : public Error {
+public:
+    using Error::Error;
+};
+
 std::wstring wide(std::string_view value);
 std::string utf8(std::wstring_view value);
 bool matches(std::wstring_view text, std::wstring_view query);

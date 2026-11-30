@@ -75,8 +75,13 @@ void cacheAlbumSampler(Store& store, Id server, const std::filesystem::path& mus
                        std::vector<SamplerTrack>& tracks) {
     HttpClient http;
     auto api = http.connect(store.server(server));
+    auto metadata = [&](const BrowseLocation& location) {
+        if (store.hasBrowseList(server, location) || !store.networkAvailable(server))
+            return store.cachedPage(server, location, {}, 0);
+        return fetchCatalogPage(store, *api, server, location);
+    };
     if (albums.empty()) {
-        const auto page = fetchCatalogPage(store, *api, server, {BrowseKind::albums, {}, {}});
+        const auto page = metadata({BrowseKind::albums, {}, {}});
         for (const auto& item : page.items) {
             if (!item.target.id.empty()) albums.push_back(item.target.id);
             if (albums.size() == 3) break;
@@ -84,7 +89,7 @@ void cacheAlbumSampler(Store& store, Id server, const std::filesystem::path& mus
     }
     for (const auto& albumId : albums) {
         if (stopping) break;
-        const auto album = fetchCatalogPage(store, *api, server, {BrowseKind::albumTracks, albumId, {}});
+        const auto album = metadata({BrowseKind::albumTracks, albumId, {}});
         const auto count = std::min(tracksPerAlbum, album.tracks.size());
         for (size_t i = 0; i < count && !stopping; ++i) {
             const auto& track = album.tracks[i];

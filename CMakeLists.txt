@@ -11,7 +11,7 @@ HunterGate(
     SHA1 6498c5d0dec25d7fffb2b0574ebaf265179b894d
     LOCAL
 )
-project(ml_tangerinestream VERSION 0.666 LANGUAGES C CXX RC)
+project(ml_tangerinestream VERSION 0.6666 LANGUAGES C CXX RC)
 set(TANGERINE_PRODUCT_NAME "Tangerine Stream")
 # Use decimal fields in VERSIONINFO. Each extra six after .66 is one revision.
 string(SUBSTRING "${PROJECT_VERSION_MINOR}" 0 2 release_minor)
@@ -117,7 +117,8 @@ embed_migrations(tangerine_migrations)
 
 add_library(tangerine_catalog STATIC
     src/catalog/browse.cpp src/catalog/browse_sort.cpp src/catalog/collection.cpp
-    src/network/server.cpp src/storage/store.cpp)
+    src/catalog/sync.cpp src/network/server.cpp src/network/event_stream.cpp
+    src/storage/store.cpp src/storage/catalog_writer.cpp)
 target_include_directories(tangerine_catalog PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_features(tangerine_catalog PUBLIC cxx_std_17)
 target_compile_definitions(tangerine_catalog PRIVATE WINVER=0x0601 _WIN32_WINNT=0x0601 UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)

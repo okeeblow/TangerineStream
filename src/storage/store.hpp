@@ -60,6 +60,9 @@ public:
     void rememberPage(Id server, const BrowseLocation& location, bool unfiltered,
                       int offset, BrowsePage& page);
     BrowsePage cachedPage(Id server, const BrowseLocation& location, const std::string& query, int offset);
+    BrowsePage browseList(Id server, const BrowseLocation& location, const std::string& query);
+    bool hasBrowseList(Id server, const BrowseLocation& location);
+    std::filesystem::path databasePath() const { return cache_.parent_path() / L"library.sqlite3"; }
     Track track(Id key);
     std::string albumCover(Id server, const std::string& albumId);
     CachedArtwork artwork(Id server, const LibraryItem& item);
@@ -70,7 +73,7 @@ public:
     std::optional<Lyrics> lyrics(Id key, bool fresh = false);
     void saveLyrics(Id key, const Lyrics& lyrics);
     void pin(const std::vector<Track>& tracks, bool permanent);
-    void syncFavorites(Id server, BrowsePage& page);
+    void syncFavorites(Id server, const std::vector<Track>& tracks);
     std::vector<Track> pendingPins(Id server, bool upgradeFavorites, const InputExtensions& inputs);
     void postponePin(Id key);
 

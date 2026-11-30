@@ -1,3 +1,7 @@
+Tangerine Stream 0.6666 (November 29th, 2026):
+* library lists now come straight from the local database while the server catches us up in the background
+* Navidrome tells us which records changed. saves asking for the whole library again.
+
 Tangerine Stream 0.666 (November 29th, 2026):
 * both library panes now repaint while you drag the divider
 

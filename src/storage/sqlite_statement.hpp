@@ -50,6 +50,10 @@ public:
         databaseError(db_);
     }
     void run() { while (row()) {} }
+    void rewind() {
+        if (sqlite3_reset(statement_) != SQLITE_OK) databaseError(db_);
+        next_ = 1;
+    }
     std::int64_t integer(int index) const { return sqlite3_column_int64(statement_, index); }
     std::string text(int index) const {
         auto text = sqlite3_column_text(statement_, index);

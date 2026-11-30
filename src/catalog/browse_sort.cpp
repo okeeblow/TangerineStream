@@ -75,35 +75,6 @@ int collate(const std::wstring& a, const std::wstring& b) {
         a.c_str(), -1, b.c_str(), -1, nullptr, nullptr, 0) - CSTR_EQUAL;
 }
 
-// Both APIs use UTC when the timestamp omits an offset.
-std::optional<int64_t> timestamp(std::string value) {
-    using Ticks = std::chrono::duration<int64_t, std::ratio<1, 10000000>>;
-    std::string format = "%F";
-    if (value.size() > 10) {
-        format += value[10] == ' ' ? " %T" : "T%T";
-        if (value.size() > 19 && value[19] == '.') {
-            const auto end = value.find_first_not_of("0123456789", 20);
-            const auto digits = (end == value.npos ? value.size() : end) - 20;
-            if (!digits) return {};
-            if (digits > 7) value.erase(27, digits - 7);
-        }
-        if (value.back() == 'Z') format += 'Z';
-        else if (auto zone = value.find_first_of("+-", 11); zone != value.npos) {
-            const auto offset = std::string_view(value).substr(zone + 1);
-            if (offset.size() != 2 && offset.size() != 4 && offset.size() != 5) return {};
-            if (offset.substr(0, 2) > "23" || (offset.size() == 5 && offset[2] != ':') ||
-                (offset.size() > 2 && offset.substr(offset.size() - 2) > "59")) return {};
-            format += offset.size() == 5 ? "%Ez" : "%z";
-        }
-    }
-    std::istringstream input(value);
-    input.imbue(std::locale::classic());
-    date::sys_time<Ticks> time;
-    if (!(date::from_stream(input, format.c_str(), time)) || input.peek() != std::char_traits<char>::eof())
-        return {};
-    return time.time_since_epoch().count();
-}
-
 template<class T>
 std::vector<size_t> indicesFor(const std::vector<T>& rows, const SortChoice& choice, bool descending,
                                const std::vector<int>* selectedRows = nullptr) {
@@ -118,8 +89,18 @@ std::vector<size_t> indicesFor(const std::vector<T>& rows, const SortChoice& cho
     std::vector<size_t> indices(count);
     std::iota(indices.begin(), indices.end(), size_t{0});
     if (key == "random") {
-        std::mt19937 generator(std::random_device{}());
-        std::shuffle(indices.begin(), indices.end(), generator);
+        // A refresh can insert or remove rows while the listener is browsing this shuffle.
+        const auto seed = std::to_string(choice.shuffleSeed ? choice.shuffleSeed : std::random_device{}());
+        std::vector<size_t> ranks;
+        ranks.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            const auto& row = rowAt(i);
+            std::string identity;
+            if constexpr (std::is_same_v<T, Track>) identity = std::to_string(row.server) + "/" + row.id;
+            else identity = std::to_string(row.target.server) + "/" + std::to_string(static_cast<int>(row.target.kind)) + "/" + row.target.id;
+            ranks.push_back(std::hash<std::string>{}(identity + "/" + seed));
+        }
+        std::stable_sort(indices.begin(), indices.end(), [&](size_t a, size_t b) { return ranks[a] < ranks[b]; });
     } else {
         std::vector<Entry> entries;
         entries.reserve(count);
@@ -133,7 +114,7 @@ std::vector<size_t> indicesFor(const std::vector<T>& rows, const SortChoice& cho
             int64_t n = 0;
             if (choice.numeric && key != "rating_fraction") std::from_chars(value.data(), value.data() + value.size(), n);
             if (date) {
-                if (auto parsed = timestamp(value)) n = *parsed;
+                if (auto parsed = catalogTimestamp(value)) n = *parsed;
                 else value.clear();
             }
             entries.push_back({wide(value), key == "name" ? L"" : wide(field(row, "name")), n});
@@ -195,6 +176,35 @@ std::vector<size_t> sortIndices(const std::vector<Track>& rows, const SortChoice
 }
 std::vector<size_t> sortIndices(const std::vector<LibraryItem>& rows, const SortChoice& choice, bool descending) {
     return indicesFor(rows, choice, descending);
+}
+
+// Both APIs use UTC when the timestamp omits an offset.
+std::optional<int64_t> catalogTimestamp(std::string value) {
+    using Ticks = std::chrono::duration<int64_t, std::ratio<1, 10000000>>;
+    std::string format = "%F";
+    if (value.size() > 10) {
+        format += value[10] == ' ' ? " %T" : "T%T";
+        if (value.size() > 19 && value[19] == '.') {
+            const auto end = value.find_first_not_of("0123456789", 20);
+            const auto digits = (end == value.npos ? value.size() : end) - 20;
+            if (!digits) return {};
+            if (digits > 7) value.erase(27, digits - 7);
+        }
+        if (value.back() == 'Z') format += 'Z';
+        else if (auto zone = value.find_first_of("+-", 11); zone != value.npos) {
+            const auto offset = std::string_view(value).substr(zone + 1);
+            if (offset.size() != 2 && offset.size() != 4 && offset.size() != 5) return {};
+            if (offset.substr(0, 2) > "23" || (offset.size() == 5 && offset[2] != ':') ||
+                (offset.size() > 2 && offset.substr(offset.size() - 2) > "59")) return {};
+            format += offset.size() == 5 ? "%Ez" : "%z";
+        }
+    }
+    std::istringstream input(value);
+    input.imbue(std::locale::classic());
+    date::sys_time<Ticks> time;
+    if (!(date::from_stream(input, format.c_str(), time)) || input.peek() != std::char_traits<char>::eof())
+        return {};
+    return time.time_since_epoch().count();
 }
 
 const std::vector<SortChoice>& sortChoices(BrowseKind kind) {
