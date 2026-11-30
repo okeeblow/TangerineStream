@@ -21,6 +21,9 @@ LRESULT CALLBACK dividerProc(HWND window, UINT msg, WPARAM w, LPARAM l, UINT_PTR
             MapWindowPoints(window, GetParent(window), &point, 1);
             auto moved = reinterpret_cast<MLDIVIDERMOVED>(callbackId);
             moved(window, vertical ? point.x : point.y, static_cast<LPARAM>(context));
+            // Paint the resized list frames before the next captured mouse move.
+            RedrawWindow(GetParent(window), nullptr, nullptr,
+                         RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
             return 0;
         }
         break;
