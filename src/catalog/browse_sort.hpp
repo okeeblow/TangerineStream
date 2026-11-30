@@ -2,6 +2,7 @@
 
 #include "core/model.hpp"
 #include <utility>
+#include <optional>
 
 namespace tangerine {
 
@@ -10,9 +11,11 @@ struct SortChoice {
     const wchar_t* label;
     bool numeric = false;
     bool descending = false;
+    unsigned shuffleSeed = 0;
 };
 
 const std::vector<SortChoice>& sortChoices(BrowseKind kind);
+std::optional<std::int64_t> catalogTimestamp(std::string value);
 const SortChoice& defaultSort(BrowseKind kind, bool showingTracks = false);
 SortChoice savedSort(BrowseKind kind, std::string_view setting, SortChoice fallback);
 std::pair<int, int> albumPosition(const Track& track);

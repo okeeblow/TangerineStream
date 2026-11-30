@@ -1,7 +1,7 @@
 #include "catalog/collection.hpp"
-#include "catalog/browse.hpp"
 #include "catalog/browse_sort.hpp"
 #include "network/server.hpp"
+#include "storage/catalog_writer.hpp"
 #include "storage/store.hpp"
 
 #include <algorithm>
@@ -16,40 +16,35 @@ std::vector<Track> resolveCollectionTracks(Store& store, HttpClient& http, const
     std::vector<Track> result;
     std::set<std::pair<BrowseKind, std::string>> ancestors;
     std::unique_ptr<ServerApi> api;
+    std::unique_ptr<CatalogWriter> writer;
     auto collect = [&](auto& visit, const BrowseLocation& location) -> void {
         auto key = std::make_pair(location.kind, location.id);
         if (!ancestors.insert(key).second) return;
-        std::vector<Track> album;
-        for (int offset = 0; ; offset += pageSize) {
-            BrowsePage page;
-            bool remote = location.kind != BrowseKind::offline && !localLocation(location) && store.networkAvailable(server);
-            if (remote) {
-                try {
-                    if (!api) api = http.connect(store.server(server));
-                    page = fetchCatalogPage(store, *api, server, location, {}, offset);
-                } catch (const ConnectionError&) {
-                    store.connectionFailed(server);
-                    remote = false;
+        bool online = store.networkAvailable(server);
+        if (online && location.kind != BrowseKind::offline && !localLocation(location) && !store.hasBrowseList(server, location)) {
+            try {
+                auto profile = store.server(server);
+                if (!api) api = http.connect(profile);
+                if (!writer) writer = std::make_unique<CatalogWriter>(store.databasePath());
+                writer->begin();
+                for (int offset = 0; ; offset += pageSize) {
+                    auto page = api->browse(location, {}, offset);
+                    writer->append(location, page);
+                    if (!page.more) break;
+                    if (offset > INT_MAX - 2 * pageSize || (page.items.empty() && page.tracks.empty()))
+                        throw Error("The server returned an incomplete collection.");
                 }
+                writer->publish(profile, location, CatalogUpdate::replaceList, {}, nullptr, true);
+            } catch (const ConnectionError&) {
+                store.connectionFailed(server);
+                online = false;
             }
-            if (!remote) page = store.cachedPage(server, location, {}, offset);
-            auto& tracks = location.kind == BrowseKind::albumTracks ? album : result;
-            for (auto& track : page.tracks)
-                if (remote || offlineTracks == OfflineTracks::all || track.bytes > 0) tracks.push_back(std::move(track));
-            std::map<std::string, const Track*> songs;
-            for (const auto& track : page.relatedTracks) songs.emplace(track.id, &track);
-            for (const auto& item : page.items) {
-                auto song = songs.find(item.target.id);
-                if (item.target.kind == BrowseKind::song && song != songs.end())
-                    result.push_back(*song->second);
-                else visit(visit, item.target);
-            }
-            if (!page.more) break;
         }
-        if (!album.empty()) {
-            sortRows(album, defaultSort(location.kind), false);
-            std::move(album.begin(), album.end(), std::back_inserter(result));
-        }
+        auto page = store.browseList(server, location, {});
+        if (location.kind == BrowseKind::albumTracks) sortRows(page.tracks, defaultSort(location.kind), false);
+        for (auto& track : page.tracks)
+            if (online || offlineTracks == OfflineTracks::all || track.bytes > 0) result.push_back(std::move(track));
+        for (const auto& item : page.items) visit(visit, item.target);
         ancestors.erase(key);
     };
     collect(collect, collection);

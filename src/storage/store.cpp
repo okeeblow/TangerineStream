@@ -201,7 +201,7 @@ Id Store::saveProfile(const Server& server) {
             .bind(server.native).bind(server.cacheFavorites).run();
         id = sqlite3_last_insert_rowid(db_);
     } else {
-        auto saved = prepare("SELECT url FROM servers WHERE id=? AND user=? AND configured=?");
+        auto saved = prepare("SELECT url,native FROM servers WHERE id=? AND user=? AND configured=?");
         saved.bind(id).bind(server.user).bind(server.id != 0);
         if (!saved.row() || !sameServerEndpoint(saved.text(0), server.url))
             throw Error("This server profile has changed. Reopen settings and try again.");
@@ -209,6 +209,10 @@ Id Store::saveProfile(const Server& server) {
             auto conflict = prepare("SELECT id FROM servers WHERE url=? AND user=? AND id<>?");
             conflict.bind(server.url).bind(server.user).bind(id);
             if (conflict.row()) throw Error("This address already has a profile for this username. Use Add server to reconnect it.");
+        }
+        if ((saved.integer(1) != 0) != server.native) {
+            prepare("UPDATE catalog_lists SET checked_at_ms=1,scan='' WHERE server=?").bind(id).run();
+            prepare("DELETE FROM catalog_album_versions WHERE server=?").bind(id).run();
         }
         prepare("UPDATE servers SET name=?,native=?,cache_favorites=?,configured=1,url=? WHERE id=?")
             .bind(server.name).bind(server.native).bind(server.cacheFavorites).bind(server.url).bind(id).run();
@@ -354,6 +358,11 @@ Track Store::track(Id key) {
 
 void Store::rememberUnlocked(std::vector<Track>& tracks) {
     for (auto& track : tracks) {
+        auto published = prepare("SELECT track_key FROM catalog WHERE server=? AND parent_kind=?"
+            " AND parent_id='' AND kind=? AND id=? AND slot=0 AND track_key<>0");
+        published.bind(track.server).bind(static_cast<int>(BrowseKind::tracks))
+            .bind(static_cast<int>(BrowseKind::song)).bind(track.id);
+        if (published.row()) { track = loadTrack(published.integer(0)); continue; }
         prepare("INSERT INTO tracks(server,remote_id,title,artist,album,suffix,mime,duration_seconds,"
             "cover_id,album_id,artist_id,album_artist_id,album_artist,genre,disc_number,track_number,year,sort_tags)"
             " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(server,remote_id) DO UPDATE SET"
@@ -399,6 +408,9 @@ void Store::rememberPage(Id server, const BrowseLocation& location, bool unfilte
 void Store::rememberCatalog(Id server, const BrowseLocation& location, bool unfiltered, int offset,
                             const BrowsePage& page) {
     auto parent = static_cast<int>(location.kind);
+    auto published = prepare("SELECT 1 FROM catalog_lists WHERE server=? AND parent_kind=? AND parent_id=?");
+    published.bind(server).bind(parent).bind(location.id);
+    if (published.row()) return;
     if (unfiltered && offset == 0 && !page.more)
         prepare("DELETE FROM catalog WHERE server=? AND parent_kind=? AND parent_id=?")
             .bind(server).bind(parent).bind(location.id).run();
@@ -441,22 +453,34 @@ void Store::rememberCatalog(Id server, const BrowseLocation& location, bool unfi
     }
 }
 
-BrowsePage Store::cachedPage(Id server, const BrowseLocation& location, const std::string& query, int offset) {
-    std::scoped_lock lock(mutex_);
-    if (!configured_.count(server)) return {};
+namespace {
+template<class Prepare>
+bool hasList(Prepare prepare, Id server, const BrowseLocation& location) {
+    auto check = prepare("SELECT 1 FROM catalog_lists WHERE server=? AND parent_kind=? AND parent_id=?");
+    check.bind(server).bind(static_cast<int>(location.kind)).bind(location.id);
+    return check.row();
+}
+
+template<class Prepare>
+BrowsePage readPage(Prepare prepare, Id server, const BrowseLocation& location, const std::string& query,
+                    int offset, int limit) {
     const auto kind = location.kind;
     const auto filter = wide(query);
     BrowsePage result;
+    const bool fromSongs = (kind == BrowseKind::albumTracks || kind == BrowseKind::song) &&
+        !localLocation(location) && hasList(prepare, server, {BrowseKind::tracks, {}, {}});
+    const bool complete = hasList(prepare, server, location);
     if (trackView(kind)) {
         const bool playlist = kind == BrowseKind::playlistTracks;
+        const bool membership = playlist || fromSongs || (complete && kind != BrowseKind::offline);
         auto sql = std::string("SELECT ") + trackColumns + " FROM tracks";
-        if (playlist) sql += " JOIN (SELECT track_key,slot FROM catalog WHERE server=? AND parent_kind=?"
-            " AND parent_id=?) AS playlist ON track_key=key";
+        if (membership) sql += " JOIN (SELECT track_key,slot FROM catalog WHERE server=? AND parent_kind=?"
+            " AND parent_id=?) AS membership ON track_key=key";
         sql += " WHERE server=?";
         if (kind == BrowseKind::offline) sql += " AND (bytes>0 OR pinned=1 OR favorite=1)";
         if (kind == BrowseKind::song) sql += " AND remote_id=?";
         if (kind == BrowseKind::albumTracks)
-            sql += localLocation(location) ?
+            sql += fromSongs ? " AND album_id=?" : localLocation(location) ?
                 " AND album_id='' AND album||char(31)||coalesce(nullif(album_artist,''),artist)=?" :
                 " AND (album_id=? OR (album_id='' AND album=?))";
         const auto phrase = trigramPhrase(query);
@@ -473,16 +497,17 @@ BrowsePage Store::cachedPage(Id server, const BrowseLocation& location, const st
         else sql += " ORDER BY artist COLLATE NOCASE,album COLLATE NOCASE,title COLLATE NOCASE,key";
         sql += " LIMIT ? OFFSET ?";
         auto entries = prepare(sql.c_str());
-        if (playlist) entries.bind(server).bind(static_cast<int>(kind)).bind(location.id);
+        if (membership) entries.bind(server).bind(static_cast<int>(fromSongs ? BrowseKind::tracks : kind))
+            .bind(fromSongs ? std::string{} : location.id);
         entries.bind(server);
         if (kind == BrowseKind::song || kind == BrowseKind::albumTracks)
             entries.bind(localLocation(location) ? location.id.substr(1) : location.id);
-        if (kind == BrowseKind::albumTracks && !localLocation(location)) entries.bind(location.title);
+        if (kind == BrowseKind::albumTracks && !localLocation(location) && !fromSongs) entries.bind(location.title);
         if (!phrase.empty()) entries.bind(phrase).bind(server);
         if (!query.empty()) entries.bind(query);
-        entries.bind(pageSize + 1).bind(offset);
+        entries.bind(static_cast<Id>(limit) + 1).bind(offset);
         while (entries.row()) {
-            if (result.tracks.size() == pageSize) { result.more = true; break; }
+            if (result.tracks.size() == static_cast<size_t>(limit)) { result.more = true; break; }
             result.tracks.push_back(getTrack(entries));
         }
     } else {
@@ -491,17 +516,18 @@ BrowsePage Store::cachedPage(Id server, const BrowseLocation& location, const st
             if ((!matches(item.target.title, filter) && !matches(item.subtitle, filter)) ||
                 !seen.emplace(item.target.kind, item.target.id).second) return;
             if (offset > 0) --offset;
-            else if (result.items.size() == pageSize) result.more = true;
+            else if (result.items.size() == static_cast<size_t>(limit)) result.more = true;
             else result.items.push_back(std::move(item));
         };
         auto sql = std::string("SELECT kind,id,title,subtitle,cover_id,coalesce(songs,-1),coalesce(duration_seconds,0),sort_tags"
             " FROM catalog LEFT JOIN catalog_totals USING(server,kind,id) WHERE server=? AND ");
-        if (kind == BrowseKind::albums) sql += "kind=?";
+        const bool allKnownAlbums = kind == BrowseKind::albums && !complete;
+        if (allKnownAlbums) sql += "kind=?";
         else sql += "parent_kind=? AND parent_id=?";
         sql += " ORDER BY title COLLATE NOCASE,id,cover_id DESC";
         auto entries = prepare(sql.c_str());
-        entries.bind(server).bind(static_cast<int>(kind == BrowseKind::albums ? BrowseKind::albumTracks : kind));
-        if (kind != BrowseKind::albums) entries.bind(location.id);
+        entries.bind(server).bind(static_cast<int>(allKnownAlbums ? BrowseKind::albumTracks : kind));
+        if (!allKnownAlbums) entries.bind(location.id);
         std::set<std::pair<std::string, std::string>> names;
         while (!result.more && entries.row()) {
             names.emplace(entries.text(2), entries.text(3));
@@ -509,7 +535,7 @@ BrowsePage Store::cachedPage(Id server, const BrowseLocation& location, const st
                 entries.text(3), entries.text(4), static_cast<int>(entries.integer(5)),
                 entries.integer(6), decodeMediaMetadata(entries.text(7))});
         }
-        if (result.more) return result;
+        if (complete || result.more) return result;
         if (kind == BrowseKind::genres) {
             auto genres = prepare("SELECT DISTINCT genre FROM tracks WHERE server=? AND genre<>'' ORDER BY genre");
             genres.bind(server);
@@ -539,6 +565,8 @@ BrowsePage Store::cachedPage(Id server, const BrowseLocation& location, const st
             auto albumSql = std::string("SELECT album_id,album,min(coalesce(nullif(album_artist,''),artist)),"
                 "max(cover_id),count(*),CASE WHEN min(duration_seconds)>0 THEN sum(duration_seconds) ELSE 0 END"
                 " FROM tracks WHERE server=? AND album<>''");
+            const bool indexed = hasList(prepare, server, {BrowseKind::tracks, {}, {}});
+            if (indexed) albumSql += " AND key IN (SELECT track_key FROM catalog WHERE server=? AND parent_kind=? AND parent_id='')";
             if (kind == BrowseKind::genreAlbums) albumSql += " AND genre=?";
             if (kind == BrowseKind::artistAlbums) albumSql += localLocation(location) ?
                 " AND (artist=? OR album_artist=?)" : " AND (artist_id=? OR album_artist_id=?"
@@ -547,6 +575,7 @@ BrowsePage Store::cachedPage(Id server, const BrowseLocation& location, const st
                 " ELSE '' END ORDER BY 2 COLLATE NOCASE,1 DESC";
             auto albums = prepare(albumSql.c_str());
             albums.bind(server);
+            if (indexed) albums.bind(server).bind(static_cast<int>(BrowseKind::tracks));
             if (kind == BrowseKind::genreAlbums) albums.bind(location.id);
             if (kind == BrowseKind::artistAlbums) {
                 const auto id = localLocation(location) ? location.id.substr(1) : location.id;
@@ -567,6 +596,37 @@ BrowsePage Store::cachedPage(Id server, const BrowseLocation& location, const st
         }
     }
     return result;
+}
+} // namespace
+
+bool Store::hasBrowseList(Id server, const BrowseLocation& location) {
+    std::scoped_lock lock(mutex_);
+    auto statement = [this](const char* sql) { return prepare(sql); };
+    return hasList(statement, server, location) ||
+        ((location.kind == BrowseKind::albumTracks || location.kind == BrowseKind::song) &&
+         !localLocation(location) && hasList(statement, server, {BrowseKind::tracks, {}, {}}));
+}
+
+BrowsePage Store::cachedPage(Id server, const BrowseLocation& location, const std::string& query, int offset) {
+    std::scoped_lock lock(mutex_);
+    if (!configured_.count(server)) return {};
+    return readPage([this](const char* sql) { return prepare(sql); }, server, location, query, offset, pageSize);
+}
+
+BrowsePage Store::browseList(Id server, const BrowseLocation& location, const std::string& query) {
+    // A large projection gets one consistent WAL snapshot without holding the playback store's mutex.
+    sqlite3* reader = nullptr;
+    const int status = sqlite3_open_v2(utf8(databasePath().wstring()).c_str(), &reader, SQLITE_OPEN_READONLY, nullptr);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> close(reader, sqlite3_close);
+    if (status != SQLITE_OK) databaseError(reader);
+    sqlite3_busy_timeout(reader, 5000);
+    if (sqlite3_create_function_v2(reader, "ts_contains", 2, SQLITE_UTF16 | SQLITE_DETERMINISTIC,
+            nullptr, sqliteContains, nullptr, nullptr, nullptr) != SQLITE_OK) databaseError(reader);
+    Statement(reader, "BEGIN").run();
+    Statement account(reader, "SELECT 1 FROM servers WHERE id=? AND configured=1");
+    account.bind(server);
+    if (!account.row()) return {};
+    return readPage([reader](const char* sql) { return Statement(reader, sql); }, server, location, query, 0, INT_MAX);
 }
 
 std::string Store::albumCover(Id server, const std::string& albumId) {
@@ -766,17 +826,15 @@ void Store::pin(const std::vector<Track>& tracks, bool permanent) {
     transaction.commit();
 }
 
-void Store::syncFavorites(Id server, BrowsePage& page) {
+void Store::syncFavorites(Id server, const std::vector<Track>& tracks) {
     std::scoped_lock lock(mutex_);
     if (!configured_.count(server)) return;
     auto enabled = prepare("SELECT id FROM servers WHERE id=? AND cache_favorites=1");
     enabled.bind(server);
     if (!enabled.row()) return;
     Transaction transaction(db_);
-    rememberUnlocked(page.tracks);
-    rememberCatalog(server, {BrowseKind::favorites, {}, {}}, true, 0, page);
     prepare("UPDATE tracks SET favorite=0 WHERE server=? AND favorite=1").bind(server).run();
-    for (const auto& track : page.tracks)
+    for (const auto& track : tracks)
         prepare("UPDATE tracks SET favorite=1 WHERE key=?").bind(track.key).run();
     transaction.commit();
 }
