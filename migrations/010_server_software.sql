@@ -1,0 +1,3 @@
+ALTER TABLE servers ADD COLUMN software_type TEXT NOT NULL DEFAULT '';
+ALTER TABLE servers ADD COLUMN next_software_check_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE servers ADD COLUMN connection_revision INTEGER NOT NULL DEFAULT 0;
