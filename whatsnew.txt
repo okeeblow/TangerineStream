@@ -1,3 +1,7 @@
+Tangerine Stream 0.66666 (November 29th, 2026):
+* redrew the little tree icons
+* server logos in the setup window
+
 Tangerine Stream 0.6666 (November 29th, 2026):
 * browse locally while the library updates in the background
 * use Navidrome change notifications instead of reloading everything
