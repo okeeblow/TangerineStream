@@ -74,10 +74,6 @@ winampMediaLibraryPlugin plugin = [] {
     return descriptor;
 }();
 
-LRESULT player(UINT command, WPARAM value = 0) {
-    return SendMessageW(plugin.hwndWinampParent, WM_WA_IPC, value, command);
-}
-
 InputExtensions enabledExtensions() {
     return hostPlayer.inputExtensions();
 }
@@ -322,7 +318,7 @@ public:
             std::scoped_lock lock(sidecarMutex);
             if (sidecarKey == key) return sidecarReference.wstring();
         }
-        const auto index = static_cast<int>(player(IPC_GETLISTPOS));
+        const auto index = hostPlayer.playlistIndex();
         if (index < 0) return {};
         const auto file = hostPlayer.playlistFile(index);
         return !file.empty() && playback.key(file) == key ? file : L"";
@@ -736,9 +732,9 @@ void App::sample(Id startedKey) {
     struct Reset { bool& flag; ~Reset() { flag = false; } } reset{sampling};
     sampling = true;
     saveNewListens();
-    const auto state = static_cast<int>(player(IPC_ISPLAYING));
-    const auto index = static_cast<int>(player(IPC_GETLISTPOS));
-    const auto output = static_cast<int>(player(IPC_GETOUTPUTTIME));
+    const auto state = hostPlayer.playbackState();
+    const auto index = hostPlayer.playlistIndex();
+    const auto output = hostPlayer.playbackPositionMs();
     const auto filename = hostPlayer.playlistFile(index);
     const auto key = startedKey ? startedKey : (!filename.empty() ? playback.key(filename) : 0);
     const auto now = Clock::now();
@@ -2552,13 +2548,13 @@ void View::play(bool enqueue) {
     }
     message.clear();
     updateStatus();
-    if (!enqueue) player(IPC_DELETE);
+    if (!enqueue) hostPlayer.clearPlaylist();
     for (const auto& track : items) {
         auto url = app->playlistFile(track);
         auto title = wide(playlistTitle(track));
         hostPlayer.enqueue(url.c_str(), title.c_str(), track.duration ? track.duration : -1);
     }
-    if (!enqueue) player(IPC_STARTPLAY);
+    if (!enqueue) hostPlayer.startPlayback();
 }
 
 void View::cache(bool pin) {
@@ -3322,9 +3318,8 @@ int init() {
         if (!InitCommonControlsEx(&controls)) throw Error("Windows could not initialize Media Library controls.");
         const auto settings = settingsDirectory(plugin.hwndWinampParent);
         if (settings.empty()) throw Error("The player did not provide its profile directory.");
-        const auto services = static_cast<UINT_PTR>(player(IPC_GET_API_SERVICE));
         app = std::make_unique<App>(settings / L"Plugins" / pluginName,
-                                    services > 1 ? reinterpret_cast<api_service*>(services) : nullptr);
+                                    hostApiServices(plugin.hwndWinampParent));
         if (!SetWindowSubclass(plugin.hwndWinampParent, playerProc, playerSubclass, 0))
             throw Error("WACUP playback notifications could not be attached.");
         app->attached = true;

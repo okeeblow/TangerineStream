@@ -17,8 +17,8 @@ constexpr int visualFrames = 576;
 constexpr const char* gainKeys[] = {"replaygain_track_gain", "replaygain_track_peak", "replaygain_album_gain", "replaygain_album_peak"};
 int outputBits(HWND host) {
     const GUID playbackGroup{0xb6cb4a7c, 0xa8d0, 0x4c55, {0x8e, 0x60, 0x9f, 0x7a, 0x7a, 0x23, 0xda, 0x0f}};
-    auto* services = reinterpret_cast<api_service*>(SendMessageW(host, WM_WA_IPC, 0, IPC_GET_API_SERVICE));
-    auto* factory = reinterpret_cast<UINT_PTR>(services) > 1 ? services->service_getServiceByGuid(AgaveConfigGUID) : nullptr;
+    auto* services = hostApiServices(host);
+    auto* factory = services ? services->service_getServiceByGuid(AgaveConfigGUID) : nullptr;
     if (!factory) return 16;
     auto* config = static_cast<api_config*>(factory->getInterface());
     if (!config) return 16;
