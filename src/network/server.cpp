@@ -459,7 +459,6 @@ public:
         LibraryStatus result;
         try {
             auto response = api("getScanStatus");
-            result.navidrome = _stricmp(response.at("type").string().c_str(), "navidrome") == 0;
             const auto status = response.at("scanStatus");
             result.scanning = status.at("scanning").boolean().value_or(false);
             result.scan = status.at("lastScan").string();
@@ -470,7 +469,6 @@ public:
             const auto prior = previousScan.compare(0, 6, "index:") == 0 ? previousScan.substr(6) : "0";
             try {
                 auto reply = api("getIndexes", {{"ifModifiedSince", prior}});
-                result.navidrome |= _stricmp(reply.at("type").string().c_str(), "navidrome") == 0;
                 auto modified = reply.at("indexes").at("lastModified").number();
                 if (modified && *modified > 0 && *modified < 1.0e15)
                     result.scan = "index:" + std::to_string(static_cast<std::int64_t>(*modified));
@@ -949,6 +947,15 @@ private:
     }
 };
 
+// A reverse proxy can allow OpenSubsonic while denying access to the Navidrome web API.
+struct NativeApiUnavailable : Error {
+    NativeApiUnavailable() : Error("The Navidrome API is unavailable for this account.") {}
+};
+
+bool nativeAccessDenied(DWORD status) {
+    return status == 401 || status == 403 || status == 404 || status == 405 || status == 501;
+}
+
 class Navidrome final : public Subsonic {
 public:
     using Subsonic::Subsonic;
@@ -959,7 +966,7 @@ public:
         return type;
     }
 
-    AlbumIndexPage albumIndex(int offset) override {
+    std::optional<AlbumIndexPage> albumIndex(int offset) override try {
         AlbumIndexPage page;
         auto nodes = list("album", offset, "importedAt", {}, true, &page.total);
         for (Json node : nodes.array()) {
@@ -968,9 +975,9 @@ public:
             page.albums.emplace_back(std::move(id), node.at("importedAt").string());
         }
         return page;
-    }
+    } catch (const NativeApiUnavailable&) { return {}; }
 
-    BrowsePage albumSongs(const std::string& id, int offset) override {
+    BrowsePage albumSongs(const std::string& id, int offset) override try {
         auto nodes = list("song", offset, "id", {{"album_id", id}});
         BrowsePage page;
         appendTracks(page.tracks, server_.id, nodes);
@@ -979,9 +986,9 @@ public:
             throw CatalogMismatch("Navidrome returned an incomplete album.");
         page.more = page.tracks.size() == pageSize;
         return page;
-    }
+    } catch (const NativeApiUnavailable&) { return Subsonic::albumSongs(id, offset); }
 
-    BrowsePage changedObject(BrowseKind collection, const std::string& id) override {
+    BrowsePage changedObject(BrowseKind collection, const std::string& id) override try {
         const bool song = collection == BrowseKind::tracks, album = collection == BrowseKind::albums;
         const bool playlist = collection == BrowseKind::playlists;
         const char* resource = song ? "song" : album ? "album" : playlist ? "playlist" : "artist";
@@ -1000,9 +1007,9 @@ public:
             }
         }
         return page;
-    }
+    } catch (const NativeApiUnavailable&) { return Subsonic::changedObject(collection, id); }
 
-    bool listenForChanges(HANDLE stop, const EventReceiver& receive) override {
+    bool listenForChanges(HANDLE stop, const EventReceiver& receive) override try {
         const auto address = splitUrl(wide(server_.url + "/api/events"));
         auto headers = L"Accept: text/event-stream\r\nx-nd-authorization: Bearer " + wide(login()) + L"\r\n";
         return readEventStream(address.host, address.port, address.secure, address.target, headers, stop,
@@ -1024,9 +1031,9 @@ public:
                 }
                 if (!changes.empty()) receive(changes);
             });
-    }
+    } catch (const NativeApiUnavailable&) { return false; }
 
-    BrowsePage browse(const BrowseLocation& location, const std::string& query, int offset) override {
+    BrowsePage browse(const BrowseLocation& location, const std::string& query, int offset) override try {
         const char* endpoint = nullptr;
         const char* artPrefix = nullptr;
         BrowseKind target;
@@ -1052,19 +1059,20 @@ public:
         for (auto& item : page.items)
             if (item.coverId.empty()) item.coverId = artPrefix + item.target.id;
         return page;
-    }
+    } catch (const NativeApiUnavailable&) { return Subsonic::browse(location, query, offset); }
 
-    std::vector<Track> songs(const std::string& query, int offset) override {
+    std::vector<Track> songs(const std::string& query, int offset) override try {
         Parameters parameters;
         if (!query.empty()) parameters.emplace_back("title", query);
         auto items = list("song", offset, "title", std::move(parameters));
         std::vector<Track> result;
         appendTracks(result, server_.id, items);
         return result;
-    }
+    } catch (const NativeApiUnavailable&) { return Subsonic::songs(query, offset); }
 
 private:
     std::string token_;
+    std::chrono::steady_clock::time_point retryLoginAfter_{};
 
     JsonDocument list(const char* endpoint, int offset, const char* order, Parameters parameters,
                       bool descending = false, int* total = nullptr) {
@@ -1076,6 +1084,7 @@ private:
             token_.clear();
             response = authorizedGet(url);
         }
+        if (nativeAccessDenied(response->status)) throw NativeApiUnavailable();
         auto renewed = response->header(L"x-nd-authorization");
         if (validToken(renewed)) token_ = std::move(renewed);
         if (total) {
@@ -1100,10 +1109,15 @@ private:
             L"x-nd-authorization: Bearer " + wide(token_) + L"\r\n");
     }
     std::string login(std::string* software = nullptr) {
+        if (std::chrono::steady_clock::now() < retryLoginAfter_) throw NativeApiUnavailable();
         Response response(http_, server_.url + "/auth/login", L"POST",
                           L"Content-Type: application/json\r\n", navidromeLoginBody(server_.user, server_.password));
         if (software && (response.status == 404 || response.status == 405 || response.status == 501))
             return {}; // The authenticated Subsonic server has no native login endpoint.
+        if (nativeAccessDenied(response.status)) {
+            retryLoginAfter_ = std::chrono::steady_clock::now() + metadataRecheckInterval;
+            throw NativeApiUnavailable();
+        }
         auto account = readJson(response);
         auto token = account.at("token").string();
         if (!validToken(token))
@@ -1378,7 +1392,7 @@ std::string Response::text(std::size_t limit) {
 }
 
 std::unique_ptr<ServerApi> HttpClient::connect(const Server& server) {
-    if (server.native) return std::make_unique<Navidrome>(*this, server, softwareObserver_);
+    if (server.isNavidrome()) return std::make_unique<Navidrome>(*this, server, softwareObserver_);
     return std::make_unique<Subsonic>(*this, server, softwareObserver_);
 }
 

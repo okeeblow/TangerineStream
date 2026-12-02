@@ -904,8 +904,10 @@ LRESULT CALLBACK playerProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, D
     if (app && msg && (msg == app->navigationChanged || msg == app->serverSoftwareChanged)) {
         try {
             if (app->treeId) refreshNavigation();
-            if (msg == app->serverSoftwareChanged && app->settingsForm)
-                SendMessageW(app->settingsForm, msg, 0, 0);
+            if (msg == app->serverSoftwareChanged) {
+                app->catalog.configure();
+                if (app->settingsForm) SendMessageW(app->settingsForm, msg, 0, 0);
+            }
             if (msg == app->navigationChanged && app->activeView) SendMessageW(app->activeView, profilesChanged, 0, 0);
         } catch (const std::exception& error) { showError(plugin.hwndLibraryParent, error); }
         return 0;
@@ -1055,7 +1057,6 @@ struct Settings {
         s.url = getText(hwnd, IDC_URL);
         s.user = getText(hwnd, IDC_USERNAME);
         s.password = getText(hwnd, IDC_PASSWORD);
-        s.native = IsDlgButtonChecked(hwnd, IDC_NATIVE) == BST_CHECKED;
         s.cacheFavorites = IsDlgButtonChecked(hwnd, IDC_FAVORITES) == BST_CHECKED;
         s.upgradeFavorites = IsDlgButtonChecked(hwnd, IDC_UPGRADE_FAVORITES) == BST_CHECKED;
         s.unmetered = readQuality(hwnd, IDC_UNMETERED_FORMAT, IDC_UNMETERED_RATE);
@@ -1092,13 +1093,12 @@ struct Settings {
         SetDlgItemTextW(hwnd, IDC_USERNAME, wide(s.user).c_str());
         SetDlgItemTextW(hwnd, IDC_PASSWORD, wide(s.password).c_str());
         passwordHint(hwnd);
-        CheckDlgButton(hwnd, IDC_NATIVE, s.native ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hwnd, IDC_FAVORITES, s.cacheFavorites ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hwnd, IDC_UPGRADE_FAVORITES, s.upgradeFavorites ? BST_CHECKED : BST_UNCHECKED);
         displayQuality(hwnd, IDC_UNMETERED_FORMAT, IDC_UNMETERED_RATE, s.unmetered);
         displayQuality(hwnd, IDC_METERED_FORMAT, IDC_METERED_RATE, s.metered);
         enableQualityFields(hwnd);
-        for (int id : {IDC_NAME, IDC_URL, IDC_USERNAME, IDC_PASSWORD, IDC_NATIVE, IDC_FAVORITES,
+        for (int id : {IDC_NAME, IDC_URL, IDC_USERNAME, IDC_PASSWORD, IDC_FAVORITES,
                        IDC_METERED_FORMAT, IDC_UNMETERED_FORMAT, IDC_REMOVE_SERVER})
             EnableWindow(GetDlgItem(hwnd, id), hasProfile);
         if (!hasProfile)
@@ -1143,7 +1143,7 @@ INT_PTR CALLBACK settingsFormProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                 skinWindow(control, SKINNEDWND_TYPE_WINDOW);
                 break;
             case IDC_UPGRADE_FAVORITES:
-            case IDC_UNIFIED: case IDC_NATIVE: case IDC_FAVORITES: case IDC_ADD_SERVER: case IDC_REMOVE_SERVER:
+            case IDC_UNIFIED: case IDC_FAVORITES: case IDC_ADD_SERVER: case IDC_REMOVE_SERVER:
             case IDOK: case IDCANCEL:
                 skinWindow(control, SKINNEDWND_TYPE_BUTTON);
                 break;

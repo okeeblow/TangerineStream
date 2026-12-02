@@ -133,8 +133,8 @@ bool CatalogWriter::writeList(const Server& profile, const BrowseLocation& locat
                               const std::string& scan, const AlbumVersions* versions, bool onlyIfMissing) {
     const Id server = profile.id;
     const int kind = static_cast<int>(location.kind);
-    Statement account(db_, "SELECT 1 FROM servers WHERE id=? AND url=? AND user=? AND native=? AND configured=1");
-    account.bind(server).bind(profile.url).bind(profile.user).bind(profile.native);
+    Statement account(db_, "SELECT 1 FROM servers WHERE id=? AND url=? AND user=? AND connection_revision=? AND configured=1");
+    account.bind(server).bind(profile.url).bind(profile.user).bind(profile.connectionRevision);
     if (!account.row()) throw Error("The library account changed during synchronization.");
     bool changed = !lastCheck(server, location).checkedMs;
     if (onlyIfMissing && !changed) return false;

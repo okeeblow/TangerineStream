@@ -20,7 +20,7 @@ For an experimental 64-bit build, install the tools with `pacman -S --needed min
 
 ## Connect a server
 
-Open **Tangerine Stream** in the Media Library and click **Add server**. Enter your server’s base URL, including any subpath, and your username and password. Navidrome works with the default OpenSubsonic browser. Check **Use Navidrome’s native library browser** for additional metadata such as play counts and ratings.
+Open **Tangerine Stream** in the Media Library and click **Add server**. Enter your server’s base URL, including any subpath, and your username and password. Leave **Display name** blank to use `username @ server URL`. Tangerine Stream detects Navidrome automatically and uses its API to browse the library and receive change notifications. Other servers use the OpenSubsonic API.
 
 To add another server or change streaming quality, open **Preferences → Plug-ins → Media Library**, select **Tangerine Stream**, and click **Configure**. **Unify Libraries** combines servers in one library tree. Each server has its own quality settings. Metered connections default to MP3 at up to 192 kbps. Unmetered connections let the server choose.
 

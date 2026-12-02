@@ -179,7 +179,6 @@ BEGIN
     EDITTEXT IDC_USERNAME, 204, 53, 188, 10, ES_AUTOHSCROLL | NOT WS_BORDER
     LTEXT "Password", -1, 123, 73, 76, 10
     EDITTEXT IDC_PASSWORD, 204, 73, 188, 10, ES_PASSWORD | ES_AUTOHSCROLL | NOT WS_BORDER
-    CONTROL "Use Navidrome's native library browser", IDC_NATIVE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 204, 94, 188, 10
     CONTROL "Automatically keep server favorites offline", IDC_FAVORITES, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 204, 109, 188, 10
     LTEXT "Streaming quality", -1, 123, 131, 76, 10
     LTEXT "Format", -1, 204, 131, 98, 10
