@@ -186,6 +186,7 @@ public:
                 allFavorites.push_back(entry);
             }
         }
+        albumSearch();
         addAlbumViews(fixture_,libraryAlbums,covers_);
         auto featured = std::find_if(allFavorites.begin(),allFavorites.end(),[](const Entry& entry) {
             return entry.kind == "album" && entry.name == "Speaking In Tongues";
@@ -196,9 +197,8 @@ public:
         if (album.id.empty()) throw Error("The library has no album to pose.");
         const auto openingTrack=detail(album);
         std::sort(allFavorites.begin(),allFavorites.end(),byName);
-        playbackQueue(allFavorites,openingTrack);
+        playbackQueue(allFavorites,openingTrack,album.id);
         filterExamples();
-        albumSearch();
         // The Favorites poses use the browser's descending song-count sort.
         auto favoriteAlbums = allFavorites;
         favoriteAlbums.erase(std::remove_if(favoriteAlbums.begin(), favoriteAlbums.end(),
@@ -412,7 +412,11 @@ private:
             if (total<2 || (title!=fallback && total>8)) continue;
             collection("filtered-tracks",total);
             pose("filter",title);
-            for (auto node : page.root.get_array().value()) add("filtered-tracks",project("song",node));
+            for (auto node : page.root.get_array().value()) {
+                auto song=project("song",node);
+                add("filtered-tracks",song);
+                add("song",song);
+            }
             return;
         }
         throw Error("The filtered track search needs multiple library matches.");
@@ -427,13 +431,14 @@ private:
             for(auto node:page.root.get_array().value()) {
                 auto album=project("album",node);
                 add("album-search",album);
+                add("album",album);
                 wantCover(album);
             }
             return;
         }
         throw Error("The album search pose needs two to eight matching albums.");
     }
-    void playbackQueue(const std::vector<Entry>& favorites,const std::string& openingTrack) {
+    void playbackQueue(const std::vector<Entry>& favorites,const std::string& openingTrack,const std::string& featuredAlbumId) {
         std::vector<Entry> queue;
         std::set<std::string> titles;
         const size_t required=havePlaylist_?19:18;
@@ -491,13 +496,29 @@ private:
             std::swap(lyrics[winamp3],lyrics[index]);
         }
         queue.resize(required);
+        // Jump to File plays a new song found by artist, with several matches on screen.
+        titles.clear();
+        for (const auto& song:queue) titles.insert(song.name);
+        const auto& albumTracks=fixture_.collections.at("album/"+featuredAlbumId).members;
+        std::map<std::string,int> artistCounts;
+        for (const auto& key:albumTracks) {
+            Document track(fixture_.objects.at(key).data);
+            ++artistCounts[field(track.root,"artist")];
+        }
+        for (const auto& key:albumTracks) {
+            const auto& song=fixture_.objects.at(key);
+            Document track(song.data);
+            auto artist=field(track.root,"artist");
+            if (!artist.empty() && artistCounts.at(artist)>=3 && choose(song)) break;
+        }
+        if (queue.size()==required) throw Error("Jump to File needs a new song with multiple artist matches.");
         for(size_t i=0;i<queue.size();++i) {
             const auto& song=queue[i];
             add("song",song);
             std::string excerpt="[]";
             // Add Server precedes connection, and the two editors fill their own frame.
             const size_t firstEditor = havePlaylist_ ? 12 : 11;
-            if (i>=1 && i!=firstEditor && i!=firstEditor+1) {
+            if (i>=1 && i<required && i!=firstEditor && i!=firstEditor+1) {
                 wantCover(song);
                 size_t first=0, count=i==olive?26:12;
                 if(i==bento || i==winamp3) {

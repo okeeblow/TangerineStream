@@ -76,7 +76,7 @@ class Worker {
     std::unique_ptr<void,DesktopClose> desktop_;
     Handle job_,process_;
 public:
-    Worker(const std::wstring& name,const Path& script,const Path& run,const std::wstring& compiler,bool refresh)
+    Worker(const std::wstring& name,const Path& script,const Path& run,const std::wstring& compiler,const std::wstring& action)
       : desktop_(CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr)),
         job_(checked(CreateJobObjectW(nullptr,nullptr),"Create capture job")) {
         if (!desktop_) winError("Create private desktop");
@@ -88,7 +88,7 @@ public:
         SECURITY_ATTRIBUTES inherit{sizeof(inherit),nullptr,TRUE};
         auto log=checked(CreateFileW((run/L"worker-output.log").c_str(),GENERIC_WRITE,FILE_SHARE_READ,&inherit,CREATE_ALWAYS,0,nullptr),"Open worker log");
         Handle input;
-        if (refresh) {
+        if (action==L"refresh") {
             HANDLE copy;
             if (!DuplicateHandle(GetCurrentProcess(),GetStdHandle(STD_INPUT_HANDLE),GetCurrentProcess(),&copy,0,TRUE,DUPLICATE_SAME_ACCESS))
                 winError("Connect password pipe");
@@ -98,7 +98,8 @@ public:
         BOOL wow64=FALSE;
         if (IsWow64Process(GetCurrentProcess(),&wow64) && wow64)
             shell=Path(_wgetenv(L"SystemRoot"))/L"Sysnative/cmd.exe";
-        auto command=L"cmd.exe /d /c \""+quoted(script)+L" WACUP "+compiler+(refresh?L" rebuild-db":L"")+L" --no-pause\"";
+        const auto option=action==L"refresh"?L" rebuild-db":action==L"recovery"?L" recovery":L"";
+        auto command=L"cmd.exe /d /c \""+quoted(script)+L" WACUP "+compiler+option+L" --no-pause\"";
         std::wstring desktop=L"WinSta0\\"+name;
         STARTUPINFOW startup{sizeof(startup)};
         startup.lpDesktop=desktop.data();startup.dwFlags=STARTF_USESTDHANDLES;
@@ -137,7 +138,7 @@ public:
     }
 };
 void runSession(const Path& script,const std::wstring& compiler,const std::wstring& action,DWORD ownerPid) {
-    if ((compiler!=L"msys2" && compiler!=L"vs") || (action!=L"capture" && action!=L"refresh"))
+    if ((compiler!=L"msys2" && compiler!=L"vs") || (action!=L"capture" && action!=L"refresh" && action!=L"recovery"))
         throw std::runtime_error("Invalid screenshot target.");
     auto owner=checked(OpenProcess(SYNCHRONIZE,FALSE,ownerPid),"Open screenshot launcher");
     SessionLock lock(0);
@@ -151,8 +152,8 @@ void runSession(const Path& script,const std::wstring& compiler,const std::wstri
     writeFile(run/marker,"Tangerine Stream");
     try {
         for (const auto* dir:{L"shots",L"Roaming",L"Local",L"Temp"}) fs::create_directory(run/dir);
-        {Worker worker(name,script,run,compiler,action==L"refresh");worker.wait(owner.get(),run);}
-        publish(root,run,action==L"refresh");
+        {Worker worker(name,script,run,compiler,action);worker.wait(owner.get(),run);}
+        publish(root,run,action==L"refresh",action==L"capture");
     } catch (...) {finishCleanup(root,run);throw;}
     finishCleanup(root,run);
     std::cout<<(action==L"refresh"?"Updated the demo database.":"Saved screenshots to "+pathText(root/L"screenshots"))<<'\n';

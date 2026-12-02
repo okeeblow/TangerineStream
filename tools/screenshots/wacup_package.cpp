@@ -159,7 +159,7 @@ void installWacup(const Path& run,const Path& installer,const Path& sevenZip) {
     const auto skins=component(run,header,L"wacup_default_modern_skins.7z",link[1].str());
     const auto redux=component(run,header,L"winamp_5666_full_redux_files.7z",L"/get_redux.php");
     const auto app=run/L"WACUP", profile=run/L"profile", plugins=app/L"Plugins";
-    extract(sevenZip,installer,app,LR"(*.dll wacup.exe winamp.exe Microsoft.VC*.CRT System Plugins\in_wave.dll Plugins\in_wav.dll Plugins\gen_lyrics.dll Plugins\ml_ll.dll Plugins\ml_playlists.dll Plugins\ml_bookmarks.dll Plugins\ml_history.dll Plugins\gen_ff.patch)");
+    extract(sevenZip,installer,app,LR"(*.dll wacup.exe winamp.exe Microsoft.VC*.CRT System Plugins\in_wave.dll Plugins\in_wav.dll Plugins\gen_jumpex.dll Plugins\gen_lyrics.dll Plugins\ml_ll.dll Plugins\ml_playlists.dll Plugins\ml_bookmarks.dll Plugins\ml_history.dll Plugins\gen_ff.patch)");
     extract(sevenZip,redux,app,LR"(Plugins\gen_ff.dll Plugins\freeform Microsoft.VC90.CRT)");
     extract(sevenZip,skins,app/L"Skins",LR"("Winamp Classic Modern" "Big Bento Modern")");
     extract(sevenZip,skins,plugins,L"freeform");
@@ -170,7 +170,7 @@ void installWacup(const Path& run,const Path& installer,const Path& sevenZip) {
     auto font=plugins/L"freeform/wacs/freetype";
     applyDelta(font/L"freetype.wac",font/L"freetype.patch");
     patchClassicFrame(app/L"Skins/Winamp Classic Modern/xml/standardframe.xml");
-    for (auto path:{app/L"wacup.exe",app/L"Skins/Big Bento Modern/skin.xml",profile/L"winamp.q1",plugins/L"vis_classic.dll"})
+    for (auto path:{app/L"wacup.exe",app/L"Skins/Big Bento Modern/skin.xml",profile/L"winamp.q1",plugins/L"vis_classic.dll",plugins/L"gen_jumpex.dll"})
         if (!fs::is_regular_file(path)) throw std::runtime_error("Portable WACUP is missing "+pathText(path));
 }
 } // namespace capture

@@ -65,10 +65,15 @@ void loadCatalog(Fixture& fixture, Database& db) {
         const char* label=e.kind=="genre"?"value":e.kind=="directory"?"title":"name";
         e.data+=","+jsonString(label)+":"+jsonString(e.name);
         if (!e.cover.empty()) e.data+=",\"coverArt\":"+jsonString(e.cover);
-        if (!rows.bytes(3).empty()) e.data+=",\"albumArtist\":"+jsonString(rows.bytes(3));
+        auto tags=tangerine::decodeSortTags(rows.bytes(5));
+        if (!rows.bytes(3).empty()) {
+            e.data+=",\"albumArtist\":"+jsonString(rows.bytes(3));
+            // OpenSubsonic album lists expose this credit as artist.
+            if (e.kind=="album" && !tags.count("artist")) tags.emplace("artist",rows.bytes(3));
+        }
         if (rows.number(6)>=0) e.data+=",\"songCount\":"+rows.bytes(6);
         if (rows.bytes(7)!="0") e.data+=",\"duration\":"+rows.bytes(7);
-        for (const auto& [key,value]:tangerine::decodeSortTags(rows.bytes(5))) {
+        for (const auto& [key,value]:tags) {
             const bool numeric=key=="year" || key=="maxYear" || key=="releaseYear" || key=="albumCount" || key=="playCount" ||
                                key=="discNumber" || key=="track" || key=="trackNumber";
             const bool literal=(numeric && !value.empty() && value.find_first_not_of("0123456789")==value.npos) ||

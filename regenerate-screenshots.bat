@@ -30,8 +30,9 @@ foreach ($argument in ($env:TS_SHOT_ARGS -split '\s+' | Where-Object { $_ })) {
         'vs' {$compiler = 'vs'}
         'refresh-db' {$action = 'refresh'}
         'rebuild-db' {$action = 'refresh'}
+        'recovery' {$action = 'recovery'}
         '--no-pause' {}
-        default { Write-Error 'Usage: regenerate-screenshots.bat [WACUP] [msys2|vs] [rebuild-db] [--no-pause]' }
+        default { Write-Error 'Usage: regenerate-screenshots.bat [WACUP] [msys2|vs] [rebuild-db|recovery] [--no-pause]' }
     }
 }
 $build = Join-Path $root $(if ($compiler -eq 'vs') {'build-screenshots-vs-v143'} else {'build-screenshots-mingw32'})
@@ -129,6 +130,48 @@ function Save-ClassicModernGallery {
     Save-Shot 'classic-modern-offline-cache'
     Command $form 1015
     [void](Wait-For {!$ui.ControlText($ui.Item($form,1013)).StartsWith('Offline')} 'online library')
+}
+
+function Open-JumpSearch {
+    $ui.FocusFrame($ui.Root($tree),$tree)
+    $ui.Post($tree,0x100,0x4a,1)
+    $ui.Post($tree,0x101,0x4a,-1073741823)
+    $dialog=Wait-For {Find-Form 29013} 'Jump to File from the Media Library tree'
+    if ($ui.ControlText($ui.Item($dialog,4933)) -ne 'Search: All servers...') {throw 'Jump to File must search all servers.'}
+    return $dialog
+}
+function Select-JumpMatch($dialog,$song) {
+    $results=$ui.Item($dialog,29013)
+    $header=[Windows.Automation.AutomationElement]::FromHandle([IntPtr]$ui.Send($results,0x101f,0,0))
+    $ui.SetText($ui.Item($dialog,1206),$song.artist)
+    [void](Wait-For {
+        $count=$ui.Send($results,0x1004,0,0)
+        $heading=$header.FindFirst([Windows.Automation.TreeScope]::Children,[Windows.Automation.Condition]::TrueCondition)
+        $count -ge 3 -and $heading -and $heading.Current.Name -eq "$count matching tracks" -and
+            $ui.SelectListItem($results,($song.artist+' - '+$song.title))
+    } 'multiple matching tracks including the featured song')
+}
+function Save-JumpToFile {
+    $song=$pose.queue[-1]
+    $dialog=Open-JumpSearch
+    $query=$ui.Item($dialog,1206)
+    if ($ui.ControlText($query) -or $ui.Send($ui.Item($dialog,29013),0x1004,0,0)) {throw 'Jump to File must open with an empty search.'}
+    Select-JumpMatch $dialog $song
+    $ui.Post($query,0x100,13,1)
+    $ui.Post($query,0x101,13,-1073741823)
+    [void](Wait-For {
+        $ui.Send($main,0x400,0,124) -eq $pose.queue.Count -and
+        $ui.Send($main,0x400,0,125) -eq $pose.queue.Count-1 -and $ui.Send($main,0x400,0,104) -eq 1 -and
+        $ui.Text($main).IndexOf($song.title,[StringComparison]::OrdinalIgnoreCase) -ge 0
+    } 'Jump to File to play the selected song from outside the playlist')
+    $dialog=Open-JumpSearch
+    $frame=$ui.Root($dialog)
+    $bounds=$ui.Rect($frame)
+    # Give the native action buttons room for their full captions.
+    $ui.Place($frame,$bounds.X,$bounds.Y,[Math]::Max($bounds.Width,620),$bounds.Height)
+    Save-Shot 'jump-to-file' $frame $ui.Item($dialog,1206) -beforeCapture {Select-JumpMatch $dialog $song}
+    Command $dialog 2
+    [void](Wait-For {!(Find-Form 29013)} 'closed Jump to File')
 }
 
 function Set-ModernProfile($profile,$theme) {
@@ -451,7 +494,7 @@ function Get-Top($class,$caption='') {
     }
 }
 function Find-Form($id) {
-    $companion = switch ($id) {1001 {1017} 1021 {1034} 1003 {1016} 1060 {1053} 1067 {1068} default {throw "Unknown form control $id."}}
+    $companion = switch ($id) {1001 {1017} 1021 {1034} 1003 {1016} 1060 {1053} 1067 {1068} 1082 {1080} 29013 {1206} default {throw "Unknown form control $id."}}
     foreach ($window in $ui.Windows([IntPtr]::Zero)) {
         foreach ($child in @($window)+$ui.Windows($window)) {
             if ($ui.Class($child) -eq '#32770' -and [CaptureWindows]::IsWindowVisible($child) -and
@@ -461,7 +504,7 @@ function Find-Form($id) {
     }
 }
 function Select-View($name) {
-    $path = if ($name) {'Tangerine Stream/'+$name} else {'Tangerine Stream'}
+    $path = if ($name) { $serverRow + '/' + $name } else { $serverRow }
     [void](Wait-For { $ui.SelectTree($tree,$path) } $path)
 }
 function Command($form,$id) { $ui.Post($form,0x111,$id,0) }
@@ -735,7 +778,7 @@ function Save-WindowLayout($name,$playbackStatus) {
     } finally { $canvas.Dispose() }
 
 }
-function Save-Shot($name,$only=[IntPtr]::Zero,$focusField=$tree,[switch]$stopped) {
+function Save-Shot($name,$only=[IntPtr]::Zero,$focusField=$tree,[switch]$stopped,[scriptblock]$beforeCapture) {
     $slot=[array]::IndexOf($shotOrder,$name)
     if (!$stopped) {
         Start-PoseTrack $name
@@ -767,6 +810,7 @@ function Save-Shot($name,$only=[IntPtr]::Zero,$focusField=$tree,[switch]$stopped
         $playbackStatus='playing '+$pose.queue[$slot].title+' at '+$seconds+'s, EQ '+$preset
     }
     $ui.CheckFocus($focusFrame,$focusField)
+    if ($beforeCapture) {& $beforeCapture}
     if ($only -ne [IntPtr]::Zero) {
         $dialog=$ui.PrintDialog($only)
         try {
@@ -807,7 +851,7 @@ function Set-DemoQueue([int]$trackCount) {
         # Saving the first server rebuilds the navigation tree. Wait for its actual
         # Tracks view before addressing the search field shared by every category.
         $view=Wait-For {
-            if (!$ui.SelectTree($tree,'Tangerine Stream/Tracks')) {return}
+            if (!$ui.SelectTree($tree,($serverRow+'/Tracks'))) {return}
             $candidate=Find-Form 1003
             if ($candidate -and $ui.Send($ui.Item($candidate,1006),0x1004,0,0) -eq $pose.textWindows.song.total) {return $candidate}
         } 'the connected Tracks view' 150
@@ -892,10 +936,12 @@ show_art=0
     $main = [IntPtr]::Zero
     try {
         $main = Wait-For { Get-Top 'Winamp v1.x' } 'player window' 60
+        $serverRow = if ($expectCatalog) { 'Recovered music server' } else { 'Music Library' }
         $tree = Wait-For {
             foreach ($h in $ui.Windows([IntPtr]::Zero)) {
                 foreach ($child in $ui.Windows($h)) {
-                    if ($ui.Class($child) -eq 'SysTreeView32' -and $ui.SelectTree($child,'Tangerine Stream')) {return $child}
+                    if ($ui.Class($child) -eq 'SysTreeView32' -and
+                        ($ui.SelectTree($child,$serverRow) -or $ui.SelectTree($child,'Tangerine Stream'))) {return $child}
                 }
             }
         } 'Media Library tree' 60
@@ -906,6 +952,47 @@ show_art=0
         if (![CaptureWindows]::IsWindowVisible($tree)) { $ui.Post($main,0x111,40379,0) }
         [void](Wait-For { [CaptureWindows]::IsWindowVisible($tree) } 'visible Media Library')
         Start-Sleep -Milliseconds 450
+        if ($action -eq 'recovery') {
+            if ($expectedProfile) {
+                if ($expectCatalog) {
+                    Select-View 'Albums'
+                    [void](Wait-Library)
+                } else {
+                    [void](Wait-For { Find-Form 1001 } 'library after restarting')
+                }
+                $lockFile=Join-Path $expectedProfile 'profile.lock'
+                try {
+                    $handle=[IO.File]::OpenRead($lockFile)
+                    $handle.Dispose()
+                    throw 'The player did not open the expected library.'
+                } catch [IO.IOException] {
+                    if (($_.Exception.GetBaseException().HResult -band 0xffff) -ne 32) {throw}
+                }
+                return
+            }
+            $form=Wait-For { Find-Form 1082 } 'library recovery'
+            if (!$ui.ControlText($ui.Item($form,1080)).Contains('has pending listens')) {
+                throw 'Expected a warning for pending listens on the removed account.'
+            }
+            $frame=Wait-For { Get-Frame 'Media Library' } 'Classic Modern Media Library'
+            $ui.Place($frame,32,32,830,410)
+            $ui.FocusFrame($frame,$ui.Item($form,1082))
+            Start-Sleep -Milliseconds 450
+            $bitmap=$ui.Print($frame)
+            try {$bitmap.Save((Join-Path $shots 'library-recovery.png'),[Drawing.Imaging.ImageFormat]::Png)}
+            finally {$bitmap.Dispose()}
+            foreach ($answer in 7,6) {
+                $ui.Post($ui.Item($form,1082),0xf5,0,0)
+                $confirm=Wait-For { Get-Top '#32770' 'Tangerine Stream' } 'separate library confirmation'
+                $ui.Post($ui.Item($confirm,$answer),0xf5,0,0)
+                if ($answer -eq 7) {
+                    [void](Wait-For { !(Get-Top '#32770' 'Tangerine Stream') } 'return to recovery')
+                    if (Test-Path -LiteralPath $separateDb) {throw 'Cancelling created a separate library.'}
+                }
+            }
+            [void](Wait-For { Find-Form 1001 } 'Add server in separate library')
+            return
+        }
         if ($modern -and !$olive) {
             [IO.File]::WriteAllText((Join-Path $profile 'Plugins\vis_classic.ini'),"[Classic Analyzer]"+$nl+'Profile=Aurora Borealis'+$nl)
             $ui.Post($main,0x111,40192,0)
@@ -919,11 +1006,13 @@ show_art=0
         if ($modern -and !$theme) {Connect-DemoServer}
         [void](Wait-Library)
         # The extra track joins the playlist for its own pose. Keep the earlier playlists as pictured.
-        Set-DemoQueue $(if ($winamp3) {$pose.queue.Count} else {$pose.queue.Count-1})
+        $albumSlot=[array]::IndexOf($shotOrder,'classic-modern-winamp3-albums')
+        Set-DemoQueue ($albumSlot+[int]$winamp3)
         if ($modern -and !$theme) {
             Save-ClassicModernGallery
         } elseif ($winamp3) {
             Save-Shot 'classic-modern-winamp3-albums'
+            Save-JumpToFile
         } elseif ($olive) {
             Select-View 'Favorites'
             [void](Wait-Library)
@@ -947,6 +1036,56 @@ show_art=0
 function Invoke-Capture {
     [void][CaptureWindows]::SetProcessDPIAware()
     Install-PrivateWacup
+    if ($action -eq 'recovery') {
+        Build-Tools
+        $env:APPDATA=Join-Path $run 'Roaming'
+        $env:LOCALAPPDATA=Join-Path $run 'Local'
+        $profileDir=Join-Path $run 'profile\Plugins\Tangerine Stream'
+        [void][IO.Directory]::CreateDirectory($profileDir)
+        $originalDb=Join-Path $profileDir 'library.sqlite3'
+        $separateDb=Join-Path $profileDir 'Separate library\library.sqlite3'
+        & $imposter future-library $originalDb
+        if ($LASTEXITCODE) {throw 'Could not create the newer library fixture.'}
+        $originalHash=(Get-FileHash -LiteralPath $originalDb).Hash
+        $expectedProfile=$null
+        Pose-Player 'Winamp Classic Modern'
+        if (!(Test-Path -LiteralPath $separateDb)) {throw 'Missing separate library.'}
+        $expectedProfile=Split-Path -LiteralPath $separateDb
+        Pose-Player 'Winamp Classic Modern'
+        if ((Get-FileHash -LiteralPath $originalDb).Hash -ne $originalHash) {throw 'The newer library changed.'}
+        # Stand in for a compatible build by supplying a supported schema at the original path.
+        Move-Item -LiteralPath $originalDb -Destination (Join-Path $run 'preserved.sqlite3')
+        Copy-Item -LiteralPath $separateDb -Destination $originalDb
+        $expectedProfile=$profileDir
+        Pose-Player 'Winamp Classic Modern'
+        Move-Item -LiteralPath $profileDir -Destination (Join-Path $run 'manual-recovery-profile')
+        [void][IO.Directory]::CreateDirectory($profileDir)
+        $server=Start-PrivateProcess $imposter ('serve "'+$demo+'"') $run $true $true
+        try {
+            $demoUser='recovery-demo'
+            $demoPassword=[guid]::NewGuid().ToString('N')
+            Write-Login $server $demoUser $demoPassword
+            $line=$server.StandardOutput.ReadLineAsync()
+            if (!$line.Wait(10000) -or $line.Result -notmatch '^\d+$') {throw 'Missing recovery demo port.'}
+            $fixture=Start-PrivateProcess $imposter ('future-library "'+$originalDb+'" http://127.0.0.1:'+$line.Result) $run $true
+            try {
+                Write-Login $fixture $demoUser $demoPassword
+                $fixture.WaitForExit()
+                if ($fixture.ExitCode) {throw 'Could not prepare server recovery fixture.'}
+            } finally {$fixture.Dispose()}
+            $originalHash=(Get-FileHash -LiteralPath $originalDb).Hash
+            $expectedProfile=Split-Path -LiteralPath $separateDb
+            $expectCatalog=$true
+            Pose-Player 'Winamp Classic Modern'
+            Pose-Player 'Winamp Classic Modern'
+            if ((Get-FileHash -LiteralPath $originalDb).Hash -ne $originalHash) {throw 'Automatic recovery changed the original database.'}
+        } finally {
+            if (!$server.HasExited) {$server.Kill(); $server.WaitForExit()}
+            $server.Dispose()
+        }
+        Write-Log 'Verified pending-listen recovery, automatic account recovery, authenticated catalog rebuild, restart, and preserved original databases.'
+        return
+    }
     $factoryPresets=Get-FactoryPresets
     Build-Tools
     $plugins=Join-Path $run 'WACUP\Plugins'
@@ -975,7 +1114,7 @@ function Invoke-Capture {
         if ($pose.playlist) {$shotOrder+='classic-modern-playlist-tracks'}
         $shotOrder+=@('classic-modern-favorites','classic-modern-filtered-tracks','edit-view-mode','edit-columns',
             'classic-modern-offline-cache','big-bento-modern-albums','wacup-classic-albums','classic-modern-olive-playback',
-            'classic-modern-winamp3-albums')
+            'classic-modern-winamp3-albums','jump-to-file')
         if ($shotOrder.Count -ne $pose.queue.Count) {throw 'Refresh the demo database to match the current screenshot poses.'}
         $seekPositions=@()
         for ($i=0;$i -lt $pose.queue.Count;++$i) {
