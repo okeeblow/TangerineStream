@@ -59,7 +59,7 @@ void restoreGallery(const Path& root) {
     removeOwnedTree(stage,root);
 }
 
-void publish(const Path& root,const Path& run,bool refresh) {
+void publish(const Path& root,const Path& run,bool refresh,bool fullGallery) {
     const Path stage=root/L"build-screenshots-publish", gallery=root/L"screenshots";
     fs::create_directory(stage);
     try {
@@ -86,7 +86,7 @@ void publish(const Path& root,const Path& run,bool refresh) {
             for (const auto& name:captured) installFile(stage/L"ready"/name,gallery/name,stage/L"backup"/name);
             for (const auto* name:{"layouts.png","classic-modern-folders.png","classic-modern-folder-contents.png",
                     "classic-modern-folder-contents-library.png","classic-modern-folders-library.png","classic-modern-playlist-tracks.png"}) {
-                if (!captured.count(name) && fs::exists(gallery/name)) fs::rename(gallery/name,stage/L"backup"/name);
+                if (fullGallery && !captured.count(name) && fs::exists(gallery/name)) fs::rename(gallery/name,stage/L"backup"/name);
             }
             writeFile(stage/L"complete","ok");
         }

@@ -1,5 +1,7 @@
 #include <httplib.h>
 #include "demo.hpp"
+#include "storage/migrations.hpp"
+#include "storage/store.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cctype>
@@ -266,6 +268,33 @@ void serve(const std::filesystem::path& file,const std::string& user,const std::
 
 int wmain(int argc,wchar_t** argv) {
     try {
+        if ((argc==3 || argc==4) && std::wstring_view(argv[1])==L"future-library") {
+            if (std::filesystem::exists(argv[2])) throw tangerine::Error("The fixture needs a new database.");
+            if (argc==4) {
+                tangerine::Store store(std::filesystem::path(argv[2]).parent_path());
+                tangerine::Server server;
+                server.name="Recovered music server";
+                server.url=tangerine::utf8(argv[3]);
+                if (!std::getline(std::cin,server.user) || !std::getline(std::cin,server.password))
+                    throw tangerine::Error("Missing recovery fixture credentials.");
+                std::vector<tangerine::Server> profiles{server};
+                store.saveProfiles(profiles,256,false);
+            }
+            demo::Database db(argv[2],SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE);
+            tangerine::migrateLibrary(db.get());
+            db.exec("INSERT INTO servers(id,name,url,user,password,native,cache_favorites,configured) "
+                    "VALUES(10,'Removed account','http://127.0.0.1','removed','',0,0,0)");
+            if (argc==3)
+                db.exec("INSERT INTO pending_listens(server,remote_id,listened_at_ms) VALUES(10,'unsent',1710000000000)");
+            else
+                db.exec("ALTER TABLE servers RENAME COLUMN upgrade_favorites TO future_favorites_policy");
+            demo::Query schema(db,"PRAGMA user_version");
+            if (!schema.next()) throw tangerine::Error("Missing library schema version.");
+            const auto future=schema.number()+1;
+            db.exec("CREATE TABLE future_migration(value TEXT); INSERT INTO future_migration VALUES('preserved')");
+            db.exec(("PRAGMA user_version="+std::to_string(future)).c_str());
+            return 0;
+        }
         if (argc!=3) throw tangerine::Error("Usage: imposter-navidrome serve|refresh <database> (username and password on stdin)");
         std::string user,password;
         if (!std::getline(std::cin,user) || !std::getline(std::cin,password) || user.empty() || password.empty())
