@@ -118,7 +118,7 @@ embed_migrations(tangerine_migrations)
 
 add_library(tangerine_catalog STATIC
     src/catalog/browse.cpp src/catalog/browse_sort.cpp src/catalog/collection.cpp
-    src/catalog/sync.cpp src/network/server.cpp src/network/event_stream.cpp
+    src/catalog/jump_search.cpp src/catalog/sync.cpp src/network/server.cpp src/network/event_stream.cpp
     src/storage/store.cpp src/storage/catalog_writer.cpp)
 target_include_directories(tangerine_catalog PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_features(tangerine_catalog PUBLIC cxx_std_17)
@@ -151,7 +151,7 @@ add_wacup_plugin(ml_tangerinestream
     src/library/plugin.cpp src/library/library_view.cpp src/library/server_icons.cpp
     src/ui/list_scroll.cpp src/ui/split_pane_preview.cpp src/ui/view_editor.cpp
     src/playback/playback.cpp src/media/artwork.cpp
-    src/host/host_metadata.cpp ${host_player_sources} src/host/host_library.cpp
+    src/host/jump_to_file.cpp src/host/host_metadata.cpp ${host_player_sources} src/host/host_library.cpp
     src/host/compat/winamp-2.9x/library.cpp src/host/compat/winamp-2.9x/skin.cpp src/resources/plugin.rc)
 # The 5.666 package omits the Wasabi service headers.
 foreach(target IN ITEMS in_tangerinestream ml_tangerinestream)

@@ -8,6 +8,7 @@
 #include "catalog/collection.hpp"
 #include "library/server_icons.hpp"
 #include "ui/view_editor.hpp"
+#include "host/jump_to_file.hpp"
 #include "host/host_metadata.hpp"
 #include "resources/resources.h"
 #include "tangerine_product.h"
@@ -3497,6 +3498,25 @@ void refreshNavigation() {
     if (restore) selectCategory(category, filter);
 }
 
+int locateJumpTrack(Id key) {
+    auto track = app->store.track(key);
+    if (!track.key) throw Error("This track is no longer available.");
+    if (!app->store.networkAvailable(track.server) && !track.bytes)
+        throw Error("This track is unavailable offline.");
+    const auto player = plugin.hwndWinampParent;
+    const int length = static_cast<int>(SendMessageW(player, WM_WA_IPC, 0, IPC_GETLISTLENGTH));
+    for (int i = 0; i < length; ++i) {
+        if (app->playback.key(hostPlayer.playlistFile(i)) == key) return i;
+    }
+    const auto file = app->playlistFile(track);
+    const auto title = wide(playlistTitle(track));
+    hostPlayer.enqueue(file.c_str(), title.c_str(), track.duration ? track.duration : -1);
+    if (SendMessageW(player, WM_WA_IPC, 0, IPC_GETLISTLENGTH) != length + 1 ||
+        app->playback.key(hostPlayer.playlistFile(length)) != key)
+        throw Error("The player could not add this track to the playlist.");
+    return length;
+}
+
 int init() {
     try {
         closingInput = false;
@@ -3511,6 +3531,8 @@ int init() {
         if (!SetWindowSubclass(plugin.hwndWinampParent, playerProc, playerSubclass, 0))
             throw Error("WACUP playback notifications could not be attached.");
         app->attached = true;
+        attachJumpToFile(plugin.hwndLibraryParent, plugin.hwndWinampParent, plugin.hDllInstance,
+                         app->store, hostLibrary, locateJumpTrack);
         if (!SetTimer(plugin.hwndWinampParent, playbackTimer, 350, nullptr))
             throw Error("WACUP playback tracking could not start.");
         app->treeId = addTreeItem(pluginName, pluginName, 0, true);
@@ -3531,6 +3553,7 @@ int init() {
 }
 
 void quit() {
+    detachJumpToFile();
     closingInput = true;
     { std::unique_lock lock(inputMutex); inputProfile = nullptr; }
     if (!app) return;
