@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <optional>
 #include <set>
@@ -36,7 +37,6 @@ struct Server {
     std::string url;
     std::string user;
     std::string password;
-    bool native = false;
     bool cacheFavorites = false;
     StreamQuality unmetered{};
     StreamQuality metered{"mp3", 192};
@@ -45,6 +45,12 @@ struct Server {
     std::int64_t connectionRevision = 0;
     std::int64_t nextSoftwareCheckMs = 0;
     std::int64_t nextEventCheckMs = 0;
+
+    bool isNavidrome() const { return _stricmp(softwareType.c_str(), "navidrome") == 0; }
+
+    void fillMissingName() {
+        if (name.find_first_not_of(" \t\r\n") == std::string::npos) name = user + " @ " + url;
+    }
 };
 
 using SortTags = std::map<std::string, std::string, std::less<>>;

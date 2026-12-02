@@ -46,7 +46,12 @@ AlbumDelta albumDelta(ServerApi& native, const AlbumVersions& known, bool walkAl
     int total = -1;
     for (int offset = 0; ; offset += pageSize) {
         checkRunning();
-        auto page = native.albumIndex(offset);
+        auto index = native.albumIndex(offset);
+        if (!index) {
+            delta.versioned = false;
+            return delta;
+        }
+        const auto& page = *index;
         if (offset && page.total != total) throw CatalogMismatch("The album index changed while reading it.");
         total = page.total;
         for (const auto& [id, stamp] : page.albums) {
@@ -101,7 +106,7 @@ public:
     }
     bool matchesProfile(const Server& profile) const {
         return profile.url == profile_.url && profile.user == profile_.user &&
-            profile.connectionRevision == profile_.connectionRevision && profile.native == profile_.native;
+            profile.connectionRevision == profile_.connectionRevision;
     }
     void request(const BrowseLocation& location, bool force) {
         if (location.kind == Kind::offline || localLocation(location)) return;
@@ -133,7 +138,7 @@ private:
     Store& store_;
     HttpClient& http_;
     Server profile_;
-    std::unique_ptr<ServerApi> api_, native_;
+    std::unique_ptr<ServerApi> api_;
     HANDLE stopped_ = nullptr;
     std::mutex mutex_;
     std::condition_variable ready_;
@@ -200,7 +205,7 @@ private:
         if (active.first == Kind::playlistTracks && (changes.count("playlist") || changes.count("playlistTrack")))
             enqueue({active, true, false, {}});
     }
-    void listen(Server nativeProfile) {
+    void listen() {
         auto delay = 5s;
         bool connectedBefore = false;
         const auto now = nowMs();
@@ -209,7 +214,7 @@ private:
         while (!stopping_) {
             bool supported = true;
             try {
-                auto api = http_.connect(nativeProfile);
+                auto api = http_.connect(profile_);
                 supported = api->listenForChanges(stopped_, [&](const ResourceChanges& change) {
                     if (change.empty() && connectedBefore) reconnect_ = true;
                     if (change.empty()) { connectedBefore = true; receivingEvents_ = true; delay = 5s; }
@@ -228,12 +233,8 @@ private:
         auto last = writer.lastCheck(profile_.id, {Kind::tracks, {}, {}});
         status_ = api_->libraryStatus(last.scan);
         nextProbe_ = Clock::now() + (status_.scanning ? 30s : 15min);
-        if (!native_ && (profile_.native || status_.navidrome)) {
-            Server profile = profile_;
-            profile.native = true;
-            native_ = http_.connect(profile);
-            listener_ = std::thread([this, profile] { listen(profile); });
-        }
+        if (profile_.isNavidrome() && !listener_.joinable())
+            listener_ = std::thread([this] { listen(); });
     }
     bool stale(const CatalogCheck& last, bool user) const {
         if (!last.checkedMs) return true;
@@ -283,8 +284,7 @@ private:
         for (const auto& id : ids) {
             checkRunning();
             writer.affected(id);
-            auto& api = kind == Kind::albumArtists && native_ ? *native_ : *api_;
-            writer.append({kind, {}, {}}, api.changedObject(kind, id));
+            writer.append({kind, {}, {}}, api_->changedObject(kind, id));
         }
         auto last = writer.lastCheck(profile_.id, {kind, {}, {}});
         checkRunning();
@@ -297,7 +297,7 @@ private:
         if (album.items.empty()) return {};
         const auto expected = album.items.front().songCount;
         size_t songs = 0;
-        if (!profile_.native) {
+        if (!profile_.isNavidrome()) {
             // getAlbum already includes the complete track list.
             BrowsePage page;
             page.tracks = std::move(album.relatedTracks);
@@ -326,16 +326,10 @@ private:
         AlbumDelta delta;
         auto known = writer.albumVersions(profile_.id);
         delta.versioned = false;
-        if (native_) {
+        if (profile_.isNavidrome()) {
             auto prior = catalogTimestamp(trackCheck.scan), current = catalogTimestamp(status_.scan);
             walkAllIds |= prior && current && *current < *prior;
-            try { delta = albumDelta(*native_, known, walkAllIds, [this] { checkRunning(); }); }
-            catch (const ConnectionError&) { throw; }
-            catch (const CatalogMismatch&) { throw; }
-            catch (const Error&) {
-                // Some Subsonic accounts cannot use the native API. Their browse cache still works.
-                if (profile_.native) throw;
-            }
+            delta = albumDelta(*api_, known, walkAllIds, [this] { checkRunning(); });
         }
         const bool incremental = delta.versioned && albumCheck.checkedMs && trackCheck.checkedMs &&
             (!known.empty() || writer.libraryEmpty(profile_.id));

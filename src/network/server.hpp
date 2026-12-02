@@ -36,7 +36,7 @@ using InternetHandle = std::unique_ptr<void, CloseInternetHandle>;
 class ServerApi;
 
 struct LibraryStatus {
-    bool navidrome = false, scanning = false;
+    bool scanning = false;
     std::string scan;
 };
 struct AlbumIndexPage {
@@ -92,7 +92,7 @@ public:
     virtual void ping() = 0;
     virtual std::string querySoftwareType() = 0;
     virtual LibraryStatus libraryStatus(const std::string& previousScan) = 0;
-    virtual AlbumIndexPage albumIndex(int) { throw Error("Album change detection is unavailable."); }
+    virtual std::optional<AlbumIndexPage> albumIndex(int) { return {}; }
     virtual BrowsePage changedObject(BrowseKind collection, const std::string& id) = 0;
     virtual BrowsePage albumSongs(const std::string& id, int offset) {
         return browse({BrowseKind::albumTracks, id, {}}, {}, offset);

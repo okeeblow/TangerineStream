@@ -73,11 +73,19 @@ void cacheMp3(HttpClient& http, ServerApi& api, const Track& track, const fs::pa
 void cacheAlbumSampler(Store& store, Id server, const std::filesystem::path& musicDirectory,
                        std::vector<std::string> albums, const std::atomic_bool& stopping,
                        std::vector<SamplerTrack>& tracks) {
-    HttpClient http;
-    auto api = http.connect(store.server(server));
+    HttpClient http([&](const Server& account, const std::string& type) {
+        store.rememberServerSoftware(account, type);
+    });
+    auto profile = store.server(server);
+    auto api = http.connect(profile);
     auto metadata = [&](const BrowseLocation& location) {
         if (store.hasBrowseList(server, location) || !store.networkAvailable(server))
             return store.cachedPage(server, location, {}, 0);
+        const auto current = store.server(server);
+        if (current.connectionRevision != profile.connectionRevision) {
+            profile = current;
+            api = http.connect(profile);
+        }
         return fetchCatalogPage(store, *api, server, location);
     };
     if (albums.empty()) {

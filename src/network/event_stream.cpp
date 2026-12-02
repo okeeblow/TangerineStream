@@ -74,7 +74,7 @@ bool readEventStream(const std::wstring& host, INTERNET_PORT port, bool secure, 
     DWORD status = 0, size = sizeof(status);
     if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
             nullptr, &status, &size, nullptr)) throw ConnectionError("Could not read the event status.");
-    if (status == 404 || status == 405 || status == 501) return false;
+    if (status == 403 || status == 404 || status == 405 || status == 501) return false;
     if (status != 200) throw ConnectionError("The server rejected the event subscription.");
     wchar_t type[128]{};
     size = sizeof(type);
