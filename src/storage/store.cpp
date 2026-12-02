@@ -286,7 +286,7 @@ void Store::rememberBranchVisit(Id server) {
 }
 
 void Store::saveProfiles(std::vector<Server>& profiles, int rollingMiB, bool sharedRoot,
-                         const std::vector<Id>& removed) {
+                         const std::vector<Id>& removed, const LibraryPreferences* library) {
     std::scoped_lock lock(mutex_);
     Transaction transaction(db_);
     auto configured = configured_;
@@ -302,11 +302,40 @@ void Store::saveProfiles(std::vector<Server>& profiles, int rollingMiB, bool sha
     }
     setSetting("show_shared_root", sharedRoot ? "1" : "0");
     setSetting("rolling_mib", std::to_string(rollingMiB));
+    if (library) {
+        setSetting("cover_size_px", std::to_string(library->coverSize));
+        setSetting("offline_mode", library->offline ? "1" : "0");
+        for (int i = 0; i <= static_cast<int>(BrowseKind::song); ++i) {
+            const auto kind = static_cast<BrowseKind>(i);
+            auto layout = library->views.find(kind);
+            auto order = library->orders.find(kind);
+            setSetting(("library_view_" + std::to_string(i)).c_str(), layout == library->views.end() ? "" : encodeSortTags(layout->second));
+            setSetting(("browse_order_" + std::to_string(i)).c_str(), order == library->orders.end() ? "" : order->second);
+        }
+    }
     transaction.commit();
+    if (library) {
+        offline_ = library->offline;
+        if (!offline_) retryConnection_.clear();
+    }
     configured_.swap(configured);
     for (Id id : removed) retryConnection_.erase(id);
     budget_ = rollingMiB * MiB;
     for (size_t i = 0; i < ids.size(); ++i) profiles[i].id = ids[i];
+}
+
+LibraryPreferences Store::libraryPreferences() {
+    LibraryPreferences preferences;
+    preferences.offline = offlineMode();
+    preferences.coverSize = coverSize();
+    for (int i = 0; i <= static_cast<int>(BrowseKind::song); ++i) {
+        const auto kind = static_cast<BrowseKind>(i);
+        auto view = viewSettings(kind);
+        if (!view.empty()) preferences.views.emplace(kind, std::move(view));
+        auto order = browseOrder(kind);
+        if (!order.empty()) preferences.orders.emplace(kind, std::move(order));
+    }
+    return preferences;
 }
 
 int Store::rollingMiB() {

@@ -7,9 +7,11 @@
 #include "catalog/browse_sort.hpp"
 #include "catalog/collection.hpp"
 #include "library/server_icons.hpp"
+#include "library/backup_dialog.hpp"
 #include "ui/view_editor.hpp"
 #include "ui/dialog_form.hpp"
 #include "host/jump_to_file.hpp"
+#include "host/library/export_menu.hpp"
 #include "host/host_metadata.hpp"
 #include "resources/resources.h"
 #include "tangerine_product.h"
@@ -79,6 +81,7 @@ winampMediaLibraryPlugin plugin = [] {
     return descriptor;
 }();
 
+wacup::LibraryExportMenu exportMenu;
 
 // WACUP uses this flag for the checkbox on its Media Library plug-ins page.
 bool libraryDisabled = false;
@@ -992,9 +995,35 @@ struct Settings {
     HostLibrary::SkinDialogMessage skinDialogMessage = nullptr;
     std::map<std::pair<int, COLORREF>, int> serverImages{};
 
+    std::optional<LibraryPreferences> importedLibrary{};
 
     static bool emptyDraft(const Server& s) {
         return !s.id && s.name.empty() && s.url.empty() && s.user.empty() && s.password.empty();
+    }
+
+    void mergeBackup(ConnectionBackup backup) {
+        // Work on a copy so a failed or cancelled import leaves the editor intact.
+        auto merged = profiles;
+        merged.erase(std::remove_if(merged.begin(), merged.end(), emptyDraft), merged.end());
+        auto first = merged.size();
+        for (auto& incoming : backup.servers) {
+            auto match = std::find_if(merged.begin(), merged.end(), [&](const Server& local) {
+                return local.user == incoming.user && sameServerEndpoint(local.url, incoming.url, false);
+            });
+            const size_t index = static_cast<size_t>(match - merged.begin());
+            if (match == merged.end()) merged.push_back(std::move(incoming));
+            else {
+                incoming.id = match->id;
+                if (incoming.password.empty()) incoming.password = std::move(match->password);
+                *match = std::move(incoming);
+            }
+            first = std::min(first, index);
+        }
+        profiles.swap(merged);
+        selected = first < profiles.size() ? first : 0;
+        budget = backup.rollingMiB;
+        sharedRoot = backup.sharedRoot;
+        importedLibrary = std::move(backup.library);
     }
 
     bool sameAccount(Id id, const std::string& url, const std::string& user) const {
@@ -1014,6 +1043,33 @@ struct Settings {
         const UINT size = GetDlgItemInt(hwnd, IDC_BUDGET, &valid, FALSE);
         if (!valid || size > 1'048'576) throw Error("Enter a rolling cache size from 0 to 1048576 MiB.");
         budget = static_cast<int>(size);
+    }
+
+    ConnectionBackup backup(bool passwords) const {
+        ConnectionBackup backup;
+        backup.rollingMiB = budget;
+        backup.sharedRoot = sharedRoot;
+        backup.library = importedLibrary ? *importedLibrary : app->store.libraryPreferences();
+        for (auto s : profiles) {
+            if (Settings::emptyDraft(s)) continue;
+            s.url = normalizeUrl(s.url);
+            if (s.user.empty()) throw Error("Enter a username before exporting this server.");
+            for (const auto& other : backup.servers)
+                if (s.user == other.user && sameServerEndpoint(s.url, other.url, false))
+                    throw Error("This server and username occur twice in the settings.");
+            s.fillMissingName();
+            if (passwords && s.password.empty()) {
+                if (!sameAccount(s.id, s.url, s.user))
+                    throw Error("Enter the new account password before exporting a protected backup.");
+                const auto saved = app->store.server(s.id);
+                if (saved.user != s.user || !sameServerEndpoint(saved.url, s.url))
+                    throw Error("This account changed. Reopen settings before exporting its password.");
+                s.password = saved.password;
+            }
+            if (!passwords) s.password.clear();
+            backup.servers.push_back(std::move(s));
+        }
+        return backup;
     }
 
     int serverImage(HWND list, int row) {
@@ -1044,6 +1100,8 @@ struct Settings {
         const bool replacing = selected < profiles.size() && profiles[selected].id && !keep;
         const wchar_t* note = L"";
         if (replacing || !removed.empty()) note = L"Cached music and pending listens stay with their account.";
+        else if (importedLibrary) note = !keep && selected < profiles.size() && profiles[selected].password.empty()
+            ? L"Enter the password for this imported account." : L"Review the imported settings, then choose Save.";
         else if (profiles.empty()) note = L"Choose Add server to connect a library.";
         SetDlgItemTextW(hwnd, IDC_ACCOUNT_NOTE, note);
     }
@@ -1171,6 +1229,7 @@ INT_PTR CALLBACK settingsFormProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                 break;
             case IDC_UPGRADE_FAVORITES:
             case IDC_SHARED_ROOT: case IDC_FAVORITES: case IDC_ADD_SERVER: case IDC_REMOVE_SERVER:
+            case IDC_IMPORT_BACKUP: case IDC_EXPORT_BACKUP:
             case IDOK: case IDCANCEL:
                 skinWindow(control, SKINNEDWND_TYPE_BUTTON);
                 break;
@@ -1263,6 +1322,23 @@ INT_PTR CALLBACK settingsFormProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             }
             return TRUE;
         }
+        if (LOWORD(w) == IDC_IMPORT_BACKUP) {
+            if (auto backup = importConnections(GetParent(hwnd), plugin.hDllInstance, hostLibrary)) {
+                settings->read(hwnd);
+                settings->mergeBackup(std::move(*backup));
+                settings->select(hwnd, settings->selected);
+                SetDlgItemInt(hwnd, IDC_BUDGET, settings->budget, FALSE);
+            }
+            return TRUE;
+        }
+        if (LOWORD(w) == IDC_EXPORT_BACKUP) {
+            settings->read(hwnd);
+            exportConnections(GetParent(hwnd), plugin.hDllInstance, hostLibrary, [&](bool passwords) {
+                settings->readCacheBudget(hwnd);
+                return settings->backup(passwords);
+            });
+            return TRUE;
+        }
         if (LOWORD(w) == IDC_ADD_SERVER) {
             settings->read(hwnd);
             auto empty = std::find_if(settings->profiles.begin(), settings->profiles.end(), Settings::emptyDraft);
@@ -1311,8 +1387,8 @@ INT_PTR CALLBACK settingsFormProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (!SetTimer(hwnd, 1, 30, nullptr)) throw Error("Could not start saving server settings.");
         settings->saving = std::async(std::launch::async,
             [store = &app->store, profiles = std::move(updated), removed = std::move(removed),
-             budget = settings->budget, sharedRoot = settings->sharedRoot]() mutable {
-                store->saveProfiles(profiles, budget, sharedRoot, removed);
+             budget = settings->budget, sharedRoot = settings->sharedRoot, library = settings->importedLibrary]() mutable {
+                store->saveProfiles(profiles, budget, sharedRoot, removed, library ? &*library : nullptr);
                 return profiles;
             });
         settings->savedSelection = selection;
@@ -1325,9 +1401,10 @@ INT_PTR CALLBACK settingsFormProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     return TRUE;
 }
 
-void configure(HWND hwnd, Id preferred, bool add = false) {
+void configure(HWND hwnd, Id preferred, bool add = false, ConnectionBackup* imported = nullptr) {
     app->refreshInputs();
     auto settings = Settings::load();
+    if (imported) settings.mergeBackup(std::move(*imported));
     else if (add) {
         settings.selected = settings.profiles.size();
         settings.profiles.emplace_back();
@@ -3078,7 +3155,7 @@ void layoutWelcome(HWND hwnd, int width, int height) {
     const int top = showBack ? backHeight + 2 * margin : line / 4;
     const int available = std::max(1, width - 2 * inset);
     int y = top;
-    const int buttons[] = {IDC_ADD_SERVER, IDC_DISABLE_PLUGIN};
+    const int buttons[] = {IDC_IMPORT_BACKUP, IDC_ADD_SERVER, IDC_DISABLE_PLUGIN};
     int minButtonWidth = 0;
     for (int id : buttons) {
         const auto caption = dialogText(hwnd, id);
@@ -3088,8 +3165,8 @@ void layoutWelcome(HWND hwnd, int width, int height) {
     }
     const int gap = std::max(1, MulDiv(7, dpi, 96));
     const int inner = std::max(0, width - 3 * gap);
-    const bool row = inner >= 2 * minButtonWidth + gap;
-    const int rows = row ? 1 : 2;
+    const bool row = inner >= 3 * minButtonWidth + 2 * gap;
+    const int rows = row ? 1 : 3;
     const int footerBottom = height - gap - 2 * line;
     const int buttonHeight = std::min(row ? line * 7 / 2 : line * 2,
                                       std::max(0, (footerBottom - top - rows * gap) / rows));
@@ -3108,10 +3185,10 @@ void layoutWelcome(HWND hwnd, int width, int height) {
     }
     SelectObject(dc, previous);
     ReleaseDC(label, dc);
-    for (int i = 0; i < 2; ++i) {
-        const int share = std::max(0, inner - gap);
-        const int x = gap + (row ? i * gap + i * share / 2 : 0);
-        const int w = row ? (i + 1) * share / 2 - i * share / 2 : inner;
+    for (int i = 0; i < 3; ++i) {
+        const int share = std::max(0, inner - 2 * gap);
+        const int x = gap + (row ? i * gap + i * share / 3 : 0);
+        const int w = row ? (i + 1) * share / 3 - i * share / 3 : inner;
         const int buttonY = footerTop + (row ? 0 : i * (buttonHeight + gap));
         SetWindowPos(GetDlgItem(hwnd, buttons[i]), nullptr, x, buttonY, w, buttonHeight,
                      SWP_NOZORDER | SWP_NOACTIVATE |
@@ -3425,7 +3502,7 @@ LRESULT CALLBACK searchProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, D
             if (!(l & (1L << 30))) SendMessageW(browser, WM_COMMAND, IDC_BACK, 0);
             return 0;
         }
-        const bool welcomeAction = id == IDC_ADD_SERVER || id == IDC_DISABLE_PLUGIN ||
+        const bool welcomeAction = id == IDC_ADD_SERVER || id == IDC_IMPORT_BACKUP || id == IDC_DISABLE_PLUGIN ||
             (id == IDC_BACK && GetDlgItem(browser, IDC_WELCOME_TEXT));
         if (!alt && (w == VK_F2 || w == VK_F5 || (w == VK_RETURN && (id == IDC_QUERY || welcomeAction)))) {
             if (msg == WM_GETDLGCODE) return DefSubclassProc(hwnd, msg, w, l) | DLGC_WANTMESSAGE;
@@ -3445,7 +3522,7 @@ INT_PTR CALLBACK welcomeProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             skinWindow(hwnd, SKINNEDWND_TYPE_DIALOG);
             skinWindow(GetDlgItem(hwnd, IDC_WELCOME_TEXT), SKINNEDWND_TYPE_STATIC);
             skinWindow(GetDlgItem(hwnd, IDC_WELCOME_LOGIN), SKINNEDWND_TYPE_STATIC);
-            for (int id : {IDC_BACK, IDC_ADD_SERVER, IDC_DISABLE_PLUGIN}) {
+            for (int id : {IDC_BACK, IDC_IMPORT_BACKUP, IDC_ADD_SERVER, IDC_DISABLE_PLUGIN}) {
                 const auto button = GetDlgItem(hwnd, id);
                 skinWindow(button, SKINNEDWND_TYPE_BUTTON);
                 SetWindowSubclass(button, searchProc, 1, reinterpret_cast<DWORD_PTR>(hwnd));
@@ -3462,6 +3539,10 @@ INT_PTR CALLBACK welcomeProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             return TRUE;
         case WM_COMMAND:
             if (HIWORD(w) != BN_CLICKED) break;
+            if (LOWORD(w) == IDC_IMPORT_BACKUP) {
+                if (auto backup = importConnections(hwnd, plugin.hDllInstance, hostLibrary)) configure(hwnd, 0, false, &*backup);
+                return TRUE;
+            }
             if (LOWORD(w) == IDC_DISABLE_PLUGIN) {
                 if (MessageBoxW(hwnd, L"Disable Tangerine Stream? You can enable it again in Preferences under "
                                 L"Plug-ins, Media Library.", pluginName,
@@ -3846,6 +3927,7 @@ int init() {
 }
 
 void quit() {
+    exportMenu.remove();
     closingInput = true;
     { std::unique_lock lock(inputMutex); inputProfile = nullptr; }
     hostLibrary.detach();
@@ -3885,6 +3967,15 @@ INT_PTR message(int type, INT_PTR a, INT_PTR b, INT_PTR c) {
             const DWORD cursor = GetMessagePos();
             return serverContextMenu(static_cast<UINT_PTR>(a), plugin.hwndLibraryParent,
                                      {static_cast<short>(LOWORD(cursor)), static_cast<short>(HIWORD(cursor))});
+        }
+        if (type == wacup::libraryMenuBuild) {
+            exportMenu.populate(plugin.hwndWinampParent, reinterpret_cast<HMENU>(c));
+            return 0; // Let the other library plug-ins add their entries.
+        }
+        if (type == wacup::libraryMenuCommand && exportMenu.owns(a)) {
+            exportConnections(plugin.hwndLibraryParent, plugin.hDllInstance, hostLibrary,
+                              [](bool passwords) { return Settings::load().backup(passwords); });
+            return TRUE;
         }
         if (type == ML_MSG_TREE_ONCREATEVIEW) {
             const auto target = std::exchange(app->sourceTarget, 0);
