@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/model.hpp"
+#include "storage/connection_backup.hpp"
 #include <windows.h>
 #include <chrono>
 #include <filesystem>
@@ -52,7 +52,8 @@ public:
     void scheduleSoftwareCheck(const Server& account, std::int64_t nextCheckMs);
     void scheduleEventCheck(const Server& account, std::int64_t nextCheckMs);
     void saveProfiles(std::vector<Server>& profiles, int rollingMiB, bool sharedRoot,
-                      const std::vector<Id>& removed = {});
+                      const std::vector<Id>& removed = {}, const LibraryPreferences* library = nullptr);
+    LibraryPreferences libraryPreferences();
     bool sharedRoot();
     bool hasVisitedBranch(Id server);
     void rememberBranchVisit(Id server);

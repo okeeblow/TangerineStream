@@ -24,6 +24,8 @@ Open **Tangerine Stream** in the Media Library and click **Add server**. Enter y
 
 To add another server or change streaming quality, open **Preferences → Plug-ins → Media Library**, select **Tangerine Stream**, and click **Configure**. Each server appears by name in the Media Library. Check **Show shared root** to group them under **Tangerine Stream**. Each server has its own quality settings. Metered connections default to MP3 at up to 192 kbps. Unmetered connections let the server choose.
 
+Open **Library → Export → Tangerine Stream connections and settings** to back up your connections, streaming and cache preferences, and library views. You can also choose **Export** in server settings. Choose JSON for a readable file, or choose a protected backup and set a passphrase to include passwords. Open **Import** on Welcome or in server settings, review the accounts, and click **Save**. For a new account imported from JSON, enter its password before saving.
+
 ## Change the library view
 
 Click a server in the tree to browse its library. Ctrl-click another server to include it. The button beside Search shows **\<Selected\>** when you select a subset. Choose **\<All\>** there to select every server.
