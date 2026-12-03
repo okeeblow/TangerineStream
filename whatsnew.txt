@@ -1,3 +1,10 @@
+Tangerine Stream 0.70 (December 2nd, 2026):
+* J in the Media Library searches all servers, not just the playlist
+* exact title matches first in Jump To Song
+* each server gets its own branch by default
+* import and export servers and settings
+* optional password backup with a passphrase
+
 Tangerine Stream 0.69 (November 29th, 2026):
 * recheck server software every 3.33 days
 * retry failed change notifications after 3.33 days
