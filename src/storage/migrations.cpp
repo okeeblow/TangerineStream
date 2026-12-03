@@ -78,7 +78,9 @@ void migrateLibrary(sqlite3* db) {
     auto schema = version.integer(0);
     version.run();
     const auto latest = static_cast<std::int64_t>(std::size(migrations));
-    if (schema < 0 || schema > latest)
+    if (schema > latest)
+        throw NewerLibrary("A newer version of Tangerine Stream saved this library.");
+    if (schema < 0)
         throw Error("Unsupported library database version " + std::to_string(schema) +
                     ". This plug-in supports versions 0 through " + std::to_string(latest) + ".");
     if (hasColumn(db, "tracks", "duration")) {

@@ -38,10 +38,12 @@ struct CachedArtwork {
     }
 };
 
+enum class ServerRecovery { none, automatic, confirmed };
 
 class Store {
 public:
-    explicit Store(const std::filesystem::path& directory);
+    static constexpr wchar_t separateLibraryDirectory[] = L"Separate library";
+    explicit Store(const std::filesystem::path& directory, ServerRecovery recovery = ServerRecovery::none);
     ~Store();
     Store(const Store&) = delete;
     Store& operator=(const Store&) = delete;

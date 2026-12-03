@@ -93,10 +93,114 @@ std::string unprotect(const std::string& data) {
     return result;
 }
 
+bool hasColumn(sqlite3* db, const char* table, const char* column) {
+    return sqlite3_table_column_metadata(db, "main", table, column, nullptr, nullptr, nullptr,
+                                         nullptr, nullptr) == SQLITE_OK;
+}
+
+void checkListenQueue(sqlite3* source) {
+    bool recognized = false;
+    for (const auto table : {"pending_listens", "reports"}) {
+        Statement object(source, "SELECT type FROM sqlite_schema WHERE name=? COLLATE NOCASE");
+        object.bind(std::string(table));
+        if (!object.row()) continue;
+        if (object.text(0) != "table")
+            throw NewerLibrary("This version cannot check the pending listens in your original library.");
+        // Even a removed account may still have listens waiting for submission.
+        const auto sql = std::string("SELECT 1 FROM ") + table + " LIMIT 1";
+        if (Statement(source, sql.c_str()).row())
+            throw NewerLibrary("Your original library has pending listens. Reinstall the version that saved it to submit them.");
+        recognized = true;
+    }
+    if (!recognized)
+        throw NewerLibrary("This version cannot check the pending listens in your original library.");
+}
+
+void copyServerSettings(sqlite3* source, sqlite3* destination) {
+    if (!hasColumn(source, "servers", "url") || !hasColumn(source, "servers", "user") ||
+        !hasColumn(source, "servers", "password"))
+        throw NewerLibrary("This version cannot read the saved server addresses or sign-in details.");
+    if (!hasColumn(source, "servers", "configured") ||
+        Statement(source, "SELECT 1 FROM servers WHERE configured IS NULL OR configured NOT IN (0,1) LIMIT 1").row())
+        throw NewerLibrary("This version cannot tell which server accounts are enabled.");
+
+    // Project only fields this build knows. A missing optional preference takes its current default.
+    const struct { const char* name; const char* fallback; } preferences[] = {
+        {"cache_favorites", "0"}, {"unmetered_format", "'auto'"}, {"unmetered_kbps", "0"},
+        {"metered_format", "'mp3'"}, {"metered_kbps", "192"}, {"upgrade_favorites", "0"}
+    };
+    std::string values = "id,name,url,user,password,0"; // Reserved slot in the profile database.
+    for (const auto& field : preferences) {
+        values += ',';
+        values += hasColumn(source, "servers", field.name) ? field.name : field.fallback;
+    }
+    Statement accounts(source, ("SELECT " + values + " FROM servers WHERE configured=1").c_str());
+    Statement save(destination, "INSERT INTO servers(id,name,url,user,password,native,cache_favorites,unmetered_format,"
+        "unmetered_kbps,metered_format,metered_kbps,upgrade_favorites) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+    while (accounts.row()) {
+        const auto url = accounts.blob(2);
+        const auto user = accounts.blob(3);
+        const auto password = accounts.blob(4);
+        if (accounts.integer(0) <= 0 || user.empty() || user.find('\0') != user.npos || password.empty())
+            throw NewerLibrary("This version cannot read all of your server sign-in details.");
+        try { normalizeUrl(url); }
+        catch (const Error&) { throw NewerLibrary("This version cannot read a saved server address."); }
+        std::string decoded;
+        try { decoded = unprotect(password); }
+        catch (const Error&) { throw NewerLibrary("Windows could not read a saved server password."); }
+        if (decoded.empty()) throw NewerLibrary("This version cannot read a saved server password.");
+        SecureZeroMemory(decoded.data(), decoded.size());
+        save.bind(accounts.integer(0)).bind(accounts.text(1)).bind(url).bind(user).bind(password)
+            .bind(accounts.integer(5)).bind(accounts.integer(6)).bind(accounts.text(7)).bind(accounts.integer(8))
+            .bind(accounts.text(9)).bind(accounts.integer(10)).bind(accounts.integer(11)).run();
+        save.rewind();
+    }
+    if (hasColumn(source, "settings", "name") && hasColumn(source, "settings", "value")) {
+        Statement settings(source, "SELECT name,value FROM settings WHERE name IN ('offline_mode','show_shared_root') "
+            "OR (name='rolling_mib' AND CAST(value AS INTEGER) BETWEEN 0 AND 2147483647 AND CAST(CAST(value AS INTEGER) AS TEXT)=value)");
+        Statement insert(destination, "INSERT OR REPLACE INTO settings(name,value) VALUES(?,?)");
+        while (settings.row()) {
+            insert.bind(settings.text(0)).bind(settings.text(1)).run();
+            insert.rewind();
+        }
+    }
+}
+
+void recoverServerLibrary(sqlite3* source, const std::filesystem::path& directory, ServerRecovery mode) {
+    const auto target = directory / L"library.sqlite3";
+    if (std::filesystem::exists(target)) return;
+    sqlite3* db = nullptr;
+    const auto status = sqlite3_open(":memory:", &db);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> recovery(db, &sqlite3_close);
+    if (status != SQLITE_OK) databaseError(db);
+    migrateLibrary(db);
+    Transaction snapshot(source);
+    try {
+        if (mode == ServerRecovery::automatic) checkListenQueue(source);
+        copyServerSettings(source, db);
+    } catch (const NewerLibrary&) { throw; }
+    catch (const Error&) {
+        throw NewerLibrary("This version could not read the server settings or listen queue in your original library.");
+    }
+    // Publish only a complete database. The original profile lock serializes recovery attempts.
+    std::filesystem::create_directories(directory);
+    wchar_t temporary[MAX_PATH]{};
+    if (!GetTempFileNameW(directory.c_str(), L"tsr", 0, temporary))
+        throw Error("Windows could not create a temporary library for your saved servers.");
+    try {
+        Statement(db, "VACUUM INTO ?").bind(utf8(temporary)).run();
+        if (!MoveFileExW(temporary, target.c_str(), MOVEFILE_WRITE_THROUGH))
+            throw Error("Windows could not install the recovered server library.");
+    } catch (...) {
+        DeleteFileW(temporary);
+        throw;
+    }
+}
+
 } // namespace
 
-Store::Store(const std::filesystem::path& directory) : cache_(directory / L"cache") {
-    std::filesystem::create_directories(cache_);
+Store::Store(const std::filesystem::path& directory, ServerRecovery recovery) : cache_(directory / L"cache") {
+    std::filesystem::create_directories(directory);
     lockFile_ = CreateFileW((directory / L"profile.lock").c_str(), GENERIC_WRITE, 0, nullptr,
                             OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (lockFile_ == INVALID_HANDLE_VALUE)
@@ -108,9 +212,14 @@ Store::Store(const std::filesystem::path& directory) : cache_(directory / L"cach
         if (sqlite3_create_function_v2(db_, "ts_contains", 2, SQLITE_UTF16 | SQLITE_DETERMINISTIC,
                 nullptr, sqliteContains, nullptr, nullptr, nullptr) != SQLITE_OK) databaseError(db_);
         Statement(db_, "PRAGMA foreign_keys=ON").run();
-        Statement(db_, "PRAGMA journal_mode=WAL").run();
         Statement(db_, "PRAGMA synchronous=FULL").run();
-        migrateLibrary(db_);
+        try { migrateLibrary(db_); }
+        catch (const NewerLibrary&) {
+            if (recovery != ServerRecovery::none) recoverServerLibrary(db_, directory / separateLibraryDirectory, recovery);
+            throw;
+        }
+        Statement(db_, "PRAGMA journal_mode=WAL").run();
+        std::filesystem::create_directories(cache_);
         Statement accounts(db_, "SELECT id FROM servers WHERE configured=1");
         while (accounts.row()) configured_.insert(accounts.integer(0));
         auto budget = setting("rolling_mib");

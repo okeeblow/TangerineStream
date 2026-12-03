@@ -113,6 +113,14 @@ BEGIN
     PUSHBUTTON "&Disable Plugin...", IDC_DISABLE_PLUGIN, 289, 209, 136, 32
 END
 
+IDD_LIBRARY_RECOVERY DIALOGEX 0, 0, 300, 160
+STYLE DS_SETFONT | DS_CONTROL | WS_CHILD | WS_CLIPCHILDREN
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "A newer version of Tangerine Stream saved this library. Your music and settings are still here.\r\n\r\nTo open it, reinstall that version and restart the player.", IDC_RECOVERY_MESSAGE, 8, 8, 284, 64, SS_NOPREFIX
+    PUSHBUTTON "Start a &separate library...", IDC_SEPARATE_LIBRARY, 8, 78, 128, 18, BS_MULTILINE
+END
+
 #define VIEW_WIDTH 310
 #define VIEW_HEIGHT 193
 IDD_VIEW_EDITOR DIALOGEX 0, 0, VIEW_WIDTH, VIEW_HEIGHT
