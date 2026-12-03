@@ -1,3 +1,9 @@
+Tangerine Stream 0.70 (December 2nd, 2026):
+* hit J in the library to search your servers in Jump To Song, even for songs you haven't put in the playlist yet
+* Jump To Song puts exact song titles first and keeps the album matches further down
+* gave each server its own spot in the library tree by default
+* added Import and Export for server connections and settings. passwords can come along too if you put a passphrase on the backup
+
 Tangerine Stream 0.69 (November 29th, 2026):
 * re-check what software the server is running every 3.33 days
 * retry change notifications after 3.33 days too
