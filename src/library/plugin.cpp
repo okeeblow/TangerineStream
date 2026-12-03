@@ -39,6 +39,7 @@
 #include "host/host_profile.hpp"
 #include "host/host_player.hpp"
 #include "host/host_library.hpp"
+#include "storage/migrations.hpp"
 
 namespace tangerine {
 namespace {
@@ -237,8 +238,8 @@ struct SelectionJob {
 
 class App {
 public:
-    App(const std::filesystem::path& profile, api_service* services)
-        : store(profile), playback(store, profile), artwork(store, http, plugin.hwndWinampParent, services),
+    App(const std::filesystem::path& profile, api_service* services, ServerRecovery recovery = ServerRecovery::automatic)
+        : store(profile, recovery), playback(store, profile), artwork(store, http, plugin.hwndWinampParent, services),
           hostMetadata(services, store, playback, artwork) {
         try {
             refreshInputs();
@@ -431,6 +432,10 @@ private:
 };
 
 std::unique_ptr<App> app;
+std::filesystem::path separateProfile;
+std::wstring recoveryReason;
+UINT_PTR recoveryRoot = 0;
+HWND recoveryView = nullptr;
 std::shared_mutex inputMutex;
 App* inputProfile = nullptr;
 
@@ -3896,6 +3901,74 @@ void detachLibrary() {
     app.reset();
 }
 
+void layoutRecovery(HWND hwnd) {
+    RECT pane{};
+    GetClientRect(hwnd, &pane);
+    RECT units{0, 0, 8, 8};
+    MapDialogRect(hwnd, &units);
+    const int inset = units.right;
+    const HWND label = GetDlgItem(hwnd, IDC_RECOVERY_MESSAGE);
+    HDC dc = GetDC(label);
+    auto previous = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(label, WM_GETFONT, 0, 0)));
+    const int width = std::max(1L, pane.right - 2 * inset);
+    std::wstring_view remaining = recoveryReason;
+    std::wstring message;
+    while (!remaining.empty()) {
+        const auto end = remaining.find(L"\r\n");
+        message += wrapParagraph(dc, remaining.substr(0, end), inset * 33, width);
+        if (end == remaining.npos) break;
+        message += L"\r\n";
+        remaining.remove_prefix(end + 2);
+    }
+    if (dialogText(hwnd, IDC_RECOVERY_MESSAGE) != message) SetWindowTextW(label, message.c_str());
+    RECT text{0, 0, width, 0};
+    DrawTextW(dc, message.c_str(), -1, &text, DT_CALCRECT | DT_NOPREFIX);
+    MoveWindow(label, inset, units.bottom, width, text.bottom, TRUE);
+    const int y = units.bottom + text.bottom + units.bottom;
+    const int buttonWidth = std::min(width, inset * 15);
+    RECT caption{0, 0, std::max(1, buttonWidth - inset), 0};
+    DrawTextW(dc, dialogText(hwnd, IDC_SEPARATE_LIBRARY).c_str(), -1, &caption, DT_CALCRECT | DT_WORDBREAK);
+    MoveWindow(GetDlgItem(hwnd, IDC_SEPARATE_LIBRARY), inset, y, buttonWidth, caption.bottom + units.bottom, TRUE);
+    SelectObject(dc, previous);
+    ReleaseDC(label, dc);
+}
+
+INT_PTR CALLBACK recoveryProc(HWND hwnd, UINT msg, WPARAM w, LPARAM) {
+    try {
+        if (msg == WM_INITDIALOG) {
+            recoveryView = hwnd;
+            SetDlgItemTextW(hwnd, IDC_RECOVERY_MESSAGE, recoveryReason.c_str());
+            skinWindow(hwnd, SKINNEDWND_TYPE_DIALOG);
+            skinWindow(GetDlgItem(hwnd, IDC_RECOVERY_MESSAGE), SKINNEDWND_TYPE_STATIC);
+            skinWindow(GetDlgItem(hwnd, IDC_SEPARATE_LIBRARY), SKINNEDWND_TYPE_BUTTON);
+            layoutRecovery(hwnd);
+            return TRUE;
+        }
+        if (msg == WM_SIZE) layoutRecovery(hwnd);
+        if (msg == WM_DESTROY && recoveryView == hwnd) recoveryView = nullptr;
+        if (msg != WM_COMMAND || HIWORD(w) != BN_CLICKED) return FALSE;
+        if (LOWORD(w) == IDC_SEPARATE_LIBRARY && !app) {
+            if (MessageBoxW(hwnd, L"Start a separate library with this version of Tangerine Stream?\n\n"
+                            L"Tangerine Stream will try to copy your server settings. If it can't, you'll need to add your servers again. "
+                            L"Offline music and pending listens stay in your original library.", pluginName,
+                            MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) return TRUE;
+            auto services = hostApiServices(plugin.hwndWinampParent);
+            try { app = std::make_unique<App>(separateProfile.parent_path(), services, ServerRecovery::confirmed); }
+            catch (const NewerLibrary&) { app = std::make_unique<App>(separateProfile, services); }
+            try { attachLibrary(); }
+            catch (...) {
+                detachLibrary();
+                throw;
+            }
+            const auto previous = std::exchange(recoveryRoot, 0);
+            selectSources(BrowseKind::albums, {});
+            hostLibrary.remove(previous);
+            return TRUE;
+        }
+    } catch (const std::exception& error) { showError(hwnd, error); }
+    return FALSE;
+}
+
 int init() {
     try {
         libraryDisabled = GetPrivateProfileIntW(L"Plugins", L"ml_tangerinestream.dll", 0, pluginProfile().c_str()) != 0;
@@ -3908,8 +3981,21 @@ int init() {
         const auto settings = settingsDirectory(plugin.hwndWinampParent);
         if (settings.empty()) throw Error("The player did not provide its profile directory.");
         auto profile = settings / L"Plugins" / pluginName;
-        app = std::make_unique<App>(profile, hostApiServices(plugin.hwndWinampParent));
-        attachLibrary();
+        for (;;) {
+            try {
+                app = std::make_unique<App>(profile, hostApiServices(plugin.hwndWinampParent));
+                break;
+            } catch (const NewerLibrary& reason) {
+                profile /= Store::separateLibraryDirectory;
+                if (!std::filesystem::exists(profile / L"library.sqlite3")) {
+                    separateProfile = profile;
+                    recoveryReason = L"A newer version of Tangerine Stream saved this library.\r\n\r\n" + wide(reason.what());
+                    break;
+                }
+            }
+        }
+        if (app) attachLibrary();
+        else recoveryRoot = addTreeItem(pluginName, pluginName, 0, false, IDB_NAV_WELCOME);
         setDefaultPluginDescription(settings, L"library", L"ml_tangerinestream.dll",
                                     L"Navidrome and OpenSubsonic browsing by COOLTRAINER");
         return 0;
@@ -3920,6 +4006,7 @@ int init() {
         } else if (app) {
             for (const auto& branch : app->serverBranches) hostLibrary.remove(branch.treeItem);
         }
+        if (recoveryRoot) hostLibrary.remove(recoveryRoot);
         quit();
         showError(plugin.hwndLibraryParent, error);
         return 1;
@@ -3930,6 +4017,10 @@ void quit() {
     exportMenu.remove();
     closingInput = true;
     { std::unique_lock lock(inputMutex); inputProfile = nullptr; }
+    if (recoveryView) DestroyWindow(recoveryView);
+    recoveryRoot = 0;
+    separateProfile.clear();
+    recoveryReason.clear();
     hostLibrary.detach();
     if (app) detachLibrary();
 }
@@ -3943,6 +4034,13 @@ INT_PTR message(int type, INT_PTR a, INT_PTR b, INT_PTR c) {
                     setLibraryDisabled(false);
                     init();
                 }
+                return TRUE;
+            }
+            if (recoveryRoot && type == ML_MSG_TREE_ONCREATEVIEW && static_cast<UINT_PTR>(a) == recoveryRoot)
+                return reinterpret_cast<INT_PTR>(CreateDialogParamW(plugin.hDllInstance,
+                    MAKEINTRESOURCEW(IDD_LIBRARY_RECOVERY), reinterpret_cast<HWND>(b), recoveryProc, 0));
+            if (recoveryRoot && type == ML_MSG_CONFIG) {
+                hostLibrary.select(recoveryRoot);
                 return TRUE;
             }
             return 0;
