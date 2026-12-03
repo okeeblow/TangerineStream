@@ -131,6 +131,7 @@ elseif(MSVC)
 endif()
 
 set_property(SOURCE src/resources/input.rc src/resources/plugin.rc APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/resources.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/tangerine.ico"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/tangerine_product.h")
 file(GLOB_RECURSE navigation_icons CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/navigation/*.png")
@@ -151,7 +152,7 @@ add_wacup_plugin(ml_tangerinestream
     src/library/plugin.cpp src/library/library_view.cpp src/library/server_icons.cpp
     src/ui/list_scroll.cpp src/ui/split_pane_preview.cpp src/ui/view_editor.cpp
     src/playback/playback.cpp src/media/artwork.cpp
-    src/host/jump_to_file.cpp src/host/host_metadata.cpp ${host_player_sources} src/host/host_library.cpp
+    src/host/jump_to_file.cpp src/host/host_metadata.cpp ${host_player_sources} src/host/host_library.cpp src/host/navigation_tree.cpp
     src/host/compat/winamp-2.9x/library.cpp src/host/compat/winamp-2.9x/skin.cpp src/resources/plugin.rc)
 # The 5.666 package omits the Wasabi service headers.
 foreach(target IN ITEMS in_tangerinestream ml_tangerinestream)

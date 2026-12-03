@@ -38,6 +38,7 @@ struct CachedArtwork {
     }
 };
 
+
 class Store {
 public:
     explicit Store(const std::filesystem::path& directory);
@@ -50,9 +51,11 @@ public:
     bool rememberServerSoftware(const Server& account, const std::string& softwareType);
     void scheduleSoftwareCheck(const Server& account, std::int64_t nextCheckMs);
     void scheduleEventCheck(const Server& account, std::int64_t nextCheckMs);
-    void saveProfiles(std::vector<Server>& profiles, int rollingMiB, bool unified,
+    void saveProfiles(std::vector<Server>& profiles, int rollingMiB, bool sharedRoot,
                       const std::vector<Id>& removed = {});
-    bool unifiedTree();
+    bool sharedRoot();
+    bool hasVisitedBranch(Id server);
+    void rememberBranchVisit(Id server);
     int rollingMiB();
     std::string playbackSecret();
     int playbackPort();

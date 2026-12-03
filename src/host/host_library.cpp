@@ -4,7 +4,7 @@
 #include <Winamp/wa_dlg.h>
 
 namespace tangerine {
-void HostLibrary::attach(HWND library, HWND player, bool unicodePlaylist, HINSTANCE module) {
+void HostLibrary::attach(HWND library, HWND player, bool unicodePlaylist, HINSTANCE module, BranchClickHandler onBranchClick) {
     module_ = module;
     navigationImages_.clear();
     library_ = library;
@@ -14,7 +14,26 @@ void HostLibrary::attach(HWND library, HWND player, bool unicodePlaylist, HINSTA
     // every optional query, including GETHWND. Retain its established API path.
     const auto version = SendMessageW(player, WM_WA_IPC, 0, IPC_GETVERSION);
     nativeNavigation_ = version >= 0x5050 || (IsWindow(navigation) && (navigation == library || IsChild(library, navigation)));
+    onBranchClick_ = onBranchClick;
+    auto parent = IsChild(library, navigation) ? GetParent(navigation) : library;
+    if (SetWindowSubclass(parent, disclosureProc, reinterpret_cast<UINT_PTR>(this), reinterpret_cast<DWORD_PTR>(this))) {
+        notificationWindow_ = parent;
+        bindNavigationTree(IsChild(parent, navigation) ? navigation : FindWindowExW(parent, nullptr, WC_TREEVIEWW, nullptr));
+    }
     legacy_.attach(library, player);
+}
+
+void HostLibrary::detach() {
+    if (tree_) RemoveWindowSubclass(tree_, navigationInputProc, reinterpret_cast<UINT_PTR>(this));
+    if (notificationWindow_) RemoveWindowSubclass(notificationWindow_, disclosureProc, reinterpret_cast<UINT_PTR>(this));
+    tree_ = nullptr;
+    notificationWindow_ = nullptr;
+    pendingClick_ = {};
+    onBranchClick_ = nullptr;
+    highlightedRows_.clear();
+    highlightParams_.clear();
+    highlightGroup_ = 0;
+    previousSelections_.clear();
 }
 
 LRESULT HostLibrary::send(UINT command, WPARAM value) const {
@@ -52,7 +71,7 @@ UINT_PTR HostLibrary::insert(std::wstring label, std::wstring invariant, UINT_PT
         item.pszInvariant = invariant.data();
         item.styleMask = NIS_HASCHILDREN | NIS_DEFAULTIMAGE;
         item.style = NIS_DEFAULTIMAGE | (branch ? NIS_HASCHILDREN : 0);
-        const int image = iconResource ? navigationImage(iconResource) : -1;
+        const int image = iconResource && !branch ? navigationImage(iconResource) : -1;
         if (image >= 0) {
             item.style &= ~NIS_DEFAULTIMAGE;
             item.mask |= NIMF_IMAGE | NIMF_IMAGESEL;
@@ -78,23 +97,6 @@ COLORREF HostLibrary::listTextColor(HWND list, int row) const {
     }
     if (!selected) return ListView_GetTextColor(list);
     return GetSysColor(active ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT);
-}
-
-bool HostLibrary::setNavigationImage(UINT_PTR id, int iconResource) {
-    if (!nativeNavigation_) return false;
-    NAVITEM item{};
-    item.cbSize = sizeof(item);
-    item.hItem = MLNavCtrl_FindItemById(library_, id);
-    if (!item.hItem) return false;
-    const int image = navigationImage(iconResource);
-    if (image < 0) return false;
-    item.mask = NIMF_IMAGE | NIMF_IMAGESEL | NIMF_STYLE;
-    item.styleMask = NIS_DEFAULTIMAGE;
-    item.iImage = item.iSelectedImage = image;
-    if (!MLNavItem_SetInfo(library_, &item)) return false;
-    NAVITEMINAVLIDATE redraw{item.hItem, nullptr, FALSE};
-    MLNavItem_Invalidate(library_, &redraw);
-    return true;
 }
 
 UINT_PTR HostLibrary::selection() const {
@@ -133,6 +135,11 @@ void HostLibrary::clearChildren(UINT_PTR parent) {
             if (send(ML_IPC_TREEITEM_GETCHILD, handle) == child) throw Error("The player could not refresh the library tree.");
         }
     } else legacy_.clearChildren(parent);
+}
+
+HostLibrary::SkinDialogMessage HostLibrary::dialogColors() const {
+    const auto address = send(ML_IPC_SKIN_WADLG_GETFUNC, 2);
+    return static_cast<UINT_PTR>(address) > 1 ? reinterpret_cast<SkinDialogMessage>(address) : nullptr;
 }
 
 bool HostLibrary::skin(HWND control, UINT type, UINT style) const {
