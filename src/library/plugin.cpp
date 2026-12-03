@@ -8,6 +8,7 @@
 #include "catalog/collection.hpp"
 #include "library/server_icons.hpp"
 #include "ui/view_editor.hpp"
+#include "ui/dialog_form.hpp"
 #include "host/jump_to_file.hpp"
 #include "host/host_metadata.hpp"
 #include "resources/resources.h"
@@ -78,6 +79,22 @@ winampMediaLibraryPlugin plugin = [] {
     return descriptor;
 }();
 
+
+// WACUP uses this flag for the checkbox on its Media Library plug-ins page.
+bool libraryDisabled = false;
+auto pluginProfile() {
+    const auto profile = settingsDirectory(plugin.hwndWinampParent);
+    if (profile.empty()) throw Error("The player did not provide its profile directory.");
+    return profile / L"profile.ini";
+}
+
+void setLibraryDisabled(bool disabled) {
+    if (!WritePrivateProfileStringW(L"Plugins", L"ml_tangerinestream.dll", disabled ? L"1" : nullptr,
+                                    pluginProfile().c_str()))
+        throw Error("Windows could not change the Media Library plug-in setting.");
+    libraryDisabled = disabled;
+}
+
 InputExtensions enabledExtensions() {
     return hostPlayer.inputExtensions();
 }
@@ -135,12 +152,12 @@ struct Navigation {
     BrowseKind category;
     Id server;
     bool branch;
+    bool revealOnFirstClick = false;
 };
 
 struct ServerBranch {
     Id server;
     std::string name;
-    int iconResource;
     UINT_PTR treeItem = 0;
 };
 
@@ -353,7 +370,14 @@ public:
     HWND activeView = nullptr;
     HWND settingsForm = nullptr;
     Id selectedServer = 0;
-    Id filterServer = 0;
+    // An empty set follows all configured servers, including accounts added later.
+    std::set<Id> sourceServers;
+    bool includesServer(Id id) const { return sourceServers.empty() || sourceServers.count(id); }
+    size_t sourceCount() const { return sourceServers.empty() ? serverBranches.size() : sourceServers.size(); }
+    UINT_PTR sourceTarget = 0;
+    BrowseKind sourceCategory = BrowseKind::albums;
+    std::wstring sourceQuery;
+    std::optional<std::pair<DWORD, DWORD>> sourceQuerySelection;
     UINT_PTR treeId = 0;
     std::map<UINT_PTR, Navigation> navigation;
     std::vector<ServerBranch> serverBranches;
@@ -894,7 +918,7 @@ bool supplyMetadata(LPARAM command, WPARAM data) {
 }
 
 void refreshNavigation();
-void selectCategory(BrowseKind category, Id server);
+void selectSources(BrowseKind category, std::set<Id> servers, Id preferred = 0);
 constexpr UINT allServersCommand = 2000;
 constexpr int sortCommand = 1500;
 constexpr int directionCommand = 1499;
@@ -904,7 +928,7 @@ constexpr int coverSizes[] = {0, 100, 200, 300, 400, 600}; // 0 follows display 
 LRESULT CALLBACK playerProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
     if (app && msg && (msg == app->navigationChanged || msg == app->serverSoftwareChanged)) {
         try {
-            if (app->treeId) refreshNavigation();
+            if (msg == app->navigationChanged) refreshNavigation();
             if (msg == app->serverSoftwareChanged) {
                 app->catalog.configure();
                 if (app->settingsForm) SendMessageW(app->settingsForm, msg, 0, 0);
@@ -958,20 +982,38 @@ struct Settings {
     std::vector<Server> profiles;
     size_t selected;
     int budget;
-    bool unified;
+    bool sharedRoot;
     InputExtensions inputs;
     bool loadingForm = false;
     std::map<Id, Server> savedAccounts{};
     std::vector<Id> removed{};
     std::future<std::vector<Server>> saving{};
     size_t savedSelection = 0;
-    INT_PTR (__cdecl *skinDialogMessage)(HWND, UINT, WPARAM, LPARAM) = nullptr;
+    HostLibrary::SkinDialogMessage skinDialogMessage = nullptr;
     std::map<std::pair<int, COLORREF>, int> serverImages{};
+
+
+    static bool emptyDraft(const Server& s) {
+        return !s.id && s.name.empty() && s.url.empty() && s.user.empty() && s.password.empty();
+    }
 
     bool sameAccount(Id id, const std::string& url, const std::string& user) const {
         if (!id) return false;
         const auto& saved = savedAccounts.at(id);
         return saved.user == user && sameServerEndpoint(saved.url, url);
+    }
+
+    static Settings load() {
+        Settings settings{app->store.servers(), 0, app->store.rollingMiB(), app->store.sharedRoot(), app->inputs()};
+        for (const auto& s : settings.profiles) settings.savedAccounts.emplace(s.id, s);
+        return settings;
+    }
+
+    void readCacheBudget(HWND hwnd) {
+        BOOL valid = FALSE;
+        const UINT size = GetDlgItemInt(hwnd, IDC_BUDGET, &valid, FALSE);
+        if (!valid || size > 1'048'576) throw Error("Enter a rolling cache size from 0 to 1048576 MiB.");
+        budget = static_cast<int>(size);
     }
 
     int serverImage(HWND list, int row) {
@@ -1037,20 +1079,6 @@ struct Settings {
         EnableWindow(GetDlgItem(hwnd, IDC_UPGRADE_FAVORITES), IsDlgButtonChecked(hwnd, IDC_FAVORITES) == BST_CHECKED);
     }
 
-    void updateTreeOption(HWND hwnd) const {
-        size_t defined = 0;
-        for (size_t i = 0; i < profiles.size(); ++i) {
-            const auto& s = profiles[i];
-            const bool filled = i == selected ?
-                GetWindowTextLengthW(GetDlgItem(hwnd, IDC_URL)) && GetWindowTextLengthW(GetDlgItem(hwnd, IDC_USERNAME)) &&
-                    GetWindowTextLengthW(GetDlgItem(hwnd, IDC_PASSWORD)) :
-                !s.url.empty() && !s.user.empty() && !s.password.empty();
-            if (s.id || filled) ++defined;
-        }
-        CheckDlgButton(hwnd, IDC_UNIFIED, (defined <= 1 || unified) ? BST_CHECKED : BST_UNCHECKED);
-        EnableWindow(GetDlgItem(hwnd, IDC_UNIFIED), defined > 1);
-    }
-
     void read(HWND hwnd) {
         if (profiles.empty()) return;
         auto& s = profiles.at(selected);
@@ -1106,7 +1134,7 @@ struct Settings {
             for (int id : {IDC_METERED_RATE, IDC_UNMETERED_RATE, IDC_UPGRADE_FAVORITES})
                 EnableWindow(GetDlgItem(hwnd, id), FALSE);
         loadingForm = false;
-        updateTreeOption(hwnd);
+        CheckDlgButton(hwnd, IDC_SHARED_ROOT, sharedRoot ? BST_CHECKED : BST_UNCHECKED);
     }
 };
 
@@ -1116,9 +1144,7 @@ INT_PTR CALLBACK settingsFormProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         settings = reinterpret_cast<Settings*>(l);
         SetWindowLongPtrW(hwnd, DWLP_USER, l);
         app->settingsForm = hwnd;
-        const auto skinMessage = library(ML_IPC_SKIN_WADLG_GETFUNC, 2);
-        if (static_cast<UINT_PTR>(skinMessage) > 1)
-            settings->skinDialogMessage = reinterpret_cast<decltype(settings->skinDialogMessage)>(skinMessage);
+        settings->skinDialogMessage = hostLibrary.dialogColors();
         skinWindow(hwnd, SKINNEDWND_TYPE_DIALOG);
         for (HWND control = GetWindow(hwnd, GW_CHILD); control; control = GetWindow(control, GW_HWNDNEXT)) {
             switch (GetDlgCtrlID(control)) {
@@ -1144,7 +1170,7 @@ INT_PTR CALLBACK settingsFormProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                 skinWindow(control, SKINNEDWND_TYPE_WINDOW);
                 break;
             case IDC_UPGRADE_FAVORITES:
-            case IDC_UNIFIED: case IDC_FAVORITES: case IDC_ADD_SERVER: case IDC_REMOVE_SERVER:
+            case IDC_SHARED_ROOT: case IDC_FAVORITES: case IDC_ADD_SERVER: case IDC_REMOVE_SERVER:
             case IDOK: case IDCANCEL:
                 skinWindow(control, SKINNEDWND_TYPE_BUTTON);
                 break;
@@ -1221,8 +1247,8 @@ INT_PTR CALLBACK settingsFormProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             settings->enableQualityFields(hwnd);
             return TRUE;
         }
-        if (LOWORD(w) == IDC_UNIFIED && HIWORD(w) == BN_CLICKED) {
-            settings->unified = IsDlgButtonChecked(hwnd, IDC_UNIFIED) == BST_CHECKED;
+        if (LOWORD(w) == IDC_SHARED_ROOT && HIWORD(w) == BN_CLICKED) {
+            settings->sharedRoot = IsDlgButtonChecked(hwnd, IDC_SHARED_ROOT) == BST_CHECKED;
             return TRUE;
         }
         if (!settings->loadingForm && HIWORD(w) == EN_CHANGE &&
@@ -1235,14 +1261,11 @@ INT_PTR CALLBACK settingsFormProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                 const int row = static_cast<int>(settings->selected);
                 ListView_RedrawItems(GetDlgItem(hwnd, IDC_SERVERS), row, row);
             }
-            settings->updateTreeOption(hwnd);
             return TRUE;
         }
         if (LOWORD(w) == IDC_ADD_SERVER) {
             settings->read(hwnd);
-            auto empty = std::find_if(settings->profiles.begin(), settings->profiles.end(), [](const Server& s) {
-                return !s.id && s.url.empty() && s.user.empty() && s.name.empty() && s.password.empty();
-            });
+            auto empty = std::find_if(settings->profiles.begin(), settings->profiles.end(), Settings::emptyDraft);
             auto index = static_cast<size_t>(empty - settings->profiles.begin());
             if (empty == settings->profiles.end()) settings->profiles.emplace_back();
             settings->select(hwnd, index);
@@ -1266,7 +1289,7 @@ INT_PTR CALLBACK settingsFormProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         std::set<std::pair<std::string, std::string>> accounts;
         for (size_t i = 0; i < settings->profiles.size(); ++i) {
             auto s = settings->profiles[i];
-            if (!s.id && s.name.empty() && s.url.empty() && s.user.empty() && s.password.empty()) continue;
+            if (Settings::emptyDraft(s)) continue;
             try {
                 s.url = normalizeUrl(s.url);
                 if (s.id && !settings->sameAccount(s.id, s.url, s.user)) {
@@ -1280,18 +1303,16 @@ INT_PTR CALLBACK settingsFormProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                 settings->select(hwnd, i);
                 throw;
             }
-            if (s.name.empty()) s.name = s.user + " @ " + s.url;
+            s.fillMissingName();
             if (i == settings->selected) selection = updated.size();
             updated.push_back(std::move(s));
         }
-        BOOL valid = FALSE;
-        auto budget = GetDlgItemInt(hwnd, IDC_BUDGET, &valid, FALSE);
-        if (!valid || budget > 1'048'576) throw Error("Enter a rolling cache size from 0 to 1048576 MiB.");
+        settings->readCacheBudget(hwnd);
         if (!SetTimer(hwnd, 1, 30, nullptr)) throw Error("Could not start saving server settings.");
         settings->saving = std::async(std::launch::async,
             [store = &app->store, profiles = std::move(updated), removed = std::move(removed),
-             budget, unified = settings->unified]() mutable {
-                store->saveProfiles(profiles, static_cast<int>(budget), unified, removed);
+             budget = settings->budget, sharedRoot = settings->sharedRoot]() mutable {
+                store->saveProfiles(profiles, budget, sharedRoot, removed);
                 return profiles;
             });
         settings->savedSelection = selection;
@@ -1304,43 +1325,43 @@ INT_PTR CALLBACK settingsFormProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     return TRUE;
 }
 
-INT_PTR CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
-    // The ML dialog skin draws control borders relative to a borderless library view.
-    // Keep the modal caption on the outer window and skin its child form.
-    if (msg == WM_INITDIALOG) {
-        HWND form = CreateDialogParamW(plugin.hDllInstance, MAKEINTRESOURCEW(IDD_SERVER_FORM),
-                                       hwnd, settingsFormProc, l);
-        if (!form) { EndDialog(hwnd, -1); return TRUE; }
-        SetWindowLongPtrW(hwnd, DWLP_USER, reinterpret_cast<LONG_PTR>(form));
-        return TRUE;
-    }
-    if (msg == WM_CLOSE || (msg == WM_COMMAND && (LOWORD(w) == IDOK || LOWORD(w) == IDCANCEL))) {
-        auto form = reinterpret_cast<HWND>(GetWindowLongPtrW(hwnd, DWLP_USER));
-        if (form) return SendMessageW(form, WM_COMMAND, msg == WM_CLOSE ? IDCANCEL : w, l);
-    }
-    return FALSE;
-}
-
 void configure(HWND hwnd, Id preferred, bool add = false) {
     app->refreshInputs();
-    Settings settings{app->store.servers(), 0, app->store.rollingMiB(), app->store.unifiedTree(), app->inputs()};
-    for (const auto& s : settings.profiles) settings.savedAccounts.emplace(s.id, s);
-    if (add) {
+    auto settings = Settings::load();
+    else if (add) {
         settings.selected = settings.profiles.size();
         settings.profiles.emplace_back();
     } else {
         for (size_t i = 0; i < settings.profiles.size(); ++i)
             if (settings.profiles[i].id == preferred) settings.selected = i;
     }
-    if (DialogBoxParamW(plugin.hDllInstance, MAKEINTRESOURCEW(IDD_SERVER), hwnd, settingsProc,
-                        reinterpret_cast<LPARAM>(&settings)) == IDOK) {
+    if (showDialogForm(hwnd, IDD_SERVER, {plugin.hDllInstance, IDD_SERVER_FORM, settingsFormProc,
+                                         reinterpret_cast<LPARAM>(&settings)}) == IDOK) {
         app->selectedServer = settings.profiles.empty() ? 0 : settings.profiles[settings.selected].id;
-        if (app->filterServer && std::none_of(settings.profiles.begin(), settings.profiles.end(),
-                [](const Server& s) { return s.id == app->filterServer; }))
-            app->filterServer = app->selectedServer;
         app->wakeMaintenance(true);
         PostMessageW(plugin.hwndWinampParent, app->navigationChanged, 0, 0);
     }
+}
+
+bool serverContextMenu(UINT_PTR treeId, HWND owner, POINT position) {
+    const auto node = app->navigation.find(treeId);
+    if (node == app->navigation.end() || !node->second.branch || !node->second.server) return false;
+    const Id server = node->second.server;
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return false;
+    AppendMenuW(menu, MF_STRING, IDC_SERVER_SETTINGS, L"Server &Settings...");
+    MLSKINNEDPOPUP popup{};
+    popup.cbSize = sizeof(popup);
+    popup.hmenu = menu;
+    popup.hwnd = owner;
+    popup.fuFlags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
+    popup.x = position.x;
+    popup.y = position.y;
+    popup.skinStyle = SMS_USESKINFONT;
+    const UINT chosen = hostLibrary.popup(popup);
+    DestroyMenu(menu);
+    if (chosen == IDC_SERVER_SETTINGS && app) configure(owner, server);
+    return true;
 }
 
 constexpr wchar_t listSkinProc[] = TS_PRODUCT_NAME_W L".ListSkinProc";
@@ -1368,7 +1389,7 @@ INT_PTR CALLBACK welcomeProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l);
 class View {
 public:
     View(HWND window, const Navigation& node)
-        : hwnd(window), list(GetDlgItem(hwnd, IDC_TRACKS)), category(node.category), location(categoryLocation(category)), treeServer(node.server) {
+        : hwnd(window), list(GetDlgItem(hwnd, IDC_TRACKS)), category(node.category), location(categoryLocation(category)) {
         skinWindow(hwnd, SKINNEDWND_TYPE_DIALOG);
         for (int id : {IDC_TRACKS, IDC_DETAIL_TILES}) {
             auto control = GetDlgItem(hwnd, id);
@@ -1411,8 +1432,6 @@ public:
             tool.lpszText = const_cast<wchar_t*>(L"View options (F2 to edit)");
             SendMessageW(tip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
         }
-        preferredCoverSize = app->store.coverSize();
-        tileSize = preferredCoverSize ? preferredCoverSize : automaticCoverSize();
         SendDlgItemMessageW(hwnd, IDC_QUERY, EM_SETLIMITTEXT, 256, 0);
     }
     ~View() {
@@ -1448,7 +1467,7 @@ public:
     void updateArtworkViewport(bool coversChanged = false);
     void fillTiles();
     void readList(std::optional<ViewOptions> layout = {});
-    void searchChanged() { if (query != getText(hwnd, IDC_QUERY)) startSearch(); }
+    void searchChanged();
     void display(NMLVDISPINFOW& display);
     void activate(int index);
     void command(int id, int notification);
@@ -1513,9 +1532,7 @@ private:
     std::wstring selectionSummary;
     std::string message;
     std::vector<LRESULT> legacySkins;
-    HWND welcomePane = nullptr;
     HWND tip = nullptr;
-    const Id treeServer;
     Id currentServer = 0;
     int tileSize = 160;
     int preferredCoverSize = 0;
@@ -1645,29 +1662,11 @@ const Server* View::selected() const {
 }
 
 void View::populateServers() {
-    const bool wasWelcome = servers.empty();
-    const bool hadFocus = IsChild(hwnd, GetFocus());
+    preferredCoverSize = app->store.coverSize();
+    tileSize = preferredCoverSize ? preferredCoverSize : automaticCoverSize();
     servers = app->store.servers();
-    if (servers.empty()) {
-        KillTimer(hwnd, viewTimer);
-        for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
-            if (child != welcomePane) ShowWindow(child, SW_HIDE);
-        if (!welcomePane) {
-            welcomePane = CreateDialogW(plugin.hDllInstance, MAKEINTRESOURCEW(IDD_LIBRARY_WELCOME), hwnd, welcomeProc);
-            if (!welcomePane) throw Error("Could not open the library welcome screen.");
-        }
-    } else {
-        if (welcomePane) {
-            DestroyWindow(welcomePane);
-            welcomePane = nullptr;
-        }
-        SetTimer(hwnd, viewTimer, 2000, nullptr);
-    }
-    currentServer = treeServer ? treeServer : app->selectedServer;
-    if (!selected()) currentServer = servers.empty() ? 0 : servers.front().id;
+    SetTimer(hwnd, viewTimer, 2000, nullptr);
     resetLocation();
-    if (hadFocus && wasWelcome != servers.empty())
-        SetFocus(welcomePane ? GetDlgItem(welcomePane, IDC_ADD_SERVER) : list);
 }
 
 void View::resetLocation() {
@@ -1699,27 +1698,33 @@ void View::resetContent() {
     items.clear();
     tracks.clear();
     resetImages();
-    if (servers.empty()) {
-        RECT bounds{};
-        GetClientRect(hwnd, &bounds);
-        layout(bounds.right, bounds.bottom);
-        return;
-    }
+    if (servers.empty()) return;
     options = readViewOptions(location.kind, app->store.viewSettings(location.kind), app->store.textCatalog());
     auto saved = sourceKind() == location.kind ? app->store.browseOrder(location.kind) : options.trackSort;
     order = savedSort(sourceKind(), saved, defaultSort(location.kind, trackView(sourceKind())));
     order.shuffleSeed = shuffleSeed;
     descending = order.descending;
-    const Id scope = location.server ? location.server : (treeServer ? treeServer : app->filterServer);
-    if (scope) currentServer = scope;
-    else if (!servers.empty()) currentServer = servers.front().id;
     for (const auto& server : servers) {
-        if (!scope || server.id == scope)
+        if (app->includesServer(server.id) && (!location.server || location.server == server.id))
             sources.push_back({server.id});
     }
+    currentServer = sources.empty() ? 0 : sources.front().server;
     changePresentation();
     updateButtons();
     updateStatus();
+}
+
+void View::searchChanged() {
+    const auto text = getText(hwnd, IDC_QUERY);
+    if (query == text) return;
+    const auto caret = app->navigation.find(hostLibrary.selection());
+    if (!text.empty() && history.empty() && sources.size() == 1 &&
+        caret != app->navigation.end() && caret->second.branch) {
+        // Searching from the single-server landing view now selects its category.
+        selectSources(category, app->sourceServers);
+        return;
+    }
+    startSearch();
 }
 
 void View::startSearch() {
@@ -2380,10 +2385,9 @@ void View::changePresentation() {
         ShowWindow(list, SW_SHOWNA);
     }
     SetDlgItemTextW(hwnd, IDC_SORT_MENU, order.label);
-    const Id filter = treeServer ? treeServer : app->filterServer;
-    const auto source = std::find_if(servers.begin(), servers.end(),
-        [filter](const Server& profile) { return profile.id == filter; });
-    std::wstring caption = source == servers.end() ? L"<All>" : wide(source->name);
+    std::wstring caption = L"<All>";
+    if (app->sourceServers.size() == 1 && selected()) caption = wide(selected()->name);
+    else if (!app->sourceServers.empty()) caption = L"<Selected>";
     for (size_t pos = 0; (pos = caption.find(L'&', pos)) != caption.npos; pos += 2)
         caption.insert(pos, 1, L'&');
     SetDlgItemTextW(hwnd, IDC_SOURCE_MENU, caption.c_str());
@@ -2497,7 +2501,10 @@ void View::activate(int index) {
 }
 
 void View::back() {
-    if (history.empty()) return;
+    if (history.empty()) {
+        hostLibrary.goBack();
+        return;
+    }
     auto outer = std::move(history.back());
     history.pop_back();
     location = std::move(outer.location);
@@ -2809,13 +2816,12 @@ void View::popup(int button) {
         AppendMenuW(menu, MF_STRING | (app->store.offlineMode() ? MF_CHECKED : 0), IDC_OFFLINE, L"Work offline");
         if (!hostLibrary.nativeControls()) option(IDC_SERVER_SETTINGS, L"Server settings...");
     } else {
-        const Id filter = treeServer ? treeServer : app->filterServer;
-        AppendMenuW(menu, MF_STRING | (!filter ? MF_CHECKED : 0), allServersCommand, L"<All>");
+        AppendMenuW(menu, MF_STRING | (app->sourceServers.empty() ? MF_CHECKED : 0), allServersCommand, L"<All>");
         for (size_t i = 0; i < servers.size(); ++i) {
             auto label = wide(servers[i].name);
             for (size_t pos = 0; (pos = label.find(L'&', pos)) != label.npos; pos += 2)
                 label.insert(pos, 1, L'&');
-            AppendMenuW(menu, MF_STRING | (filter == servers[i].id ? MF_CHECKED : 0),
+            AppendMenuW(menu, MF_STRING | (app->sourceServers.count(servers[i].id) ? MF_CHECKED : 0),
                         allServersCommand + 1 + i, label.c_str());
         }
     }
@@ -2837,13 +2843,11 @@ void View::popup(int button) {
 
 void View::command(int id, int notification) {
     if (id == IDC_SERVER_SETTINGS) { configure(hwnd, app->selectedServer); return; }
-    if (servers.empty()) {
-        if (id == IDC_ADD_SERVER) configure(hwnd, 0, true);
-        return;
-    }
+    if (servers.empty()) return;
     if (id >= static_cast<int>(allServersCommand)) {
         const auto index = static_cast<size_t>(id - allServersCommand);
-        if (index <= servers.size()) selectCategory(category, index ? servers[index - 1].id : 0);
+        if (!index) selectSources(category, {});
+        else if (index <= servers.size()) selectSources(category, {servers[index - 1].id});
         return;
     }
     const auto& choices = sortChoices(sourceKind());
@@ -2863,7 +2867,7 @@ void View::command(int id, int notification) {
         if (notification == EN_CHANGE) SetTimer(hwnd, searchTimer, 300, nullptr);
         break;
     case IDC_SEARCH: {
-        if (query != getText(hwnd, IDC_QUERY)) { startSearch(); break; }
+        if (query != getText(hwnd, IDC_QUERY)) { searchChanged(); break; }
         auto request = location;
         request.kind = sourceKind();
         for (const auto& source : sources) app->catalog.request(source.server, request, true);
@@ -3000,40 +3004,124 @@ void View::finishDividerDrag() {
     panePreview.close();
 }
 
+// Wrap with the skin font. Explicit line breaks keep the static control's paint and measured height in sync.
+std::wstring wrapParagraph(HDC dc, std::wstring_view paragraph, int preferredWidth, int availableWidth) {
+    if (paragraph.empty()) return {};
+    TEXTMETRICW font{};
+    GetTextMetricsW(dc, &font);
+    const int em = std::max(1L, font.tmHeight - font.tmInternalLeading);
+    const int width = std::max(1, std::min(preferredWidth, availableWidth - em / 2));
+    const int minimumTail = std::min(width, 8 * em);
+    std::vector<int> advances(paragraph.size());
+    SIZE extent{};
+    GetTextExtentExPointW(dc, paragraph.data(), static_cast<int>(paragraph.size()), INT_MAX, nullptr, advances.data(), &extent);
+    if (extent.cx <= width) return std::wstring(paragraph);
+    auto pixels = [&](size_t start, size_t end) { return advances[end - 1] - (start ? advances[start - 1] : 0); };
+    struct Word { size_t start, end; };
+    std::vector<Word> words;
+    for (size_t start = paragraph.find_first_not_of(L" "); start != paragraph.npos;) {
+        size_t end = paragraph.find(L' ', start);
+        if (end == paragraph.npos) end = paragraph.size();
+        // A single unbroken name can be wider than the pane.
+        while (pixels(start, end) > width && end - start > 1) {
+            const int limit = (start ? advances[start - 1] : 0) + width;
+            const auto fit = std::upper_bound(advances.begin() + start, advances.begin() + end, limit);
+            const size_t split = std::max(start + 1, static_cast<size_t>(fit - advances.begin()));
+            words.push_back({start, split});
+            start = split;
+        }
+        words.push_back({start, end});
+        start = paragraph.find_first_not_of(L" ", end);
+    }
+    // Prefer a readable last line, then the fewest lines, then the most even widths.
+    struct Break { int tailShortfall, lines; std::int64_t unevenness; size_t next; };
+    std::vector<Break> breaks(words.size() + 1);
+    for (size_t i = words.size(); i-- > 0;) {
+        auto& best = breaks[i];
+        best.tailShortfall = INT_MAX;
+        for (size_t j = i + 1; j <= words.size(); ++j) {
+            const int used = pixels(words[i].start, words[j - 1].end);
+            if (used > width && j > i + 1) break;
+            const auto& following = breaks[j];
+            const int shortfall = j == words.size() ? std::max(0, minimumTail - used) : following.tailShortfall;
+            const auto spare = static_cast<std::int64_t>(width) - used;
+            const Break choice{shortfall, following.lines + 1, following.unevenness + spare * spare, j};
+            if (std::tie(choice.tailShortfall, choice.lines, choice.unevenness) <
+                std::tie(best.tailShortfall, best.lines, best.unevenness)) best = choice;
+        }
+    }
+    std::wstring result;
+    for (size_t i = 0; i < words.size(); i = breaks[i].next) {
+        if (i) result += L"\r\n";
+        result.append(paragraph.substr(words[i].start, words[breaks[i].next - 1].end - words[i].start));
+    }
+    return result;
+}
+
 void layoutWelcome(HWND hwnd, int width, int height) {
     const HWND label = GetDlgItem(hwnd, IDC_WELCOME_TEXT);
-    const auto message = dialogText(hwnd, IDC_WELCOME_TEXT);
     HDC dc = GetDC(label);
     auto previous = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(label, WM_GETFONT, 0, 0)));
     TEXTMETRICW metrics{};
     GetTextMetricsW(dc, &metrics);
     const int line = std::max(1L, metrics.tmHeight);
     const int inset = std::min(line / 2, width / 4);
-    const int textWidth = std::min<int>(width - 2 * inset, 60 * std::max(1L, metrics.tmAveCharWidth));
-    RECT text{0, 0, textWidth, 0};
-    DrawTextW(dc, message.c_str(), -1, &text, DT_CALCRECT | DT_WORDBREAK | DT_CENTER | DT_NOPREFIX);
+    const int dpi = windowDpi(hwnd);
+    const int margin = std::max(1, MulDiv(3, dpi, 96));
+    const HWND back = GetDlgItem(hwnd, IDC_BACK);
+    const int backWidth = std::max(MulDiv(52, dpi, 96),
+        hostLibrary.nativeControls() ? static_cast<int>(LOWORD(MLSkinnedButton_GetIdealSize(back, nullptr))) : 0);
+    const int backHeight = std::max(MulDiv(20, dpi, 96), line + margin * 2);
+    const bool showBack = width >= backWidth + 2 * margin && height >= backHeight + 2 * margin;
+    SetWindowPos(back, nullptr, margin, margin, backWidth, backHeight,
+                 SWP_NOACTIVATE | SWP_NOZORDER | (showBack ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+    const int top = showBack ? backHeight + 2 * margin : line / 4;
+    const int available = std::max(1, width - 2 * inset);
+    int y = top;
+    const int buttons[] = {IDC_ADD_SERVER, IDC_DISABLE_PLUGIN};
+    int minButtonWidth = 0;
+    for (int id : buttons) {
+        const auto caption = dialogText(hwnd, id);
+        RECT text{};
+        DrawTextW(dc, caption.c_str(), -1, &text, DT_CALCRECT | DT_SINGLELINE);
+        minButtonWidth = std::max(minButtonWidth, static_cast<int>(text.right) + line);
+    }
+    const int gap = std::max(1, MulDiv(7, dpi, 96));
+    const int inner = std::max(0, width - 3 * gap);
+    const bool row = inner >= 2 * minButtonWidth + gap;
+    const int rows = row ? 1 : 2;
+    const int footerBottom = height - gap - 2 * line;
+    const int buttonHeight = std::min(row ? line * 7 / 2 : line * 2,
+                                      std::max(0, (footerBottom - top - rows * gap) / rows));
+    const int footerTop = footerBottom - rows * buttonHeight - (rows - 1) * gap;
+    for (int id : {IDC_WELCOME_TEXT, IDC_WELCOME_LOGIN}) {
+        const wchar_t* message = nullptr;
+        const int length = LoadStringW(plugin.hDllInstance, id, reinterpret_cast<wchar_t*>(&message), 0);
+        if (!length) continue;
+        const auto wrapped = wrapParagraph(dc, {message, static_cast<size_t>(length)}, 60 * std::max(1L, metrics.tmAveCharWidth), available);
+        if (dialogText(hwnd, id) != wrapped) SetDlgItemTextW(hwnd, id, wrapped.c_str());
+        const int textHeight = line * (1 + static_cast<int>(std::count(wrapped.begin(), wrapped.end(), L'\n')));
+        const int room = std::max(0, footerTop - gap - y);
+        SetWindowPos(GetDlgItem(hwnd, id), nullptr, inset, y, available, std::min(textHeight, room),
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        y += textHeight + line;
+    }
     SelectObject(dc, previous);
     ReleaseDC(label, dc);
-
-    const int top = line / 4;
-    const int buttonWidth = std::min(textWidth, 11 * line);
-    const int buttonHeight = std::min(height, std::clamp<int>(height - top - text.bottom - line, line * 2, line * 7 / 2));
-    const int buttonY = std::min<int>(top + text.bottom + line, height - buttonHeight);
-    SetWindowPos(label, nullptr, (width - textWidth) / 2, top, textWidth,
-                 std::max(0, buttonY - top), SWP_NOZORDER | SWP_NOACTIVATE);
-    SetWindowPos(GetDlgItem(hwnd, IDC_ADD_SERVER), nullptr, (width - buttonWidth) / 2, buttonY,
-                 buttonWidth, buttonHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+    for (int i = 0; i < 2; ++i) {
+        const int share = std::max(0, inner - gap);
+        const int x = gap + (row ? i * gap + i * share / 2 : 0);
+        const int w = row ? (i + 1) * share / 2 - i * share / 2 : inner;
+        const int buttonY = footerTop + (row ? 0 : i * (buttonHeight + gap));
+        SetWindowPos(GetDlgItem(hwnd, buttons[i]), nullptr, x, buttonY, w, buttonHeight,
+                     SWP_NOZORDER | SWP_NOACTIVATE |
+                     (w >= minButtonWidth && buttonHeight >= line + margin ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+    }
 }
 
 void View::layout(int width, int height) {
     finishDividerDrag();
-    if (servers.empty()) {
-        if (welcomePane) {
-            layoutWelcome(welcomePane, width, height);
-            SetWindowPos(welcomePane, HWND_TOP, 0, 0, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
-        return;
-    }
+    if (servers.empty()) return;
     const int dpi = windowDpi(hwnd);
     const int gap = std::max(1, MulDiv(3, dpi, 96));
     HDC dc = GetDC(hwnd);
@@ -3058,8 +3146,9 @@ void View::layout(int width, int height) {
         return measured;
     };
     auto move = [&](int id, int x, int y, int w, int h) {
+        const bool fits = w > 0 && h > 0 && x >= 0 && x + w <= width && y >= 0 && y + h <= height;
         SetWindowPos(GetDlgItem(hwnd, id), nullptr, x, y, std::max(0, w), std::max(0, h),
-                     SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+                     SWP_NOACTIVATE | SWP_NOZORDER | (fits ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
     };
     auto visible = [&](int id, bool show) { ShowWindow(GetDlgItem(hwnd, id), show ? SW_SHOWNA : SW_HIDE); };
     int left = gap;
@@ -3068,8 +3157,7 @@ void View::layout(int width, int height) {
         move(id, left, top, w, row);
         left += w + gap;
     };
-    const int footer = std::max(row + gap * 2, height - row - gap);
-    EnableWindow(GetDlgItem(hwnd, IDC_BACK), !history.empty());
+    EnableWindow(GetDlgItem(hwnd, IDC_BACK), !history.empty() || hostLibrary.canGoBack());
     place(IDC_BACK, gap, 24);
     left += 3 * gap;
     place(IDC_SEARCH_LABEL, gap, 0);
@@ -3086,17 +3174,69 @@ void View::layout(int width, int height) {
     }
     if (oldFont) SelectObject(dc, oldFont);
     menuWidth += MulDiv(24, dpi, 96);
-    const int optionsLeft = std::max(0, width - gap - row);
-    const int menuLeft = std::max(0, optionsLeft - gap - menuWidth);
-    const int sourceWidth = std::min(controlWidth(IDC_SOURCE_MENU, 12), width / 3);
-    const int sourceLeft = std::max(0, menuLeft - gap - sourceWidth);
+    int sourceLabelWidth = 0;
+    const auto sourceFont = reinterpret_cast<HFONT>(SendDlgItemMessageW(hwnd, IDC_SOURCE_MENU, WM_GETFONT, 0, 0));
+    const auto priorFont = sourceFont ? SelectObject(dc, sourceFont) : nullptr;
+    auto measureSource = [&](const std::wstring& label) {
+        SIZE extent{};
+        GetTextExtentPoint32W(dc, label.c_str(), static_cast<int>(label.size()), &extent);
+        sourceLabelWidth = std::max(sourceLabelWidth, static_cast<int>(extent.cx));
+    };
+    measureSource(L"<Selected>");
+    for (const auto& server : servers) measureSource(wide(server.name));
+    if (priorFont) SelectObject(dc, priorFont);
+    const int available = std::max(0, width - gap * 2);
+    const int padding = MulDiv(24, dpi, 96);
+    const int sourceWidth = std::min(sourceLabelWidth + padding, std::max(width / 3, row * 4));
+    const int menusWidth = sourceWidth + menuWidth + row + gap * 2;
+    const int sourceLeft = width - gap - menusWidth;
     const bool wrapMenus = sourceLeft < left + row * 2 + gap;
-    const int menuTop = wrapMenus ? row + gap * 2 : gap;
+    int menuTop = wrapMenus ? row + gap * 2 : gap;
     move(IDC_QUERY, left, gap, (wrapMenus ? width : sourceLeft) - gap - left, row);
-    move(IDC_SOURCE_MENU, sourceLeft, menuTop, sourceWidth, row);
-    move(IDC_SORT_MENU, menuLeft, menuTop, std::min(menuWidth, optionsLeft - menuLeft), row);
-    move(IDC_VIEW_OPTIONS, optionsLeft, menuTop, row, row);
+
+    int menuX = std::max(gap, sourceLeft);
+    auto placeMenu = [&](int id, int desiredWidth) {
+        const int w = std::min(desiredWidth, available);
+        if (menuX > gap && menuX + w > width - gap) {
+            menuX = gap;
+            menuTop += row + gap;
+        }
+        if (w < row || !GetWindowTextLengthW(GetDlgItem(hwnd, id))) {
+            visible(id, false);
+            return;
+        }
+        move(id, menuX, menuTop, w, row);
+        menuX += w + gap;
+    };
+    placeMenu(IDC_SOURCE_MENU, sourceWidth);
+    placeMenu(IDC_SORT_MENU, menuWidth);
+    placeMenu(IDC_VIEW_OPTIONS, row);
     const int listTop = menuTop + row + gap;
+    struct FooterButton { int id, x, line, width; };
+    std::vector<FooterButton> footerButtons;
+    int footerX = gap, footerLine = 0;
+    for (int id : {IDC_PLAY, IDC_ENQUEUE, IDC_OPEN, IDC_CACHE_MENU}) {
+        const int w = controlWidth(id, 10);
+        if (!currentServer || (id == IDC_OPEN && showTracks()) || w > available) {
+            visible(id, false);
+            continue;
+        }
+        if (footerX > gap && footerX + w > width - gap) {
+            footerX = gap;
+            ++footerLine;
+        }
+        footerButtons.push_back({id, footerX, footerLine, w});
+        footerX += w + gap;
+    }
+    if (footerX > gap && width - gap - footerX < row * 3) {
+        footerX = gap;
+        ++footerLine;
+    }
+    const int footer = std::max(listTop, height - (footerLine + 1) * (row + gap));
+    for (const auto& button : footerButtons)
+        move(button.id, button.x, footer + button.line * (row + gap), button.width, row);
+    move(IDC_STATUS, footerX, footer + footerLine * (row + gap), width - gap - footerX, row);
+
     const bool filters = filtered(), preview = hasPreview(), split = filters || preview;
     const bool right = filters ? options.filtersRight : options.albumsRight;
     paneBounds = {gap, listTop, std::max(gap, width - gap), std::max(listTop, footer - gap)};
@@ -3114,16 +3254,6 @@ void View::layout(int width, int height) {
         const int coverRow = tileSize + caption + row + gap * 2;
         if (length >= coverRow + std::max(4, gap * 2) + row * 2) middle = std::max(middle, start + coverRow);
     }
-    left = gap;
-    auto action = [&](int id, bool show) {
-        visible(id, show);
-        if (show) place(id, footer, 10);
-    };
-    action(IDC_PLAY, currentServer);
-    action(IDC_ENQUEUE, currentServer);
-    action(IDC_OPEN, currentServer && !showTracks());
-    action(IDC_CACHE_MENU, currentServer);
-    move(IDC_STATUS, left, footer, width - gap - left, row);
     SelectObject(dc, previous);
     ReleaseDC(hwnd, dc);
     layoutPanes(middle, false);
@@ -3273,14 +3403,8 @@ LRESULT CALLBACK searchProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, D
             (id >= IDC_FILTER_FIRST && id <= IDC_FILTER_THIRD);
         if (msg == WM_CHAR) {
             if (w == 6 && control && !shift && !alt) return 0; // Ctrl+F
-            if (list && (w == 1 || (!control && !alt && !shift && (w == 'j' || w == 'J')))) return 0;
+            if (list && w == 1) return 0;
             return DefSubclassProc(hwnd, msg, w, l);
-        }
-        if (list && !control && !alt && !shift && w == 'J') {
-            if (msg == WM_GETDLGCODE) return DefSubclassProc(hwnd, msg, w, l) | DLGC_WANTMESSAGE;
-            constexpr UINT jumpToTrack = 40194; // WINAMP_JUMPFILE
-            if (!(l & (1L << 30))) PostMessageW(plugin.hwndWinampParent, WM_COMMAND, jumpToTrack, 0);
-            return 0;
         }
         if (control && !shift && !alt && w == 'A' && list) {
             if (msg == WM_GETDLGCODE) return DefSubclassProc(hwnd, msg, w, l) | DLGC_WANTMESSAGE;
@@ -3301,9 +3425,11 @@ LRESULT CALLBACK searchProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, D
             if (!(l & (1L << 30))) SendMessageW(browser, WM_COMMAND, IDC_BACK, 0);
             return 0;
         }
-        if (!alt && (w == VK_F2 || w == VK_F5 || (w == VK_RETURN && (id == IDC_QUERY || id == IDC_ADD_SERVER)))) {
+        const bool welcomeAction = id == IDC_ADD_SERVER || id == IDC_DISABLE_PLUGIN ||
+            (id == IDC_BACK && GetDlgItem(browser, IDC_WELCOME_TEXT));
+        if (!alt && (w == VK_F2 || w == VK_F5 || (w == VK_RETURN && (id == IDC_QUERY || welcomeAction)))) {
             if (msg == WM_GETDLGCODE) return DefSubclassProc(hwnd, msg, w, l) | DLGC_WANTMESSAGE;
-            const int command = w == VK_RETURN && id == IDC_ADD_SERVER ? id : (w == VK_F2 ? IDC_EDIT_VIEW : IDC_SEARCH);
+            const int command = w == VK_RETURN && welcomeAction ? id : (w == VK_F2 ? IDC_EDIT_VIEW : IDC_SEARCH);
             SendMessageW(reinterpret_cast<HWND>(view), WM_COMMAND, command, 0);
             return 0;
         }
@@ -3312,18 +3438,50 @@ LRESULT CALLBACK searchProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, D
 }
 
 INT_PTR CALLBACK welcomeProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
-    if (msg == WM_INITDIALOG) {
-        skinWindow(hwnd, SKINNEDWND_TYPE_DIALOG);
-        skinWindow(GetDlgItem(hwnd, IDC_WELCOME_TEXT), SKINNEDWND_TYPE_STATIC);
-        HWND button = GetDlgItem(hwnd, IDC_ADD_SERVER);
-        skinWindow(button, SKINNEDWND_TYPE_BUTTON);
-        SetWindowSubclass(button, searchProc, 1, reinterpret_cast<DWORD_PTR>(GetParent(hwnd)));
-        return TRUE;
-    }
-    if (msg == WM_COMMAND && LOWORD(w) == IDC_ADD_SERVER && HIWORD(w) == BN_CLICKED) {
-        SendMessageW(GetParent(hwnd), msg, w, l);
-        return TRUE;
-    }
+    try {
+        switch (msg) {
+        case WM_INITDIALOG: {
+            app->activeView = hwnd;
+            skinWindow(hwnd, SKINNEDWND_TYPE_DIALOG);
+            skinWindow(GetDlgItem(hwnd, IDC_WELCOME_TEXT), SKINNEDWND_TYPE_STATIC);
+            skinWindow(GetDlgItem(hwnd, IDC_WELCOME_LOGIN), SKINNEDWND_TYPE_STATIC);
+            for (int id : {IDC_BACK, IDC_ADD_SERVER, IDC_DISABLE_PLUGIN}) {
+                const auto button = GetDlgItem(hwnd, id);
+                skinWindow(button, SKINNEDWND_TYPE_BUTTON);
+                SetWindowSubclass(button, searchProc, 1, reinterpret_cast<DWORD_PTR>(hwnd));
+            }
+            RECT bounds{};
+            GetClientRect(hwnd, &bounds);
+            layoutWelcome(hwnd, bounds.right, bounds.bottom);
+            EnableWindow(GetDlgItem(hwnd, IDC_BACK), hostLibrary.canGoBack());
+            return TRUE;
+        }
+        case WM_SIZE: layoutWelcome(hwnd, LOWORD(l), HIWORD(l)); return TRUE;
+        case profilesChanged:
+            EnableWindow(GetDlgItem(hwnd, IDC_BACK), hostLibrary.canGoBack());
+            return TRUE;
+        case WM_COMMAND:
+            if (HIWORD(w) != BN_CLICKED) break;
+            if (LOWORD(w) == IDC_DISABLE_PLUGIN) {
+                if (MessageBoxW(hwnd, L"Disable Tangerine Stream? You can enable it again in Preferences under "
+                                L"Plug-ins, Media Library.", pluginName,
+                                MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) == IDYES) {
+                    setLibraryDisabled(true);
+                    const auto treeId = app->treeId;
+                    if (hostLibrary.canGoBack()) hostLibrary.goBack();
+                    hostLibrary.remove(treeId);
+                    quit();
+                }
+                return TRUE;
+            }
+            if (LOWORD(w) == IDC_ADD_SERVER) { configure(hwnd, 0, true); return TRUE; }
+            if (LOWORD(w) == IDC_BACK) { hostLibrary.goBack(); return TRUE; }
+            break;
+        case WM_DESTROY:
+            if (app) app->forgetView(hwnd);
+            break;
+        }
+    } catch (const std::exception& error) { showError(hwnd, error); }
     return FALSE;
 }
 
@@ -3336,7 +3494,17 @@ INT_PTR CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             app->activeView = hwnd;
             for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
                 SetWindowSubclass(child, searchProc, 1, reinterpret_cast<DWORD_PTR>(hwnd));
+            if (!app->sourceQuery.empty()) {
+                SetDlgItemTextW(hwnd, IDC_QUERY, app->sourceQuery.c_str());
+                app->sourceQuery.clear();
+            }
             view->populateServers();
+            if (auto range = std::exchange(app->sourceQuerySelection, std::nullopt)) {
+                HWND search = GetDlgItem(hwnd, IDC_QUERY);
+                SetFocus(search);
+                SendMessageW(search, EM_SETSEL, range->first, range->second);
+                return FALSE;
+            }
             return TRUE;
         }
         if (!view) return FALSE;
@@ -3419,7 +3587,10 @@ INT_PTR CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         case populateTiles: view->fillTiles(); return TRUE;
         case selectionChanged: view->updateSelection(); return TRUE;
         case WM_DESTROY:
-            if (app) app->forgetView(hwnd);
+            if (app && app->activeView == hwnd) {
+                app->forgetView(hwnd);
+                hostLibrary.highlightRows({});
+            }
             SetWindowLongPtrW(hwnd, DWLP_USER, 0);
             delete view;
             return TRUE;
@@ -3435,67 +3606,171 @@ UINT_PTR addTreeItem(std::wstring label, std::wstring invariant, UINT_PTR parent
     return hostLibrary.insert(std::move(label), std::move(invariant), parent, branch, iconResource);
 }
 
-// In the grouped tree the root represents <All>; its view retains the requested category.
-void selectCategory(BrowseKind category, Id server) {
-    const bool grouped = !app->serverBranches.empty();
-    UINT_PTR target = app->treeId;
-    if (grouped && !server) {
-        app->navigation.at(target).category = category;
-    } else {
-        const auto scope = grouped ? server : 0;
-        const auto found = std::find_if(app->navigation.begin(), app->navigation.end(), [&](const auto& item) {
-            return !item.second.branch && item.second.category == category && item.second.server == scope;
-        });
-        if (found == app->navigation.end()) return;
-        target = found->first;
+void highlightSources() {
+    std::set<UINT_PTR> rows;
+    // With one source, the host caret already identifies the clicked root or category.
+    if (app->sourceCount() > 1) {
+        for (const auto& [row, node] : app->navigation) {
+            if (node.server && app->includesServer(node.server) && (node.branch || node.category == app->sourceCategory))
+                rows.insert(row);
+        }
     }
-    app->filterServer = server;
-    if (server) app->selectedServer = server;
-    if (hostLibrary.selection() != target) hostLibrary.select(target);
-    else if (app->activeView)
+    hostLibrary.highlightRows(rows, app->treeId);
+}
+
+void showSourcesAt(UINT_PTR target, BrowseKind category, std::set<Id> servers) {
+    if (!target) return;
+    app->sourceServers = std::move(servers);
+    if (app->sourceServers.size() == 1) app->selectedServer = *app->sourceServers.begin();
+    app->sourceCategory = category;
+    // The host owns one caret. Carry the category and query across the view it creates for that row.
+    if (hostLibrary.selection() != target || !app->activeView) {
+        app->sourceTarget = target;
+        HWND search = app->activeView ? GetDlgItem(app->activeView, IDC_QUERY) : nullptr;
+        app->sourceQuery = search ? dialogText(app->activeView, IDC_QUERY) : std::wstring{};
+        app->sourceQuerySelection.reset();
+        if (search && GetFocus() == search) {
+            auto& range = app->sourceQuerySelection.emplace();
+            SendMessageW(search, EM_GETSEL, reinterpret_cast<WPARAM>(&range.first), reinterpret_cast<LPARAM>(&range.second));
+        }
+        hostLibrary.select(target);
+    } else {
+        highlightSources();
         SendMessageW(app->activeView, profilesChanged, static_cast<WPARAM>(category), 1);
+    }
+}
+
+void selectSources(BrowseKind category, std::set<Id> servers, Id preferred) {
+    if (app->serverBranches.empty()) {
+        showSourcesAt(app->treeId, category, std::move(servers));
+        return;
+    }
+    const auto count = servers.empty() ? app->serverBranches.size() : servers.size();
+    const auto caret = app->navigation.find(hostLibrary.selection());
+    if (!preferred && caret != app->navigation.end()) preferred = caret->second.server;
+    UINT_PTR target = 0;
+    for (const auto& [row, node] : app->navigation) {
+        if (!node.server || (!servers.empty() && !servers.count(node.server))) continue;
+        if (node.branch != (count > 1) || (!node.branch && node.category != category)) continue;
+        if (!target) target = row;
+        if (node.server == preferred) { target = row; break; }
+    }
+    showSourcesAt(target, category, std::move(servers));
+}
+
+bool onBranchClick(const NavigationClick& click) {
+    if (!app) return false;
+    const auto found = app->navigation.find(click.id);
+    if (found == app->navigation.end() || !found->second.branch) return false;
+    auto& node = found->second;
+    try {
+        const bool reveal = node.revealOnFirstClick && !click.wasExpanded;
+        if (node.revealOnFirstClick && (click.wasExpanded || click.revealSubtree())) {
+            app->store.rememberBranchVisit(node.server);
+            node.revealOnFirstClick = false;
+        }
+        // WACUP also selects the row on an icon click. In a combined view the
+        // disclosure only changes which categories can be seen.
+        if (click.discloseOnly) {
+            if (!node.server && click.wasExpanded && hostLibrary.selection() != click.id)
+                showSourcesAt(click.id, app->sourceCategory, app->sourceServers);
+            if (!reveal) TreeView_Expand(click.tree, click.item, click.wasExpanded ? TVE_COLLAPSE : TVE_EXPAND);
+            return true;
+        }
+        if (click.toggleSelection && node.server) {
+            if (!app->activeView) {
+                showSourcesAt(click.id, node.category, {node.server});
+                return true;
+            }
+            auto servers = app->sourceServers;
+            if (servers.empty())
+                for (const auto& branch : app->serverBranches) servers.insert(branch.server);
+            if (!servers.count(node.server)) servers.insert(node.server);
+            else if (servers.size() > 1) servers.erase(node.server);
+            if (servers.size() == app->serverBranches.size()) servers.clear();
+            selectSources(app->sourceCategory, std::move(servers), node.server);
+            return true;
+        }
+        // A second click on the caret row produces no host selection notification.
+        if (!click.disclosure && app->activeView && hostLibrary.selection() == click.id) {
+            std::set<Id> single;
+            if (node.server) single.insert(node.server);
+            if (single != app->sourceServers || node.category != app->sourceCategory)
+                showSourcesAt(click.id, node.category, std::move(single));
+        }
+    } catch (const std::exception& error) { showError(plugin.hwndLibraryParent, error); }
+    return false;
 }
 
 void refreshNavigation() {
     const auto profiles = app->store.servers();
-    std::vector<ServerBranch> branches;
-    if (profiles.size() > 1 && !app->store.unifiedTree())
-        for (const auto& profile : profiles)
-            branches.push_back({profile.id, profile.name, serverIconResource(profile.softwareType)});
+    const bool needsRoot = profiles.empty() || app->store.sharedRoot();
     auto& existing = app->serverBranches;
-    if (!app->navigation.empty() && std::equal(branches.begin(), branches.end(), existing.begin(), existing.end(),
-            [](const ServerBranch& a, const ServerBranch& b) { return a.server == b.server && a.name == b.name; })) {
-        for (size_t i = 0; i < branches.size(); ++i) {
-            const int icon = branches[i].iconResource;
-            if (existing[i].iconResource != icon && hostLibrary.setNavigationImage(existing[i].treeItem, icon))
-                existing[i].iconResource = icon;
-        }
-        return;
-    }
+    if (!app->navigation.empty() && needsRoot == (app->treeId != 0) &&
+        std::equal(profiles.begin(), profiles.end(), existing.begin(), existing.end(),
+            [](const Server& profile, const ServerBranch& branch) {
+                return profile.id == branch.server && profile.name == branch.name;
+            })) return;
 
-    const auto root = app->treeId;
-    const auto selectedId = hostLibrary.selection();
-    const auto selected = app->navigation.find(selectedId);
-    const bool restore = selected != app->navigation.end();
-    const auto category = restore ? selected->second.category : BrowseKind::albums;
-    const auto filter = app->filterServer;
-    if (restore && selectedId != root) hostLibrary.select(root);
-    hostLibrary.clearChildren(root);
-    app->navigation.clear();
-    app->navigation.emplace(root, Navigation{BrowseKind::albums, 0, true});
-    auto addCategories = [&](UINT_PTR parent, Id server) {
-        for (const auto& entry : categories)
-            app->navigation.emplace(addTreeItem(entry.name, entry.name, parent, false, entry.iconResource), Navigation{entry.kind, server, false});
-    };
-    if (branches.empty()) addCategories(root, 0);
-    for (auto& branch : branches) {
-        branch.treeItem = addTreeItem(wide(branch.name), L"server-" + std::to_wstring(branch.server),
-                                      root, true, branch.iconResource);
-        app->navigation.emplace(branch.treeItem, Navigation{BrowseKind::albums, branch.server, true});
-        addCategories(branch.treeItem, branch.server);
+    const auto current = app->navigation.find(hostLibrary.selection());
+    const bool restore = current != app->navigation.end();
+    const bool restoreRoot = restore && current->second.branch && (!current->second.server || app->sourceCount() == 1);
+    const Id caretServer = restore ? current->second.server : 0;
+    const auto category = app->sourceCategory;
+    auto selection = app->sourceServers;
+    for (auto it = selection.begin(); it != selection.end();) {
+        if (std::none_of(profiles.begin(), profiles.end(), [&](const auto& p) { return p.id == *it; }))
+            it = selection.erase(it);
+        else ++it;
     }
-    app->serverBranches = std::move(branches);
-    if (restore) selectCategory(category, filter);
+    if (selection.size() > 1 && selection.size() == profiles.size()) selection.clear();
+    if (existing.empty() && profiles.size() == 1) selection.insert(profiles.front().id);
+    std::vector<UINT_PTR> oldRoots;
+    if (app->treeId) oldRoots.push_back(app->treeId);
+    else for (const auto& branch : existing) oldRoots.push_back(branch.treeItem);
+
+    // Build the replacement before removing a selected row; the host can create a view during selection.
+    std::map<UINT_PTR, Navigation> navigation;
+    std::vector<ServerBranch> branches;
+    std::vector<UINT_PTR> newRoots;
+    UINT_PTR root = 0;
+    try {
+        newRoots.reserve(needsRoot ? 1 : profiles.size());
+        if (needsRoot) {
+            root = addTreeItem(pluginName, pluginName, 0, !profiles.empty(), profiles.empty() ? IDB_NAV_WELCOME : 0);
+            newRoots.push_back(root);
+            navigation.emplace(root, Navigation{BrowseKind::albums, 0, !profiles.empty(), !app->store.hasVisitedBranch(0)});
+        }
+        for (const auto& profile : profiles) {
+            const auto invariant = (root ? L"server-" : L"Tangerine Stream server-") + std::to_wstring(profile.id);
+            auto id = addTreeItem(wide(profile.name), invariant, root, true);
+            if (!root) newRoots.push_back(id);
+            branches.push_back({profile.id, profile.name, id});
+            navigation.emplace(id, Navigation{BrowseKind::albums, profile.id, true, !app->store.hasVisitedBranch(profile.id)});
+            for (const auto& entry : categories) {
+                const auto child = addTreeItem(entry.name, entry.name, id, false, entry.iconResource);
+                navigation.emplace(child, Navigation{entry.kind, profile.id, false});
+            }
+        }
+    } catch (...) {
+        for (auto id : newRoots) hostLibrary.remove(id);
+        throw;
+    }
+    app->treeId = root;
+    app->navigation.swap(navigation);
+    existing.swap(branches);
+    app->sourceServers = std::move(selection);
+    if (restore) {
+        UINT_PTR rootToRestore = 0;
+        if (restoreRoot) {
+            if (!caretServer) rootToRestore = app->treeId;
+            for (const auto& branch : existing)
+                if (branch.server == caretServer) rootToRestore = branch.treeItem;
+        }
+        if (rootToRestore) showSourcesAt(rootToRestore, category, app->sourceServers);
+        else selectSources(category, app->sourceServers, caretServer);
+    }
+    for (auto id : oldRoots) hostLibrary.remove(id);
 }
 
 int locateJumpTrack(Id key) {
@@ -3517,46 +3792,21 @@ int locateJumpTrack(Id key) {
     return length;
 }
 
-int init() {
-    try {
-        closingInput = false;
-        hostPlayer.attach(plugin.hwndWinampParent);
-        hostLibrary.attach(plugin.hwndLibraryParent, plugin.hwndWinampParent, hostPlayer.unicode(), plugin.hDllInstance);
-        INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_LISTVIEW_CLASSES};
-        if (!InitCommonControlsEx(&controls)) throw Error("Windows could not initialize Media Library controls.");
-        const auto settings = settingsDirectory(plugin.hwndWinampParent);
-        if (settings.empty()) throw Error("The player did not provide its profile directory.");
-        app = std::make_unique<App>(settings / L"Plugins" / pluginName,
-                                    hostApiServices(plugin.hwndWinampParent));
-        if (!SetWindowSubclass(plugin.hwndWinampParent, playerProc, playerSubclass, 0))
-            throw Error("WACUP playback notifications could not be attached.");
-        app->attached = true;
-        attachJumpToFile(plugin.hwndLibraryParent, plugin.hwndWinampParent, plugin.hDllInstance,
-                         app->store, hostLibrary, locateJumpTrack);
-        if (!SetTimer(plugin.hwndWinampParent, playbackTimer, 350, nullptr))
-            throw Error("WACUP playback tracking could not start.");
-        app->treeId = addTreeItem(pluginName, pluginName, 0, true);
-        refreshNavigation();
-        setDefaultPluginDescription(settings, L"library", L"ml_tangerinestream.dll",
-                                    L"Navidrome and OpenSubsonic browsing by COOLTRAINER");
-        { std::unique_lock lock(inputMutex); inputProfile = app.get(); }
-        return 0;
-    } catch (const std::exception& error) {
-        // Roll back a failed registration. At normal shutdown WACUP saves the tree order itself.
-        if (app && app->treeId) {
-            hostLibrary.remove(app->treeId);
-        }
-        quit();
-        showError(plugin.hwndLibraryParent, error);
-        return 1;
-    }
+void attachLibrary() {
+    if (!SetWindowSubclass(plugin.hwndWinampParent, playerProc, playerSubclass, 0))
+        throw Error("WACUP playback notifications could not be attached.");
+    app->attached = true;
+    attachJumpToFile(plugin.hwndLibraryParent, plugin.hwndWinampParent, plugin.hDllInstance,
+                     app->store, hostLibrary, locateJumpTrack);
+    if (!SetTimer(plugin.hwndWinampParent, playbackTimer, 350, nullptr))
+        throw Error("WACUP playback tracking could not start.");
+    refreshNavigation();
+    std::unique_lock lock(inputMutex);
+    inputProfile = app.get();
 }
 
-void quit() {
+void detachLibrary() {
     detachJumpToFile();
-    closingInput = true;
-    { std::unique_lock lock(inputMutex); inputProfile = nullptr; }
-    if (!app) return;
     if (app->attached) {
         KillTimer(plugin.hwndWinampParent, playbackTimer);
         RemoveWindowSubclass(plugin.hwndWinampParent, playerProc, playerSubclass);
@@ -3565,18 +3815,105 @@ void quit() {
     app.reset();
 }
 
-INT_PTR message(int type, INT_PTR a, INT_PTR b, INT_PTR) {
-    if (!app) return 0;
+int init() {
     try {
+        libraryDisabled = GetPrivateProfileIntW(L"Plugins", L"ml_tangerinestream.dll", 0, pluginProfile().c_str()) != 0;
+        if (libraryDisabled) return 0; // Older hosts can still enable it through Configure.
+        closingInput = false;
+        hostPlayer.attach(plugin.hwndWinampParent);
+        hostLibrary.attach(plugin.hwndLibraryParent, plugin.hwndWinampParent, hostPlayer.unicode(), plugin.hDllInstance, onBranchClick);
+        INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_LISTVIEW_CLASSES};
+        if (!InitCommonControlsEx(&controls)) throw Error("Windows could not initialize Media Library controls.");
+        const auto settings = settingsDirectory(plugin.hwndWinampParent);
+        if (settings.empty()) throw Error("The player did not provide its profile directory.");
+        auto profile = settings / L"Plugins" / pluginName;
+        app = std::make_unique<App>(profile, hostApiServices(plugin.hwndWinampParent));
+        attachLibrary();
+        setDefaultPluginDescription(settings, L"library", L"ml_tangerinestream.dll",
+                                    L"Navidrome and OpenSubsonic browsing by COOLTRAINER");
+        return 0;
+    } catch (const std::exception& error) {
+        // Roll back a failed registration. At normal shutdown WACUP saves the tree order itself.
+        if (app && app->treeId) {
+            hostLibrary.remove(app->treeId);
+        } else if (app) {
+            for (const auto& branch : app->serverBranches) hostLibrary.remove(branch.treeItem);
+        }
+        quit();
+        showError(plugin.hwndLibraryParent, error);
+        return 1;
+    }
+}
+
+void quit() {
+    closingInput = true;
+    { std::unique_lock lock(inputMutex); inputProfile = nullptr; }
+    hostLibrary.detach();
+    if (app) detachLibrary();
+}
+
+INT_PTR message(int type, INT_PTR a, INT_PTR b, INT_PTR c) {
+    try {
+        if (!app) {
+            if (libraryDisabled && type == ML_MSG_CONFIG) {
+                if (MessageBoxW(reinterpret_cast<HWND>(a), L"Enable Tangerine Stream in the Media Library?",
+                                pluginName, MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                    setLibraryDisabled(false);
+                    init();
+                }
+                return TRUE;
+            }
+            return 0;
+        }
+        if (type == ML_MSG_NAVIGATION_CONTEXTMENU) {
+            NAVITEM item{};
+            item.cbSize = sizeof(item);
+            item.mask = NIMF_ITEMID;
+            item.hItem = reinterpret_cast<HNAVITEM>(a);
+            if (!item.hItem || !library(ML_IPC_NAVITEM_GETINFO, reinterpret_cast<WPARAM>(&item))) return FALSE;
+            HWND owner = reinterpret_cast<HWND>(b);
+            POINT point{static_cast<short>(LOWORD(c)), static_cast<short>(HIWORD(c))};
+            if (point.x == -1 && point.y == -1) {
+                NAVITEMGETRECT row{item.hItem, {}, TRUE};
+                if (!library(ML_IPC_NAVITEM_GETRECT, reinterpret_cast<WPARAM>(&row))) return FALSE;
+                point = {row.rc.left, row.rc.bottom};
+                ClientToScreen(owner, &point);
+            }
+            return serverContextMenu(item.id, owner, point);
+        }
+        if (type == ML_MSG_TREE_ONCLICK && b == ML_ACTION_RCLICK) {
+            const DWORD cursor = GetMessagePos();
+            return serverContextMenu(static_cast<UINT_PTR>(a), plugin.hwndLibraryParent,
+                                     {static_cast<short>(LOWORD(cursor)), static_cast<short>(HIWORD(cursor))});
+        }
         if (type == ML_MSG_TREE_ONCREATEVIEW) {
+            const auto target = std::exchange(app->sourceTarget, 0);
+            if (target != static_cast<UINT_PTR>(a)) app->sourceQuerySelection.reset();
             auto entry = app->navigation.find(static_cast<UINT_PTR>(a));
             if (entry != app->navigation.end()) {
-                if (!app->serverBranches.empty()) app->filterServer = entry->second.server;
-                if (entry->second.server) app->selectedServer = entry->second.server;
+                if (app->serverBranches.empty()) {
+                    app->sourceQuery.clear();
+                    hostLibrary.highlightRows({});
+                    return reinterpret_cast<INT_PTR>(CreateDialogW(plugin.hDllInstance,
+                        MAKEINTRESOURCEW(IDD_LIBRARY_WELCOME), reinterpret_cast<HWND>(b), welcomeProc));
+                }
+                auto node = entry->second;
+                if (target == entry->first) node.category = app->sourceCategory;
+                else {
+                    app->sourceQuery.clear();
+                    app->sourceServers.clear();
+                    if (node.server) {
+                        app->sourceServers.insert(node.server);
+                        app->selectedServer = node.server;
+                    }
+                }
+                app->sourceCategory = node.category;
+                highlightSources();
                 return reinterpret_cast<INT_PTR>(CreateDialogParamW(plugin.hDllInstance,
                     MAKEINTRESOURCEW(IDD_LIBRARY), reinterpret_cast<HWND>(b), viewProc,
-                    reinterpret_cast<LPARAM>(&entry->second)));
+                    reinterpret_cast<LPARAM>(&node)));
             }
+            hostLibrary.highlightRows({});
         }
         if (type == ML_MSG_CONFIG) {
             configure(reinterpret_cast<HWND>(a), app->selectedServer);

@@ -265,12 +265,27 @@ Id Store::saveProfile(const Server& server) {
     return id;
 }
 
-bool Store::unifiedTree() {
+bool Store::sharedRoot() {
     std::scoped_lock lock(mutex_);
-    return setting("unified_tree") != "0";
+    return setting("show_shared_root") == "1";
 }
 
-void Store::saveProfiles(std::vector<Server>& profiles, int rollingMiB, bool unified,
+// The library root has scope zero. Server IDs survive renames and tree rebuilds.
+static std::string branchVisitKey(Id server) {
+    return "navigation_branch_visited_" + std::to_string(server);
+}
+
+bool Store::hasVisitedBranch(Id server) {
+    std::scoped_lock lock(mutex_);
+    return setting(branchVisitKey(server).c_str()) == "1";
+}
+
+void Store::rememberBranchVisit(Id server) {
+    std::scoped_lock lock(mutex_);
+    setSetting(branchVisitKey(server).c_str(), "1");
+}
+
+void Store::saveProfiles(std::vector<Server>& profiles, int rollingMiB, bool sharedRoot,
                          const std::vector<Id>& removed) {
     std::scoped_lock lock(mutex_);
     Transaction transaction(db_);
@@ -285,7 +300,7 @@ void Store::saveProfiles(std::vector<Server>& profiles, int rollingMiB, bool uni
         ids.push_back(saveProfile(profile));
         configured.insert(ids.back());
     }
-    setSetting("unified_tree", unified ? "1" : "0");
+    setSetting("show_shared_root", sharedRoot ? "1" : "0");
     setSetting("rolling_mib", std::to_string(rollingMiB));
     transaction.commit();
     configured_.swap(configured);
