@@ -317,6 +317,10 @@ static void checkStream(const std::string& origin,const std::string& user,const 
 
 int wmain(int argc,wchar_t** argv) {
     try {
+        if (argc==2 && (std::wstring_view(argv[1])==L"check-jump" || std::wstring_view(argv[1])==L"check-recovery-view")) {
+            demo::checkPlayerUI(std::wstring_view(argv[1])==L"check-recovery-view");
+            return 0;
+        }
         if ((argc==3 || argc==4) && std::wstring_view(argv[1])==L"future-library") {
             tangerine::Server account;
             if (argc==4) {
