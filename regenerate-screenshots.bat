@@ -862,11 +862,11 @@ function Set-DemoQueue([int]$trackCount,[switch]$queueOnly) {
             if ($shotOrder[$i] -eq 'classic-modern-offline-cache') {Command $view 1011}
         }
     }
+    if ($queueOnly) {return}
     Select-View 'Albums'
     $view=Wait-For {Find-Form 1003} 'album grid'
     $list=$ui.Item($view,1006)
     if ($skin -eq 'WACUP Classic') {
-    if ($queueOnly) {return}
         Command $view 1050
         $editor=Wait-For {Find-Form 1060} 'the custom cover size editor'
         $ui.SetText($ui.Item($editor,1059),'150')
@@ -947,10 +947,6 @@ show_art=0
         } 'the player to initialize its volume' 45)
         if (![CaptureWindows]::IsWindowVisible($tree)) { $ui.Post($main,0x111,40379,0) }
         [void](Wait-For { [CaptureWindows]::IsWindowVisible($tree) } 'visible Media Library')
-        Start-Sleep -Milliseconds 450
-        if ($action -eq 'recovery') {
-            if ($expectedProfile) {
-                if ($expectCatalog) {
         if ($action -eq 'playback') {
             Connect-DemoServer
             Set-DemoQueue 1 -queueOnly
@@ -963,6 +959,10 @@ show_art=0
             Write-Log "PASS WACUP x86 playback: $($song.title), stream $observed, decoder clock advanced."
             return
         }
+        Start-Sleep -Milliseconds 450
+        if ($action -eq 'recovery') {
+            if ($expectedProfile) {
+                if ($expectCatalog) {
                     Select-View 'Albums'
                     [void](Wait-Library)
                 } else {
@@ -1043,11 +1043,11 @@ show_art=0
 }
 function Invoke-Capture {
     [void][CaptureWindows]::SetProcessDPIAware()
+    if ($action -eq 'playback') { [void][CaptureWindows]::new(0,$env:TS_SHOT_WORKER) }
     Install-PrivateWacup
     if ($action -eq 'recovery') {
         Build-Tools
         $env:APPDATA=Join-Path $run 'Roaming'
-    if ($action -eq 'playback') { [void][CaptureWindows]::new(0,$env:TS_SHOT_WORKER) }
         $env:LOCALAPPDATA=Join-Path $run 'Local'
         $profileDir=Join-Path $run 'profile\Plugins\Tangerine Stream'
         [void][IO.Directory]::CreateDirectory($profileDir)
@@ -1113,15 +1113,15 @@ function Invoke-Capture {
     Invoke-DemoServer $imposter $demo $run {
         param($api,$token,$demoUser,$demoPassword)
         $pose = Invoke-RestMethod ($api+'/api/pose') -Headers @{'x-nd-authorization'='Bearer '+$token}
-        $shotOrder=@('add-server','classic-modern-albums','classic-modern-album-search',
-            'classic-modern-album-tracks','classic-modern-genres','classic-modern-album-artists','classic-modern-artists',
-            'classic-modern-tracks','classic-modern-playlists')
-        if ($pose.playlist) {$shotOrder+='classic-modern-playlist-tracks'}
         if ($action -eq 'playback') {
             $shotOrder=@('playback')
             Pose-Player 'Winamp Classic Modern'
             return
         }
+        $shotOrder=@('add-server','classic-modern-albums','classic-modern-album-search',
+            'classic-modern-album-tracks','classic-modern-genres','classic-modern-album-artists','classic-modern-artists',
+            'classic-modern-tracks','classic-modern-playlists')
+        if ($pose.playlist) {$shotOrder+='classic-modern-playlist-tracks'}
         $shotOrder+=@('classic-modern-favorites','classic-modern-filtered-tracks','edit-view-mode','edit-columns',
             'classic-modern-offline-cache','big-bento-modern-albums','wacup-classic-albums','classic-modern-olive-playback',
             'classic-modern-winamp3-albums','jump-to-song')
