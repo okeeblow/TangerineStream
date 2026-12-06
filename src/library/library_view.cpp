@@ -221,6 +221,24 @@ SortTags writeViewOptions(BrowseKind kind, const ViewOptions& o) {
 }
 
 std::wstring formatCell(std::string_view key, const std::string& value) {
+    if (key == "created" && !value.empty()) {
+        const auto ticks = catalogTimestamp(value);
+        constexpr int64_t unixEpochInFileTime = 116444736000000000;
+        if (ticks && *ticks >= -unixEpochInFileTime && *ticks <= INT64_MAX - unixEpochInFileTime) {
+            ULARGE_INTEGER windowsTime{};
+            windowsTime.QuadPart = *ticks + unixEpochInFileTime;
+            FILETIME fileTime{windowsTime.LowPart, windowsTime.HighPart};
+            SYSTEMTIME utc{}, local{};
+            if (FileTimeToSystemTime(&fileTime, &utc)) {
+                // A date-only tag already denotes a calendar day in its own right.
+                if (value.size() == 10) local = utc;
+                else if (!SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local)) return wide(value);
+                wchar_t date[128]{};
+                if (GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, &local, nullptr, date, 128))
+                    return date;
+            }
+        }
+    }
     if (key == "rating_fraction" && !value.empty()) {
         double fraction = 0;
         const auto result = std::from_chars(value.data(), value.data() + value.size(), fraction);
