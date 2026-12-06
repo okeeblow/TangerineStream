@@ -21,6 +21,14 @@ void setListHeader(HWND list, const Columns& fields, const std::vector<std::stri
     }
 }
 
+void ReportColumns::rowsChanged() {
+    contentWidth.clear();
+    firstValue.clear();
+    varying.clear();
+    distinctCredits = distinctCounts = includeDisc = false;
+    measured = false;
+}
+
 void ReportColumns::measure(HWND list, const Columns& fields, int rowCount, const ReportContext& context, const Cell& cell) {
     const auto currentFont = reinterpret_cast<HFONT>(SendMessageW(list, WM_GETFONT, 0, 0));
     const auto currentDpi = windowDpi(list);
@@ -28,11 +36,7 @@ void ReportColumns::measure(HWND list, const Columns& fields, int rowCount, cons
         dpi = currentDpi;
         font = currentFont;
         headerWidth.clear();
-        contentWidth.clear();
-        firstValue.clear();
-        varying.clear();
-        distinctCredits = distinctCounts = includeDisc = false;
-        measured = false;
+        rowsChanged();
         appliedWidth.clear();
         manualWidth.clear();
     }
@@ -47,8 +51,10 @@ void ReportColumns::measure(HWND list, const Columns& fields, int rowCount, cons
             return static_cast<int>(size.cx);
         };
         // The first filter row totals every group and has no metadata of its own.
-        const int first = std::max(summary ? 1 : 0, std::clamp(ListView_GetTopIndex(list), 0, std::max(0, rowCount - 1)));
-        const int sampleSize = std::clamp(ListView_GetCountPerPage(list) + 1, 32, 128);
+        const int firstRow = summary ? 1 : 0;
+        const bool wholeList = rowCount <= 128;
+        const int first = wholeList ? firstRow : std::clamp(ListView_GetTopIndex(list), firstRow, rowCount - 1);
+        const int sampleSize = wholeList ? rowCount : std::clamp(ListView_GetCountPerPage(list) + 1, 32, 128);
         for (const auto& field : fields)
             headerWidth[field.key] = extent(field.label) + MulDiv(18, dpi, 96);
         auto measureRows = [&](int start) {
@@ -148,7 +154,7 @@ void ReportColumns::fit(HWND list, const Columns& fields, const std::vector<std:
     measure(list, fields, rowCount, context, cell);
     RECT outer{};
     GetWindowRect(list, &outer);
-    // Always budget for the scrollbar so selecting a shorter album leaves its headers still.
+    // Reserve the scrollbar before the native control updates its scroll range.
     const int width = std::max(0L, outer.right - outer.left - systemMetricForDpi(SM_CXVSCROLL, dpi) - 2);
     const std::string title = fields.front().key;
     auto preferred = [&](const std::string& key) {
@@ -207,13 +213,13 @@ void ReportColumns::fit(HWND list, const Columns& fields, const std::vector<std:
             if (!fits) break;
         }
         // Share space between the identifying text columns before admitting more headings.
-        auto growText = [&](int limit) {
+        auto growText = [&] {
             auto growing = flexible;
             while (remaining > 0 && !growing.empty()) {
                 const int share = std::max(1, remaining / static_cast<int>(growing.size()));
                 for (auto it = growing.begin(); it != growing.end();) {
                     int& pixels = widths[*it];
-                    const int target = std::min(preferred(*it), std::max(pixels, limit));
+                    const int target = preferred(*it);
                     const int extra = std::min({share, remaining, target - pixels});
                     pixels += extra;
                     remaining -= extra;
@@ -222,18 +228,20 @@ void ReportColumns::fit(HWND list, const Columns& fields, const std::vector<std:
                 }
             }
         };
-        growText(MulDiv(200, dpi, 96));
         auto admit = [&](const std::string& key) {
-            const bool descriptive = key == "genre" || key == "albumArtist" || key == "owner" ||
+            const bool descriptive = key == "artist" || key == "album" || key == "genre" || key == "albumArtist" || key == "owner" ||
                                      key == "details" || key == "comment" || key == "path" || key == "id";
             if (!reserve(key, descriptive)) return false;
-            if (descriptive) growText(MulDiv(200, dpi, 96));
+            if (descriptive) growText();
             return true;
         };
-        if (fits && admit(order.sortField)) {
-            for (const auto& key : order.metadata) if (!admit(key)) break;
+        if (fits) fits = reserve(order.sortField, true);
+        growText();
+        if (fits) for (const auto& key : order.metadata) {
+            if (key == title) growText();
+            else if (!admit(key)) break;
         }
-        growText(width);
+        growText();
         // Admission priority can change with the sort. Keep a heading under the
         // pointer when the listener clicks it a second time to reverse the order.
         auto append = [&](const std::string& key) {

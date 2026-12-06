@@ -202,6 +202,7 @@ struct AlbumResultTracks {
 
 struct ViewDetails {
     ViewProjection projection;
+    bool refitReports = true;
     std::shared_ptr<const AlbumResultTracks> preview;
     std::vector<size_t> previewOrder;
     std::string previewSort;
@@ -1913,7 +1914,7 @@ private:
         if (detailTiles()) ListView_DeleteAllItems(list);
         else ListView_SetItemCount(list, 0);
     }
-    void replaceRows(const std::function<void()>& replace);
+    void replaceRows(const std::function<void()>& replace, bool newContents = true);
     void resetImages();
     int imageFor(int row);
     void back();
@@ -2301,11 +2302,13 @@ void View::displayOther(NMLVDISPINFOW& info) {
 
 void View::project(bool reorder) {
     if (!projectionSource) return;
+    const bool refitReports = !reorder || projecting;
     projecting = detailsPending = true;
     app->submitDetails(hwnd, [source = projectionSource, songs = trackView(sourceKind()), settings = options,
         selection = filterSelection, sort = order, reverse = descending,
-        indices = reorder ? nullptr : projection.order, cache = cacheLabels](const auto& cancelled) {
+        indices = reorder ? nullptr : projection.order, refitReports, cache = cacheLabels](const auto& cancelled) {
         ViewDetails result;
+        result.refitReports = refitReports;
         result.projection = projectRows(*source, songs, settings, selection, sort, reverse, indices, cache, cancelled);
         return result;
     });
@@ -2355,7 +2358,7 @@ void View::receiveDetails(ViewDetails result) {
                  row = ListView_GetNextItem(control, row, LVNI_SELECTED))
                 selection[previewIndex(row)] |= LVIS_SELECTED;
             if (!selection.empty()) ListView_SetItemState(control, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
-        }
+        } else if (options.columnPolicies[reportKey(1)].automatic) reports[1].rowsChanged();
         previewTracks = std::move(result.preview);
         previewOrder = std::move(result.previewOrder);
         previewCountChanged();
@@ -2370,10 +2373,10 @@ void View::receiveDetails(ViewDetails result) {
         return;
     }
     if (!projectionSource) return;
-    replaceRows([&] { projection = std::move(result.projection); });
+    replaceRows([&] { projection = std::move(result.projection); }, result.refitReports);
 }
 
-void View::replaceRows(const std::function<void()>& replace) {
+void View::replaceRows(const std::function<void()>& replace, bool newContents) {
     using Identity = std::tuple<Id, BrowseKind, std::string, std::string>;
     auto identity = [&](int row) -> Identity {
         if (showTracks()) {
@@ -2407,6 +2410,11 @@ void View::replaceRows(const std::function<void()>& replace) {
     clearPreview();
     fillingFilters = true;
     replace();
+    if (newContents) {
+        if (options.columnPolicies[reportKey(0)].automatic) reports[0].rowsChanged();
+        for (size_t i = 0; filtered() && i < options.filters.size(); ++i)
+            if (options.columnPolicies[reportKey(2 + i)].automatic) reports[2 + i].rowsChanged();
+    }
     if (images && showTiles()) {
         artGeneration = app->artwork.reset(hwnd);
         visibleArt = nearbyArt = {};
@@ -3947,6 +3955,7 @@ void View::chooseColumns(int pane, POINT point) {
     if (!chosen || chosen > fields.size() + 1) return;
     if (chosen == 1) {
         if (policy.automatic) stored = visible;
+        else reports[pane].rowsChanged();
         policy.automatic = !policy.automatic;
     } else {
         const std::string key = fields[chosen - 2].key;

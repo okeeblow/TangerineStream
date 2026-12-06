@@ -12,10 +12,10 @@ struct ReportContext {
     bool serverHasDiscNumbers = false;
 };
 
-// Measurements belong to the open table. Changing its selection only replaces the rows.
 struct ReportColumns {
     using Cell = std::function<std::wstring(int, std::string_view)>;
     std::vector<std::string> visible;
+    void rowsChanged();
     void fit(HWND list, const Columns& fields, const std::vector<std::string>& configured, const ColumnPolicy& policy,
              int rowCount, const ReportContext& context, const Cell& cell);
 

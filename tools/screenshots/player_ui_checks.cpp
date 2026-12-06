@@ -228,26 +228,27 @@ void seedAlbums(const fs::path& directory) {
     BrowsePage albums, allTracks;
     for (const auto number : {1,2}) {
         const auto id=std::to_string(number);
-        LibraryItem album{{BrowseKind::albumTracks,id,number==1 ? "&TWICE" : std::string(200,'W'),server},"Artist",{},number};
+        LibraryItem album{{BrowseKind::albumTracks,id,number==1 ? "&TWICE" :
+            "Work It Out from Sonic R (Original Soundtrack, Remixes, and Instrumental Versions)",server},"Artist",{},number};
         albums.items.push_back(album);
         BrowsePage songs;
         for (int track=1; track<=number; ++track) {
             Track song;
             song.server=server;
             song.id=id+"-"+std::to_string(track);
-            song.title=number==1 ? "Short title" : std::string(120,'W');
+            song.title=number==1 ? "Short title" : track==1 ? "Work It Out" : "Work It Out (Extended Instrumental Mix)";
             song.album=album.target.title;
             song.albumId=id;
             song.duration=210;
             song.trackNumber=number==1 ? track : (track==1 ? 101 : 110);
-            song.artist="The Orchestra with a Very Long Recording Credit";
+            song.artist=number==1 ? "The Orchestra and Chorus" : "Richard Jacques featuring TJ Davis and the Orchestra";
             song.genre="Pop";
             // Only the other album tags disc 1. The open album has no disc tags.
             song.discNumber=number==2 ? 1 : 0;
             song.suffix="flac";
             song.year=2026;
             song.metadata.tags["year"]=number==1 ? R"(2026\\2026-12-01\\2031)" : R"(2026\\2026)";
-            song.metadata.tags["created"]="2026-12-05T00:30:00Z";
+            if (number==1) song.metadata.tags["created"]="2026-12-05T00:30:00Z";
             song.metadata.tags["bpm"]="0";
             if (number==2) song.metadata.tags["bpm"]=track==1 ? "120.25" : "120.5";
             songs.tracks.push_back(song);
@@ -379,13 +380,25 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     require(cellText(L"Disc")==L"1" && cellText(L"Track")==L"1" && cellText(L"Track",1)==L"10",
             "The native track table lost the tens digit of a track numbered from 101");
     require(rect(picker).bottom<=rect(ListView_GetHeader(tracks)).top,"Long album name overlapped the columns");
-    require(headers()==first,"Changing albums refitted the existing track table");
+    const auto second=headers();
+    for (const auto* field : {L"Title",L"Artist"})
+        require(second.at(field)>first.at(field) &&
+                second.at(field)>=ListView_GetStringWidth(tracks,cellText(field,1).c_str())+MulDiv(8,dpi,96),
+                "The next album clipped a remix title or a performer credit");
+    require(!second.count(L"Date Added"),"The next album inherited an empty Date Added column");
+    select(0);
+    require(headers()==first,"Returning to the short album did not restore its columns");
+    select(1);
     menuChoice=L"Automatically show and hide columns";
     SendMessageW(picker,BM_CLICK,0,0);
+    select(0);
+    require(headers()==second,"A new album changed manually fixed columns");
     resize(260,1600);
-    require(headers().size()==first.size(),"The column menu did not freeze visible fields");
+    require(headers().size()==second.size(),"The column menu did not freeze visible fields");
     SendMessageW(header,WM_CONTEXTMENU,reinterpret_cast<WPARAM>(header),MAKELPARAM(-1,-1));
-    require(headers().size()<first.size(),"Automatic columns did not respond to a narrow window");
+    require(headers().size()<second.size(),"Automatic columns did not respond to a narrow window");
+    resize(1050,1600);
+    require(headers()==first,"Resuming automatic columns did not measure the current album");
     menu(L"Album covers");
     require(!IsWindowVisible(tracks),"Explicit covers still showed tracks");
     resize(1050,290);
@@ -408,6 +421,16 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     GetWindowRect(picker,&hit);
     require(hit.right-hit.left>=MulDiv(48,dpi,96) && hit.bottom-hit.top>=MulDiv(48,dpi,96),
             "Touch column picker was too small");
+    const int titleWidth=headers().at(L"Title")+MulDiv(40,dpi,96);
+    for (int i=0;i<Header_GetItemCount(ListView_GetHeader(tracks));++i) {
+        wchar_t name[64]{};
+        LVCOLUMNW col{};
+        col.mask=LVCF_TEXT; col.pszText=name; col.cchTextMax=64;
+        ListView_GetColumn(tracks,i,&col);
+        if (std::wstring_view(name)==L"Title") ListView_SetColumnWidth(tracks,i,titleWidth);
+    }
+    select(1);
+    require(headers().at(L"Title")==titleWidth,"Changing albums discarded a manually adjusted width");
     DestroyWindow(view);
     view=reinterpret_cast<HWND>(plugin->MessageProc(ML_MSG_TREE_ONCREATEVIEW,tracksNavigationId,
                                                     reinterpret_cast<INT_PTR>(library),0));
@@ -419,6 +442,8 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     auto previous=headers();
     require(previous.count(L"Artist") && previous.count(L"Album") && previous.count(L"Format") && !previous.count(L"BPM"),
             "The wide Tracks table lost mixed-album credits or added tempo without a request");
+    ListView_EnsureVisible(tracks,152,FALSE);
+    require(headers()==previous,"Scrolling changed automatic columns");
     for (int width=1000;width>=120;width-=20) {
         resize(width,760);
         const auto current=headers();
@@ -458,8 +483,20 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     menuChoice=L"BPM";
     SendMessageW(picker,BM_CLICK,0,0);
     require(headers().count(L"BPM"),"The column picker did not show BPM");
+    auto search=[&](const wchar_t* query) {
+        SetDlgItemTextW(view,IDC_QUERY,query);
+        SendMessageW(view,WM_COMMAND,IDC_SEARCH,0);
+        pumpUntil("The filtered tracks did not arrive",[&] {
+            return ListView_GetItemCount(tracks)==1 && cellText(L"Title").find(query)!=std::wstring::npos;
+        });
+        return headers();
+    };
+    const auto remix=search(L"Extended Instrumental Mix");
+    const auto single=search(L"Short title");
+    require(remix.at(L"Title")>single.at(L"Title") && !remix.count(L"Date Added") && single.count(L"Date Added"),
+            "A new search reused the previous track widths or visible metadata");
     DestroyWindow(view);
-    std::cout<<"PASS Albums and Tracks at "<<dpi<<" DPI: album layouts, compound Year, steady headers, horizontal resizing, and column overrides"<<std::endl;
+    std::cout<<"PASS Albums and Tracks at "<<dpi<<" DPI: album refits, compound Year, scrolling, resizing, and column overrides"<<std::endl;
 }
 
 void runOnDesktop(HDESK desktop,LibraryCheck check) {
