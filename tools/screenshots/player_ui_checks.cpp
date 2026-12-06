@@ -2,6 +2,7 @@
 #include "host/ml_sdk.hpp"
 #include "resources/resources.h"
 #include "storage/store.hpp"
+#include "ui/dpi.hpp"
 #include <sstream>
 #include <thread>
 
@@ -11,7 +12,7 @@ namespace fs=std::filesystem;
 using namespace tangerine;
 constexpr int queryId=1206, playlistId=1122, jumpId=4918, modeId=4933, resultsId=0x7155;
 std::wstring profile, desktopName, menuChoice;
-UINT_PTR nextNavigationId=40;
+UINT_PTR nextNavigationId=40, albumsNavigationId=0;
 int nativeQueries=0;
 bool jumpRequested=false;
 
@@ -28,6 +29,16 @@ void verifyDesktop(DWORD thread) {
             desktopName==name,"The test window is outside its private desktop");
 }
 
+UINT selectedMenuCommand(HMENU menu) {
+    wchar_t text[128]{};
+    for (int i=0;i<GetMenuItemCount(menu);++i) {
+        if (GetMenuStringW(menu,i,text,128,MF_BYPOSITION) && menuChoice==text) return GetMenuItemID(menu,i);
+        if (HMENU child=GetSubMenu(menu,i))
+            if (auto command=selectedMenuCommand(child)) return command;
+    }
+    return 0;
+}
+
 LRESULT CALLBACK hostProc(HWND window,UINT msg,WPARAM w,LPARAM l) {
     if (msg==WM_COMMAND && LOWORD(w)==40194) {
         jumpRequested=true;
@@ -39,17 +50,19 @@ LRESULT CALLBACK hostProc(HWND window,UINT msg,WPARAM w,LPARAM l) {
         return 0;
     }
     if (msg==WM_ML_IPC) {
-        if (l==ML_IPC_NAVCTRL_INSERTITEM) return ++nextNavigationId;
+        if (l==ML_IPC_NAVCTRL_INSERTITEM) {
+            const auto& item=reinterpret_cast<NAVINSERTSTRUCT*>(w)->item;
+            ++nextNavigationId;
+            if (item.pszText && std::wstring_view(item.pszText)==L"Albums") albumsNavigationId=nextNavigationId;
+            return nextNavigationId;
+        }
         if (l==ML_IPC_NAVITEM_GETINFO) {
             auto& item=*reinterpret_cast<NAVITEM*>(w);
             item.id=reinterpret_cast<UINT_PTR>(item.hItem);
             return TRUE;
         }
         if (l==ML_IPC_TRACKSKINNEDPOPUPEX) {
-            auto menu=reinterpret_cast<MLSKINNEDPOPUP*>(w)->hmenu;
-            wchar_t text[128]{};
-            for (int i=0;i<GetMenuItemCount(menu);++i)
-                if (GetMenuStringW(menu,i,text,128,MF_BYPOSITION) && menuChoice==text) return GetMenuItemID(menu,i);
+            return selectedMenuCommand(reinterpret_cast<MLSKINNEDPOPUP*>(w)->hmenu);
         }
         return 0;
     }
@@ -193,14 +206,126 @@ void checkJump(HWND player,HWND library,HINSTANCE module) {
     std::cout<<"PASS Jump To Song / Jump To File: library J, two-server and one-server results, playlist menu, player J, native captions and query width"<<std::endl;
 }
 
-void runOnDesktop(HDESK desktop,bool recovery) {
+void seedAlbums(const fs::path& directory) {
+    Store store(directory);
+    std::vector<Server> accounts(1);
+    accounts[0].name="Album fixture";
+    accounts[0].url=Loopback{false}.origin(1);
+    accounts[0].user="fixture";
+    accounts[0].password="fixture";
+    store.saveProfiles(accounts,128,false);
+    store.setOfflineMode(true);
+    const Id server=accounts[0].id;
+    BrowsePage albums;
+    for (const auto number : {1,2}) {
+        const auto id=std::to_string(number);
+        LibraryItem album{{BrowseKind::albumTracks,id,"Album "+id,server},"Artist",{},number};
+        albums.items.push_back(album);
+        BrowsePage songs;
+        for (int track=1; track<=number; ++track) {
+            Track song;
+            song.server=server;
+            song.id=id+"-"+std::to_string(track);
+            song.title=number==1 ? "Short title" : std::string(120,'W');
+            song.album=album.target.title;
+            song.albumId=id;
+            song.duration=210;
+            song.trackNumber=track;
+            song.artist="Artist";
+            song.suffix="flac";
+            song.year=2026;
+            song.metadata.tags["year"]=number==1 ? R"(2026\\2026-12-01)" : "2026";
+            songs.tracks.push_back(song);
+        }
+        store.rememberPage(server,album.target,true,0,songs);
+    }
+    store.rememberPage(server,{BrowseKind::albums,{},{}},true,0,albums);
+}
+
+void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
+    HWND view=reinterpret_cast<HWND>(plugin->MessageProc(ML_MSG_TREE_ONCREATEVIEW,albumsNavigationId,
+                                                         reinterpret_cast<INT_PTR>(library),0));
+    require(IsWindow(view),"Could not open Albums");
+    verifyDesktop(GetWindowThreadProcessId(view,nullptr));
+    const int dpi=windowDpi(view);
+    auto resize=[&](int w,int h) {
+        SetWindowPos(view,nullptr,0,0,MulDiv(w,dpi,96),MulDiv(h,dpi,96),SWP_NOACTIVATE|SWP_NOZORDER|SWP_SHOWWINDOW);
+    };
+    auto albums=GetDlgItem(view,IDC_TRACKS), tracks=GetDlgItem(view,IDC_RESULTS);
+    auto picker=GetDlgItem(view,IDC_CHOOSE_COLUMNS+1);
+    auto menu=[&](const wchar_t* label) {
+        menuChoice=label;
+        SendDlgItemMessageW(view,IDC_VIEW_OPTIONS,BM_CLICK,0,0);
+    };
+    auto headers=[&] {
+        std::map<std::wstring,int> widths;
+        for (int i=0;i<Header_GetItemCount(ListView_GetHeader(tracks));++i) {
+            wchar_t text[128]{};
+            LVCOLUMNW col{};
+            col.mask=LVCF_TEXT;
+            col.pszText=text;
+            col.cchTextMax=128;
+            ListView_GetColumn(tracks,i,&col);
+            widths.emplace(text,ListView_GetColumnWidth(tracks,i));
+        }
+        return widths;
+    };
+    resize(1050,290);
+    pumpUntil("The first Albums page did not arrive",[&] {return ListView_GetItemCount(albums)==2;});
+    require(!IsWindowVisible(tracks),"The compact Albums view split the pane");
+    resize(1050,1600);
+    require(IsWindowVisible(tracks) && IsWindowVisible(picker),"Roomy Albums did not show the track list and column picker");
+    auto select=[&](int index) {
+        ListView_SetItemState(albums,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+        ListView_SetItemState(albums,index,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+        pumpUntil("Missing selected album tracks",[&] {return ListView_GetItemCount(tracks)==index+1;});
+    };
+    select(0);
+    const auto first=headers();
+    require(first.count(L"Year") && first.at(L"Year")>=ListView_GetStringWidth(tracks,LR"(2026\\2026-12-01)"),
+            "The initial Year column clipped a compound date");
+    select(1);
+    require(headers()==first,"Changing albums refitted the existing track table");
+    menuChoice=L"Automatically show and hide columns";
+    SendMessageW(picker,BM_CLICK,0,0);
+    resize(260,1600);
+    require(headers().size()==first.size(),"The column menu did not freeze visible fields");
+    auto header=ListView_GetHeader(tracks);
+    SendMessageW(header,WM_CONTEXTMENU,reinterpret_cast<WPARAM>(header),MAKELPARAM(-1,-1));
+    require(headers().size()<first.size(),"Automatic columns did not respond to a narrow window");
+    menu(L"Album covers");
+    require(!IsWindowVisible(tracks),"Explicit covers still showed tracks");
+    resize(1050,290);
+    menu(L"Album covers with track list");
+    require(IsWindowVisible(tracks),"Explicit split did not fit a small window");
+    menu(L"Automatic album layout");
+    require(!IsWindowVisible(tracks),"Automatic layout did not restore the compact view");
+    menu(L"Undo album layout change");
+    require(IsWindowVisible(tracks),"Undo did not restore the explicit split");
+    menu(L"Automatic album layout");
+    resize(950,760);
+    require(IsWindowVisible(tracks),"Traditional view did not use the space for tracks");
+    menu(L"Touch");
+    require(!IsWindowVisible(tracks),"Automatic split ignored Touch row heights");
+    resize(950,1600);
+    require(IsWindowVisible(tracks),"Roomy Touch view did not show tracks");
+    RECT hit{};
+    GetWindowRect(picker,&hit);
+    require(hit.right-hit.left>=MulDiv(48,dpi,96) && hit.bottom-hit.top>=MulDiv(48,dpi,96),
+            "Touch column picker was too small");
+    DestroyWindow(view);
+    std::cout<<"PASS Albums at "<<dpi<<" DPI: Traditional and Touch splits, undo, compound Year, steady headers, and per-pane column menus"<<std::endl;
+}
+
+void runOnDesktop(HDESK desktop,LibraryCheck check) {
     require(SetThreadDesktop(desktop)!=FALSE,"Could not enter the private desktop");
     verifyDesktop(GetCurrentThreadId());
     BYTE keyboard[256]{};
     require(SetKeyboardState(keyboard)!=FALSE,"Could not initialize test thread key state");
     const auto directory=fs::path(profile)/L"Plugins"/L"Tangerine Stream";
     fs::create_directories(directory);
-    if (recovery) makeFutureLibrary(directory/L"library.sqlite3",nullptr);
+    if (check==LibraryCheck::recovery) makeFutureLibrary(directory/L"library.sqlite3",nullptr);
+    else if (check==LibraryCheck::layout) seedAlbums(directory);
     else seedJump(directory);
     auto module=GetModuleHandleW(nullptr);
     WNDCLASSW wc{};
@@ -227,7 +352,7 @@ void runOnDesktop(HDESK desktop,bool recovery) {
     plugin->hwndWinampParent=player;plugin->hwndLibraryParent=library;plugin->hDllInstance=dll;
     require(plugin->init()==0,"Plug-in initialization failed");
     try {
-        if (recovery) {
+        if (check==LibraryCheck::recovery) {
             auto view=reinterpret_cast<HWND>(plugin->MessageProc(ML_MSG_TREE_ONCREATEVIEW,nextNavigationId,
                                              reinterpret_cast<INT_PTR>(library),0));
             require(IsWindow(view),"Missing recovery view");
@@ -242,24 +367,39 @@ void runOnDesktop(HDESK desktop,bool recovery) {
                     !fs::exists(directory/Store::separateLibraryDirectory),"Incorrect pending-listen recovery display");
             DestroyWindow(view);
             std::cout<<"PASS future library: plug-in displayed the pending-listen warning and kept the original profile"<<std::endl;
-        } else checkJump(player,library,module);
+        } else if (check==LibraryCheck::layout) checkLayout(plugin,library);
+        else checkJump(player,library,module);
     } catch (...) {plugin->quit();throw;}
     plugin->quit();
     FreeLibrary(dll);
     DestroyWindow(library);DestroyWindow(player);
+    UnregisterClassW(wc.lpszClassName,module);
 }
 }
-void checkPlayerUI(bool recovery) {
+void runPrivateCheck(LibraryCheck check, HANDLE dpiContext) {
     desktopName=L"TangerineTest-"+tangerine::wide(tangerine::randomHex());
     profile=(fs::temp_directory_path()/desktopName).wstring();
     HDESK desktop=CreateDesktopW(desktopName.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
     require(desktop!=nullptr,"Could not create a private desktop for the UI test");
     std::exception_ptr error;
     std::thread worker([&] {
-        try {runOnDesktop(desktop,recovery);} catch (...) {error=std::current_exception();}
+        try {
+            using SetContext=HANDLE (WINAPI*)(HANDLE);
+            auto setContext=reinterpret_cast<SetContext>(reinterpret_cast<void*>(
+                GetProcAddress(GetModuleHandleW(L"user32.dll"),"SetThreadDpiAwarenessContext")));
+            if (dpiContext && setContext) setContext(dpiContext);
+            runOnDesktop(desktop,check);
+        } catch (...) {error=std::current_exception();}
     });
     worker.join();
     CloseDesktop(desktop);
     if (error) std::rethrow_exception(error);
 }
+void checkPlayerUI(LibraryCheck check) {
+    if (check==LibraryCheck::layout) {
+        runPrivateCheck(check,DPI_AWARENESS_CONTEXT_UNAWARE);
+        runPrivateCheck(check,DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    } else runPrivateCheck(check,nullptr);
+}
+
 }
