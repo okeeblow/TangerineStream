@@ -1,4 +1,5 @@
 #include "media/artwork.hpp"
+#include "playback/playback.hpp"
 #include "network/server.hpp"
 #include "host/sdk_services.hpp"
 
@@ -488,6 +489,19 @@ void ArtworkLoader::load() {
         } else if (recheck) {
             try { refreshCover(request, factory.Get()); } catch (const std::exception&) {}
         } else {
+            if (background && meteredInternet()) {
+                std::scoped_lock lock(mutex_);
+                if (generation_ != request.generation || !visibleRows_.count(request.row)) {
+                    if (generation_ == request.generation) {
+                        startedRows_.erase(request.row);
+                        requests_.erase(std::remove_if(requests_.begin(), requests_.end(),
+                            [this](const Request& queued) { return !visibleRows_.count(queued.row); }), requests_.end());
+                    }
+                    --backgroundLoads_;
+                    ready_.notify_all();
+                    continue;
+                }
+            }
             const Id server = request.item.target.server;
             Thumbnail thumbnail{request.row, {}, {server, artworkKey(request.item)}};
             bool hasData = false;
