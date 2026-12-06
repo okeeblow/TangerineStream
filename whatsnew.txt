@@ -3,6 +3,7 @@ Tangerine Stream 0.73 (December 5th, 2026):
 * album track lists give track numbers priority and skip the repeated album name
 * Disc gets priority in track lists when the server has disc tags, including disc 1
 * Date added uses the Windows short date
+* Disc sorts tracks in playing order, including combined Track tags like 2-6 when the server supplies them
 
 Tangerine Stream 0.72 (December 4th, 2026):
 * Albums shows one cover per album and adds a track list when there's room for two rows of covers and a dozen songs

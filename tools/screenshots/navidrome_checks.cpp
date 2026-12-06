@@ -1,6 +1,7 @@
 #include <httplib.h>
 #include "navidrome_checks.hpp"
 #include "demo.hpp"
+#include "catalog/browse_sort.hpp"
 #include "catalog/sync.hpp"
 #include "storage/store.hpp"
 #include <chrono>
@@ -15,6 +16,20 @@ using namespace tangerine;
 using Counts = std::map<std::string,int>;
 using Handler = httplib::Server::HandlerResponse;
 const BrowseLocation tracks{BrowseKind::tracks,{},{}};
+
+// The native API can return zero numeric fields alongside the original Track text.
+constexpr char discOrderSongs[] = R"([
+    {"albumId":"disc-order","id":"mapped","trackNumber":0,"discNumber":0,"tags":{"track":["2-6"]}},
+    {"albumId":"disc-order","id":"ten","track":"1-10"},
+    {"albumId":"disc-order","id":"six","track":"01-06"},
+    {"albumId":"disc-order","id":"totals","track":"7/12","discNumber":"2/2"},
+    {"albumId":"disc-order","id":"explicit","trackNumber":"1-2","discNumber":2},
+    {"albumId":"disc-order","id":"no-disc","track":9},
+    {"albumId":"disc-order","id":"malformed","track":"2-6oops"},
+    {"albumId":"disc-order","id":"overflow","track":"2147483648"},
+    {"albumId":"disc-order","id":"max","track":2147483647},
+    {"albumId":"disc-order","id":"unsplit","track":206}
+])";
 
 void require(bool ok,const char* message) {
     if (!ok) throw Error(message);
@@ -90,6 +105,10 @@ struct EventsFixture {
             reply.set_content(found?"[{\"id\":"+jsonString(entity->first)+",\"name\":"+jsonString(entity->second)+
                 ",\"importedAt\":"+jsonString(imported)+"}]":"[]","application/json");
         } else if (path=="/api/song") {
+            if (album=="disc-order") {
+                reply.set_content(discOrderSongs,"application/json");
+                return Handler::Handled;
+            }
             if (expired) {expired=false;reply.status=401;return Handler::Handled;}
             if (songStatus!=200) {reply.status=songStatus;return Handler::Handled;}
             if (!id.empty() && id==brokenId) {reply.set_content("{}","application/json");return Handler::Handled;}
@@ -109,6 +128,39 @@ std::map<std::string,std::string> savedSongs(Store& store,Id account) {
     std::map<std::string,std::string> saved;
     for (auto& song:store.browseList(account,tracks,{}).tracks) saved.emplace(song.id,song.title);
     return saved;
+}
+
+void checkDiscOrder(HttpClient& http, Server account) {
+    const BrowseLocation album{BrowseKind::albumTracks,"disc-order",{}};
+    const auto profile=std::filesystem::temp_directory_path()/("DiscOrder-"+randomHex());
+    {
+        Store cache(profile);
+        std::vector<Server> accounts{account};
+        accounts.front().id=0;
+        cache.saveProfiles(accounts,128,false);
+        account=accounts.front();
+        auto page=http.connect(account)->albumSongs(album.id,0);
+        cache.rememberPage(account.id,album,true,0,page);
+    }
+    Store reopened(profile);
+    auto songs=reopened.browseList(account.id,album,{}).tracks;
+    auto ids=[&] {
+        std::string result;
+        for (const auto& track : songs) result+=track.id+" ";
+        return result;
+    };
+    const std::string firstDisc="six no-disc ten unsplit max malformed overflow ";
+    const std::string secondDisc="explicit mapped totals ";
+    require(ids()==firstDisc+secondDisc,"Cached album lost disc or track order");
+    require(songs.front().discNumber==1 && songs.front().trackNumber==6 &&
+            songs[1].discNumber==0 && songs[1].trackNumber==9,
+            "Combined tags or untagged disc numbers changed in the cache");
+    const auto disc=defaultSort(BrowseKind::albumTracks);
+    sortRows(songs,disc,true);
+    require(ids()==secondDisc+firstDisc,"Reversing Disc changed track order within a disc");
+    sortRows(songs,disc,false);
+    require(ids()==firstDisc+secondDisc,"Disc did not sort by track number within each disc");
+    std::cout<<"PASS numeric Disc and Track order from the server and the reopened catalog"<<std::endl;
 }
 
 void checkCatalog(EventsFixture& fixture,Store& store,HttpClient& http,Id id) {
@@ -275,6 +327,7 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
         store.rememberServerSoftware(account,http.connect(account)->querySoftwareType());
         account=store.server(account.id);
         require(account.isNavidrome(),"Imposter discovery did not enable the native API");
+        checkDiscOrder(http,account);
         checkCatalog(fixture,store,http,account.id);
         checkFailures(fixture,store,http,account);
     } catch (...) {shutdown();throw;}
