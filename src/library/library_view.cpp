@@ -71,7 +71,7 @@ struct PresetFilter {
             }
             return false;
         }
-        if (key == "missing") return t.title.empty() || t.album.empty() || t.artist.empty();
+        if (key == "missing") return t.title.empty() || t.metadata.tags.count("filenameTitle") || t.album.empty() || t.artist.empty();
         if (key == "rock" || key == "classical") return matches(t.genre, key == "rock" ? L"rock" : L"classical");
         if (!cutoff.empty()) {
             auto value = browseField(t, key);
