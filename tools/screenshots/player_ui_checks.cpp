@@ -246,7 +246,7 @@ void seedAlbums(const fs::path& directory) {
             song.discNumber=number==2 ? 1 : 0;
             song.suffix="flac";
             song.year=2026;
-            song.metadata.tags["year"]=number==1 ? R"(2026\\2026-12-01)" : "2026";
+            song.metadata.tags["year"]=number==1 ? R"(2026\\2026-12-01\\2031)" : R"(2026\\2026)";
             song.metadata.tags["created"]="2026-12-05T00:30:00Z";
             song.metadata.tags["bpm"]="0";
             if (number==2) song.metadata.tags["bpm"]=track==1 ? "120.25" : "120.5";
@@ -344,7 +344,7 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     require(hidden!=textPixels(UIS_CLEAR),"The caption dropped the literal ampersand");
     SetWindowTextW(label,L"&TWICE");
     const auto first=headers();
-    require(first.count(L"Year") && first.at(L"Year")>=ListView_GetStringWidth(tracks,L"2026-12-01"),
+    require(first.count(L"Year") && first.at(L"Year")>=ListView_GetStringWidth(tracks,L"2026-12-01 / 2031"),
             "The initial Year column clipped a compound date");
     require(first.count(L"Artist") && first.count(L"Track") && first.count(L"Genre") && first.count(L"Format") &&
             first.count(L"Disc") && !first.count(L"Album") && !first.count(L"Album artist"),
@@ -362,7 +362,7 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
         throw Error("Missing test column");
     };
     require(cellText(L"Disc").empty(),"The album acquired a disc number from a different record");
-    require(cellText(L"Year")==L"2026-12-01","The Year column repeated the year of a full date");
+    require(cellText(L"Year")==L"2026-12-01 / 2031","The Year column lost a distinct year or repeated a full date's year");
     SYSTEMTIME utc{2026,12,0,5,0,30}, local{};
     wchar_t shortDate[128]{};
     require(SystemTimeToTzSpecificLocalTime(nullptr,&utc,&local) &&
@@ -375,6 +375,7 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     resize(1050,1600);
     require(headers()==first,"Widening the album did not restore its measured columns");
     select(1);
+    require(cellText(L"Year")==L"2026","The Year column kept an exact duplicate year");
     require(rect(picker).bottom<=rect(ListView_GetHeader(tracks)).top,"Long album name overlapped the columns");
     require(headers()==first,"Changing albums refitted the existing track table");
     menuChoice=L"Automatically show and hide columns";

@@ -186,7 +186,7 @@ void rest(Catalog& db,const Request& request,Reply& reply) {
     if (route=="getStarred2") {
         subsonic(reply,"\"starred2\":{"+property("album",db.list("starred/album",0,INT_MAX))+","+
             property("artist",db.list("starred/artist",0,INT_MAX))+","+property("song",db.list("starred/song",0,INT_MAX))+"}");
-    } else if (route=="getAlbum") group("album","song",db.list("album/"+id,0,INT_MAX));
+    } else if (route=="getAlbum") group("album","song",id=="metadata" ? metadataSongs : db.list("album/"+id,0,INT_MAX));
     else if (route=="getPlaylist") group("playlist","entry",db.list("playlist/"+id,0,INT_MAX));
     else if (route=="getSong") subsonic(reply,property("song",db.object("song",id)));
     else if (route=="getMusicFolders") group("musicFolders","musicFolder",db.list("folder",0,INT_MAX));
@@ -195,7 +195,7 @@ void rest(Catalog& db,const Request& request,Reply& reply) {
     else if (route=="getPlaylists") group("playlists","playlist",db.list("playlist",0,INT_MAX));
     else if (route=="getArtists") group("artists","index","[{\"artist\":"+db.list("albumartist",0,INT_MAX)+"}]");
     else if (route=="getArtist") group("artist","album",db.list("artist/"+id,0,INT_MAX));
-    else if (route=="getMusicDirectory") group("directory","child",db.list("directory/"+id,0,INT_MAX));
+    else if (route=="getMusicDirectory") group("directory","child",id=="metadata" ? metadataSongs : db.list("directory/"+id,0,INT_MAX));
     else if (route=="getAlbumList2") group("albumList2","album",db.list(param(request,"type")=="byGenre"?
         "genre/"+param(request,"genre"):"album",index(request,"offset",0),index(request,"size",10)));
     else if (route=="search3") {
