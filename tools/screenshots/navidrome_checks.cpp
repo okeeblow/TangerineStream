@@ -109,6 +109,16 @@ struct EventsFixture {
             reply.set_content(found?"[{\"id\":"+jsonString(entity->first)+",\"name\":"+jsonString(entity->second)+
                 ",\"importedAt\":"+jsonString(imported)+"}]":"[]","application/json");
         } else if (path=="/api/song") {
+            if (album=="hundreds") {
+                reply.set_content(R"([
+                    {"albumId":"hundreds","id":"201","title":"201","trackNumber":201,"path":"CD1/First.flac"},
+                    {"albumId":"hundreds","id":"106","title":"106","track":"106"},
+                    {"albumId":"hundreds","id":"110","title":"110","tags":{"track":["110"]}},
+                    {"albumId":"hundreds","id":"101","title":"101","trackNumber":101},
+                    {"albumId":"hundreds","id":"210","title":"210","track":210}
+                ])","application/json");
+                return Handler::Handled;
+            }
             if (album=="metadata") {
                 reply.set_content(metadataSongs,"application/json");
                 return Handler::Handled;

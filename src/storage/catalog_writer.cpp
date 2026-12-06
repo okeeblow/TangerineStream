@@ -15,6 +15,18 @@ void execute(sqlite3* db, const char* sql) {
 
 } // namespace
 
+void refreshAlbumNumbering(sqlite3* db, std::int64_t server, const std::string* album) {
+    const std::string scope = album ? " WHERE server=? AND numbering_album=?" : " WHERE server=?";
+    auto update = [&](const std::string& sql) {
+        Statement statement(db,(sql+scope).c_str());
+        statement.bind(server);
+        if (album) statement.bind(*album);
+        statement.run();
+    };
+    update("DELETE FROM albums_starting_at_101");
+    update("INSERT INTO albums_starting_at_101 SELECT * FROM complete_albums_starting_at_101");
+}
+
 CatalogWriter::CatalogWriter(const std::filesystem::path& path) {
     try {
         if (sqlite3_open_v2(utf8(path.wstring()).c_str(), &db_, SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK)
@@ -139,6 +151,20 @@ bool CatalogWriter::writeList(const Server& profile, const BrowseLocation& locat
     bool changed = !lastCheck(server, location).checkedMs;
     if (onlyIfMissing && !changed) return false;
 
+    std::set<std::string> changedAlbums;
+    const bool partialSongs = kind == tracks && mode != CatalogUpdate::replaceList;
+    auto collectAlbums = [&](const char* predicate) {
+        const std::string sql = std::string("SELECT DISTINCT numbering_album FROM tracks WHERE server=? AND ") + predicate;
+        Statement albums(db_,sql.c_str());
+        albums.bind(server);
+        while (albums.row()) changedAlbums.insert(albums.text(0));
+    };
+    if (partialSongs) {
+        // A deletion or move can change the first track of the old release.
+        collectAlbums(mode == CatalogUpdate::replaceAlbumSongs ? "album_id IN affected_ids" : "remote_id IN affected_ids");
+        collectAlbums("remote_id IN (SELECT remote_id FROM incoming_tracks)");
+    }
+
     const auto playlistTracks = static_cast<int>(BrowseKind::playlistTracks);
     if (location.kind == BrowseKind::playlists) {
         // Servers expose playlist edits through the header's change date and track count.
@@ -210,6 +236,11 @@ bool CatalogWriter::writeList(const Server& profile, const BrowseLocation& locat
     }
     Statement(db_, "INSERT OR REPLACE INTO catalog_lists VALUES(?,?,?,?,?)")
         .bind(server).bind(kind).bind(location.id).bind(nowMs()).bind(scan).run();
+    if (changed && partialSongs) {
+        collectAlbums("remote_id IN (SELECT remote_id FROM incoming_tracks)");
+        for (const auto& album : changedAlbums) if (!album.empty()) refreshAlbumNumbering(db_, server, &album);
+    } else if (changed && kind == tracks) refreshAlbumNumbering(db_, server);
+    if (changed && location.kind == BrowseKind::albumTracks) refreshAlbumNumbering(db_, server, &location.id);
     return changed;
 }
 

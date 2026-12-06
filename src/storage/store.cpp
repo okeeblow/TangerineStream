@@ -1,6 +1,7 @@
 #include "storage/store.hpp"
 #include "catalog/year_tag.hpp"
 #include "storage/migrations.hpp"
+#include "storage/catalog_writer.hpp"
 #include "storage/sqlite_statement.hpp"
 #include "network/server.hpp"
 #include "tangerine_product.h"
@@ -23,7 +24,7 @@ constexpr std::int64_t artworkBudget = 128 * MiB;
 
 constexpr char trackColumns[] =
     "key,server,remote_id,title,artist,album,suffix,mime,duration_seconds,pinned,favorite,bytes,"
-    "cover_id,album_id,artist_id,album_artist_id,album_artist,genre,disc_number,track_number,year,sort_tags,cached_format";
+    "cover_id,album_id,artist_id,album_artist_id,album_artist,genre,disc_number,track_number,year,sort_tags,cached_format,disc_in_track";
 
 // Windows linguistic search can equate text with different Unicode spellings.
 constexpr char linguisticRows[] =
@@ -55,7 +56,8 @@ Track getTrack(const Statement& statement) {
             statement.integer(10) != 0, statement.integer(11), statement.text(12), statement.text(13),
             statement.text(14), statement.text(15), statement.text(16), statement.text(17),
             static_cast<int>(statement.integer(18)), static_cast<int>(statement.integer(19)),
-            static_cast<int>(statement.integer(20)), decodeMediaMetadata(statement.text(21)), statement.text(22)};
+            static_cast<int>(statement.integer(20)), decodeMediaMetadata(statement.text(21)), statement.text(22),
+            statement.integer(23) != 0};
     if (!track.year) {
         auto year = track.metadata.tags.find("year");
         if (year != track.metadata.tags.end()) track.year = firstTagYear(year->second);
@@ -554,7 +556,7 @@ void Store::connectionRestored(Id server) {
 }
 
 Track Store::loadTrack(Id key, bool configuredOnly) {
-    auto sql = std::string("SELECT ") + trackColumns + " FROM tracks WHERE key=?";
+    auto sql = std::string("SELECT ") + trackColumns + " FROM numbered_tracks WHERE key=?";
     auto statement = prepare(sql.c_str());
     statement.bind(key);
     if (!statement.row() || (configuredOnly && !configured_.count(statement.integer(1)))) return {};
@@ -597,7 +599,7 @@ void Store::rememberUnlocked(std::vector<Track>& tracks) {
             .bind(track.coverId).bind(track.albumId).bind(track.artistId).bind(track.albumArtistId)
             .bind(track.albumArtist).bind(track.genre).bind(track.discNumber).bind(track.trackNumber)
             .bind(track.year).bind(encodeMediaMetadata(track.metadata)).run();
-        static const auto sql = std::string("SELECT ") + trackColumns + " FROM tracks WHERE server=? AND remote_id=?";
+        static const auto sql = std::string("SELECT ") + trackColumns + " FROM numbered_tracks WHERE server=? AND remote_id=?";
         auto statement = prepare(sql.c_str());
         statement.bind(track.server).bind(track.id);
         if (statement.row()) track = getTrack(statement);
@@ -612,6 +614,11 @@ void Store::rememberPage(Id server, const BrowseLocation& location, bool unfilte
     rememberUnlocked(page.relatedTracks);
     rememberUnlocked(page.tracks);
     if (location.kind != BrowseKind::tracks) rememberCatalog(server, location, unfiltered, offset, page);
+    if (location.kind == BrowseKind::albumTracks && unfiltered && !offset && !page.more) {
+        refreshAlbumNumbering(db_, server, &location.id);
+        for (auto& track : page.tracks)
+            if (track.trackNumber >= 101 && track.trackNumber <= 999) track = loadTrack(track.key);
+    }
     transaction.commit();
 }
 
@@ -655,6 +662,9 @@ void Store::rememberCatalog(Id server, const BrowseLocation& location, bool unfi
             duration += track.duration;
         }
         saveTotals(location.kind, location.id, static_cast<int>(page.tracks.size()), duration);
+        if (location.kind == BrowseKind::albumTracks)
+            for (const auto& track : page.tracks)
+                save({{BrowseKind::song, track.id, track.title}, track.artist, track.coverId}, 0, track.key);
     }
     if (location.kind == BrowseKind::playlistTracks) {
         Id position = offset;
@@ -682,8 +692,13 @@ BrowsePage readPage(Prepare prepare, Id server, const BrowseLocation& location, 
     const bool complete = hasList(prepare, server, location);
     if (trackView(kind)) {
         const bool playlist = kind == BrowseKind::playlistTracks;
-        const bool membership = playlist || fromSongs || (complete && kind != BrowseKind::offline);
-        auto sql = std::string("SELECT ") + trackColumns + " FROM tracks";
+        bool membership = playlist || fromSongs || (complete && kind != BrowseKind::offline);
+        if (!membership && kind == BrowseKind::albumTracks) {
+            auto saved = prepare("SELECT 1 FROM catalog WHERE server=? AND parent_kind=? AND parent_id=? AND kind=? LIMIT 1");
+            membership = saved.bind(server).bind(static_cast<int>(kind)).bind(location.id)
+                .bind(static_cast<int>(BrowseKind::song)).row();
+        }
+        auto sql = std::string("SELECT ") + trackColumns + " FROM numbered_tracks";
         if (membership) sql += " JOIN (SELECT track_key,slot FROM catalog WHERE server=? AND parent_kind=?"
             " AND parent_id=?) AS membership ON track_key=key";
         sql += " WHERE server=?";
@@ -704,9 +719,9 @@ BrowsePage readPage(Prepare prepare, Id server, const BrowseLocation& location, 
                                    " OR ts_contains(album,:needle))";
         if (playlist) sql += " ORDER BY slot";
         else if (kind == BrowseKind::albumTracks)
-            sql += " ORDER BY max(1,disc_number),(track_number<=0),"
+            sql += " ORDER BY max(1,CASE WHEN disc_in_track THEN track_number/100 ELSE disc_number END),(track_number<=0),"
                    "coalesce(substr(json_extract(nullif(sort_tags,''),'$.vinylPosition'),1,1),'') COLLATE NOCASE,"
-                   "track_number,title COLLATE NOCASE,key";
+                   "CASE WHEN disc_in_track THEN track_number%100 ELSE track_number END,title COLLATE NOCASE,key";
         else sql += " ORDER BY artist COLLATE NOCASE,album COLLATE NOCASE,title COLLATE NOCASE,key";
         sql += " LIMIT ? OFFSET ?";
         auto entries = prepare(sql.c_str());
@@ -844,7 +859,8 @@ BrowsePage Store::browseList(Id server, const BrowseLocation& location, const st
     if (serverHasDiscNumbers) *serverHasDiscNumbers = false;
     if (!account.row()) return {};
     if (serverHasDiscNumbers) {
-        Statement disc(reader, "SELECT 1 FROM tracks WHERE server=? AND disc_number>0 LIMIT 1");
+        Statement disc(reader, "SELECT 1 FROM tracks WHERE server=?1 AND disc_number>0"
+                               " UNION ALL SELECT 1 FROM albums_starting_at_101 WHERE server=?1 LIMIT 1");
         *serverHasDiscNumbers = disc.bind(server).row();
     }
     return readPage([reader](const char* sql) { return Statement(reader, sql); }, server, location, query, 0, INT_MAX);
@@ -1137,7 +1153,7 @@ std::vector<Track> Store::pendingPins(Id server, bool upgradeFavorites, const In
     }
     std::scoped_lock lock(mutex_);
     if (!configured_.count(server)) return {};
-    auto sql = std::string("SELECT ") + trackColumns + " FROM tracks WHERE server=?"
+    auto sql = std::string("SELECT ") + trackColumns + " FROM numbered_tracks WHERE server=?"
         " AND (bytes=0 OR (favorite=1 AND cached_format<>'' AND instr(?, '|' || lower(suffix) || '|')>0))"
         " AND (pinned=1 OR favorite=1) AND retry_at_ms<=? ORDER BY pinned DESC,key LIMIT 4";
     auto statement = prepare(sql.c_str());

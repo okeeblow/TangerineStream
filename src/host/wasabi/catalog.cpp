@@ -103,7 +103,7 @@ void cacheAlbumSampler(Store& store, Id server, const std::filesystem::path& mus
             const auto& track = album.tracks[i];
             const auto& artist = track.albumArtist.empty() ? track.artist : track.albumArtist;
             const auto folder = filenamePart(artist) + L" - " + filenamePart(track.album);
-            const auto filename = std::to_wstring(track.trackNumber) + L" - " + filenamePart(track.title) +
+            const auto filename = std::to_wstring(track.playingTrack()) + L" - " + filenamePart(track.title) +
                                   L" [" + wide(md5(track.id).substr(0, 8)) + L"].mp3";
             const auto file = musicDirectory / folder / filename;
             cacheMp3(http, *api, track, file, stopping);
@@ -111,7 +111,7 @@ void cacheAlbumSampler(Store& store, Id server, const std::filesystem::path& mus
                                                             std::numeric_limits<int>::max());
             // Both players restore local playlist entries with the file: prefix.
             tracks.push_back({"file:" + utf8(file.wstring()), track.title, track.artist, track.album,
-                              track.trackNumber, static_cast<int>(durationMs)});
+                              track.playingTrack(), static_cast<int>(durationMs)});
         }
     }
 }

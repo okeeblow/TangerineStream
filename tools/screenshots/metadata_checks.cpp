@@ -1,6 +1,7 @@
 #include "demo.hpp"
 #include "catalog/year_tag.hpp"
 #include "library/library_view.hpp"
+#include "storage/catalog_writer.hpp"
 #include "storage/store.hpp"
 
 namespace demo {
@@ -16,6 +17,66 @@ const char metadataSongs[] = R"json([
 namespace {
 void require(bool ok, const char* message) {
     if (!ok) throw Error(message);
+}
+void checkHundreds(HttpClient& http,Server account) {
+    const auto directory=std::filesystem::temp_directory_path()/("NumberedAlbums-"+randomHex());
+    const BrowseLocation album{BrowseKind::albumTracks,"hundreds","Numbered album"};
+    const BrowseLocation playlist{BrowseKind::playlistTracks,"excerpt","Excerpt"};
+    const BrowseLocation library{BrowseKind::tracks,{},{}};
+    auto songs=http.connect(account)->albumSongs(album.id,0);
+    require(songs.tracks.size()==5,"Missing server track numbers");
+    {
+        Store cache(directory);
+        account.id=0;
+        std::vector<Server> profiles{account};
+        cache.saveProfiles(profiles,128,false);
+        account=cache.server(profiles[0].id);
+        for (auto& song : songs.tracks) song.server=account.id;
+        BrowsePage excerpt;
+        excerpt.tracks={songs.tracks[0],songs.tracks[3]};
+        cache.rememberPage(account.id,playlist,true,0,excerpt);
+        require(excerpt.tracks[1].playingTrack()==101,"A partial playlist established album numbering");
+        cache.rememberPage(account.id,album,true,0,songs);
+        require(songs.tracks[0].playingDisc()==2 && songs.tracks[0].playingTrack()==1,
+                "The open album failed to recognize shuffled tracks starting at 101");
+    }
+    Store cache(directory);
+    auto excerpt=cache.browseList(account.id,playlist,{});
+    require(excerpt.tracks.size()==2 && excerpt.tracks[0].playingDisc()==2 && excerpt.tracks[1].playingDisc()==1,
+            "Reopening a playlist lost its order or the album's disc numbers");
+    bool discColumn=false;
+    auto page=cache.browseList(account.id,album,{},&discColumn);
+    require(discColumn && page.tracks.size()==5,"Inferred discs did not enable the Disc column");
+    auto verify=[&](std::vector<std::pair<int,int>> expected) {
+        std::vector<std::pair<int,int>> actual;
+        for (const auto& t : page.tracks) actual.emplace_back(t.playingDisc(),t.playingTrack());
+        require(actual==expected,"Hundreds numbering lost disc order or the track's tens digit");
+    };
+    verify({{1,1},{1,6},{1,10},{2,1},{2,10}});
+    sortRows(page.tracks,defaultSort(BrowseKind::albumTracks),true);
+    verify({{2,1},{2,10},{1,1},{1,6},{1,10}});
+    require(browseField(cache.track(page.tracks[0].key),"track")=="1","Host metadata lost the resolved track number");
+
+    CatalogWriter writer(cache.databasePath());
+    auto publish=[&](const BrowsePage& entries,CatalogUpdate mode) {
+        writer.begin();
+        if (mode==CatalogUpdate::replaceObjects) writer.affected("ordinary");
+        writer.append(library,entries);
+        writer.publish(account,library,mode,{},nullptr);
+    };
+    publish(songs,CatalogUpdate::replaceList);
+    Track ordinary=songs.tracks[0];
+    ordinary.id="ordinary";
+    ordinary.trackNumber=1;
+    BrowsePage correction;
+    correction.tracks.push_back(ordinary);
+    publish(correction,CatalogUpdate::replaceObjects);
+    require(cache.browseList(account.id,album,"106").tracks.at(0).playingTrack()==106,
+            "An album that now starts at 1 kept the old numbering");
+    publish({},CatalogUpdate::replaceObjects);
+    require(cache.browseList(account.id,album,"106").tracks.at(0).playingTrack()==6,
+            "A removed song still governed album numbering");
+    std::cout<<"PASS album numbering from 101, two-digit positions, playlist excerpts, and catalog changes"<<std::endl;
 }
 void checkCompilations(Store& cache, Id server) {
     const BrowseLocation tracks{BrowseKind::tracks,{},{}};
@@ -91,6 +152,7 @@ void checkYears(BrowsePage page) {
 }
 
 void checkMusicTags(HttpClient& http, Server account) {
+    checkHundreds(http,account);
     const BrowseLocation album{BrowseKind::albumTracks,"metadata",{}};
     auto subsonic=account;
     subsonic.softwareType.clear();

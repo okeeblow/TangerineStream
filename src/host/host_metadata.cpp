@@ -34,7 +34,7 @@ std::optional<std::string> trackMetadata(Store& store, ArtworkLoader& artwork,
         if (!year.empty()) return year;
     }
     if (is(L"track") && track.trackNumber) return browseField(track, "track");
-    if ((is(L"disc") || is(L"discnumber")) && track.discNumber) return std::to_string(track.discNumber);
+    if ((is(L"disc") || is(L"discnumber")) && track.playingDisc()) return std::to_string(track.playingDisc());
     if (is(L"length") && track.duration) return std::to_string(Id(track.duration) * 1000);
     if (is(L"length_seconds") && track.duration) return std::to_string(track.duration);
     if (is(L"lyrics") || is(L"unsyncedlyrics") || is(L"unsynced lyrics")) {

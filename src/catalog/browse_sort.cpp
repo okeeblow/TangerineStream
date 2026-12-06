@@ -55,8 +55,8 @@ std::string field(const Track& t, std::string_view key) {
     if (key == "artist") return t.artist.empty() ? tag(t.metadata.tags, key) : t.artist;
     if (key == "albumArtist") return t.albumArtist.empty() ? tag(t.metadata.tags, key, t.artist) : t.albumArtist;
     if (key == "album") return t.album;
-    if (key == "track") return tag(t.metadata.tags, "vinylPosition", number(t.trackNumber));
-    if (key == "disc") return number(t.discNumber);
+    if (key == "track") return tag(t.metadata.tags, "vinylPosition", number(t.playingTrack()));
+    if (key == "disc") return number(t.playingDisc());
     if (key == "format") return t.suffix;
     if (key == "cache") {
         if (t.pinned) return t.bytes ? "Permanent" : "Pin pending";
@@ -84,7 +84,7 @@ std::pair<int, int> trackPosition(const Track& track) {
         const char letter = label->second.front();
         side = (letter >= 'a' ? letter - 'a' : letter - 'A') + 1;
     }
-    return {side, track.trackNumber};
+    return {side, track.playingTrack()};
 }
 
 template<class T>
@@ -191,7 +191,7 @@ std::vector<size_t> sort(std::vector<T>& rows, const SortChoice& choice, bool de
 std::string browseField(const Track& row, std::string_view key) { return field(row, key); }
 std::string browseField(const LibraryItem& row, std::string_view key) { return field(row, key); }
 std::pair<int, std::pair<int, int>> albumPosition(const Track& track) {
-    return {std::max(1, track.discNumber), trackPosition(track)};
+    return {std::max(1, track.playingDisc()), trackPosition(track)};
 }
 
 std::vector<size_t> sortIndices(const std::vector<Track>& rows, const SortChoice& choice, bool descending,

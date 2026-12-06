@@ -379,6 +379,7 @@ void readTrackPosition(Track& track, const Json& item) {
         }
     }
     track.trackNumber = position.number;
+    if (position.discPrefix && position.number >= 101) track.metadata.tags["combinedTrack"] = "1";
     if (!position.vinyl.empty()) track.metadata.tags["vinylPosition"] = std::move(position.vinyl);
     if (!track.discNumber) track.discNumber = position.discPrefix;
 }
@@ -415,7 +416,10 @@ void appendTrack(std::vector<Track>& result, Id server, const Json& item) {
             track.title = filenameStem(path->second);
             if (!track.title.empty()) track.metadata.tags["filenameTitle"] = "1";
         }
-        if (!track.discNumber) track.discNumber = folderDiscNumber(path->second);
+        if (!track.discNumber) {
+            track.discNumber = folderDiscNumber(path->second);
+            if (track.discNumber) track.metadata.tags["folderDisc"] = "1";
+        }
     }
     if (auto it = track.metadata.tags.find("year"); it != track.metadata.tags.end()) track.year = firstTagYear(it->second);
     result.push_back(std::move(track));
