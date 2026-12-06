@@ -615,6 +615,7 @@ void App::sendTrackRecords(const std::vector<Track>& tracks, SelectionAction act
         record.length = t.duration;
         record.track = t.trackNumber;
         record.disc = t.discNumber;
+        record.year = t.year;
     }
     const int count = static_cast<int>(records.size());
     itemRecordListW list{records.data(), count, count};

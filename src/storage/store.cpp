@@ -1,4 +1,5 @@
 #include "storage/store.hpp"
+#include "catalog/year_tag.hpp"
 #include "storage/migrations.hpp"
 #include "storage/sqlite_statement.hpp"
 #include "network/server.hpp"
@@ -48,13 +49,18 @@ std::string trigramPhrase(const std::string& query) {
 }
 
 Track getTrack(const Statement& statement) {
-    return {statement.integer(0), statement.integer(1), statement.text(2), statement.text(3),
+    Track track{statement.integer(0), statement.integer(1), statement.text(2), statement.text(3),
             statement.text(4), statement.text(5), statement.text(6), statement.text(7),
             static_cast<int>(statement.integer(8)), statement.integer(9) != 0,
             statement.integer(10) != 0, statement.integer(11), statement.text(12), statement.text(13),
             statement.text(14), statement.text(15), statement.text(16), statement.text(17),
             static_cast<int>(statement.integer(18)), static_cast<int>(statement.integer(19)),
             static_cast<int>(statement.integer(20)), decodeMediaMetadata(statement.text(21)), statement.text(22)};
+    if (!track.year) {
+        auto year = track.metadata.tags.find("year");
+        if (year != track.metadata.tags.end()) track.year = firstTagYear(year->second);
+    }
+    return track;
 }
 
 std::string protect(std::string password) {

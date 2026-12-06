@@ -5,10 +5,11 @@ hunter_private_data(
     LOCATION httplib_source
 )
 add_executable(imposter-navidrome imposter-navidrome.cpp export.cpp album_views.cpp fixture.cpp recovery_checks.cpp navidrome_checks.cpp player_ui_checks.cpp)
+target_sources(imposter-navidrome PRIVATE metadata_checks.cpp ${PROJECT_SOURCE_DIR}/src/library/library_view.cpp)
 target_include_directories(imposter-navidrome PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_BINARY_DIR}/generated")
 target_include_directories(imposter-navidrome SYSTEM PRIVATE "${httplib_source}" "${sdk_directory}")
 set_property(SOURCE player_ui_checks.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/SDKs/Winamp-5.55/Wasabi")
-target_link_libraries(imposter-navidrome PRIVATE tangerine_catalog simdjson::simdjson tangerine_migrations ws2_32)
+target_link_libraries(imposter-navidrome PRIVATE tangerine_catalog date::date simdjson::simdjson tangerine_migrations ws2_32)
 
 target_compile_features(imposter-navidrome PRIVATE cxx_std_17)
 target_compile_definitions(imposter-navidrome PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0601 _WIN32_WINNT=0x0601)

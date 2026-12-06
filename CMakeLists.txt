@@ -117,7 +117,7 @@ include(cmake/Migrations.cmake)
 embed_migrations(tangerine_migrations)
 
 add_library(tangerine_catalog STATIC
-    src/catalog/browse.cpp src/catalog/browse_sort.cpp src/catalog/collection.cpp
+    src/catalog/browse.cpp src/catalog/browse_sort.cpp src/catalog/collection.cpp src/catalog/year_tag.cpp
     src/catalog/jump_search.cpp src/catalog/sync.cpp src/network/server.cpp src/network/event_stream.cpp
     src/storage/store.cpp src/storage/connection_backup.cpp src/storage/catalog_writer.cpp)
 target_include_directories(tangerine_catalog PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")

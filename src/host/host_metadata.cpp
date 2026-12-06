@@ -1,6 +1,7 @@
 #include "playback/playback.hpp"
 #include "media/artwork.hpp"
 #include "host/host_metadata.hpp"
+#include "catalog/browse_sort.hpp"
 #include "tangerine_product.h"
 
 #include "host/sdk_services.hpp"
@@ -28,7 +29,10 @@ std::optional<std::string> trackMetadata(Store& store, ArtworkLoader& artwork,
     if (is(L"album") || is(L"streamalbum")) return track.album;
     if (is(L"albumartist") || is(L"album artist")) return track.albumArtist;
     if (is(L"genre")) return track.genre;
-    if (is(L"year") && track.year) return std::to_string(track.year);
+    if (is(L"year")) {
+        auto year = browseField(track, "year");
+        if (!year.empty()) return year;
+    }
     if (is(L"track") && track.trackNumber) return std::to_string(track.trackNumber);
     if ((is(L"disc") || is(L"discnumber")) && track.discNumber) return std::to_string(track.discNumber);
     if (is(L"length") && track.duration) return std::to_string(Id(track.duration) * 1000);

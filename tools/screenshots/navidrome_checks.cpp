@@ -105,6 +105,10 @@ struct EventsFixture {
             reply.set_content(found?"[{\"id\":"+jsonString(entity->first)+",\"name\":"+jsonString(entity->second)+
                 ",\"importedAt\":"+jsonString(imported)+"}]":"[]","application/json");
         } else if (path=="/api/song") {
+            if (album=="metadata") {
+                reply.set_content(metadataSongs,"application/json");
+                return Handler::Handled;
+            }
             if (album=="disc-order") {
                 reply.set_content(discOrderSongs,"application/json");
                 return Handler::Handled;
@@ -328,6 +332,7 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
         account=store.server(account.id);
         require(account.isNavidrome(),"Imposter discovery did not enable the native API");
         checkDiscOrder(http,account);
+        checkMusicTags(http,account);
         checkCatalog(fixture,store,http,account.id);
         checkFailures(fixture,store,http,account);
     } catch (...) {shutdown();throw;}

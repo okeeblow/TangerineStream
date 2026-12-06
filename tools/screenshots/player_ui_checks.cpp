@@ -336,7 +336,7 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     require(hidden!=textPixels(UIS_CLEAR),"The caption dropped the literal ampersand");
     SetWindowTextW(label,L"&TWICE");
     const auto first=headers();
-    require(first.count(L"Year") && first.at(L"Year")>=ListView_GetStringWidth(tracks,LR"(2026\\2026-12-01)"),
+    require(first.count(L"Year") && first.at(L"Year")>=ListView_GetStringWidth(tracks,L"2026-12-01"),
             "The initial Year column clipped a compound date");
     require(first.count(L"Artist") && first.count(L"Track") && first.count(L"Genre") && first.count(L"Format") &&
             first.count(L"Disc") && !first.count(L"Album") && !first.count(L"Album artist"),
@@ -354,6 +354,7 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
         throw Error("Missing test column");
     };
     require(cellText(L"Disc").empty(),"The album acquired a disc number from a different record");
+    require(cellText(L"Year")==L"2026-12-01","The Year column repeated the year of a full date");
     SYSTEMTIME utc{2026,12,0,5,0,30}, local{};
     wchar_t shortDate[128]{};
     require(SystemTimeToTzSpecificLocalTime(nullptr,&utc,&local) &&
