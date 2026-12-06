@@ -8,6 +8,10 @@
 namespace tangerine {
 
 enum class ViewMode { list, covers, filtered };
+struct ColumnPolicy {
+    bool automatic = true;
+    std::vector<std::string> pinned, hidden;
+};
 struct ViewOptions {
     ViewMode mode = ViewMode::covers;
     bool albumResults = false, albumsRight = false, filtersRight = false, resultArt = false;
@@ -18,6 +22,7 @@ struct ViewOptions {
     std::string trackSort, previewSort;
     std::string musicPreset;
     std::map<std::string, std::vector<std::string>> filterColumns;
+    std::map<std::string, ColumnPolicy> columnPolicies;
     int splitPercent = 45;
 };
 

@@ -85,6 +85,12 @@ UINT_PTR HostLibrary::insert(std::wstring label, std::wstring invariant, UINT_PT
     return legacy_.insert(label, parent, branch);
 }
 
+COLORREF HostLibrary::buttonTextColor() const {
+    const auto address = send(ML_IPC_SKIN_WADLG_GETFUNC, 1);
+    if (static_cast<UINT_PTR>(address) > 1) return reinterpret_cast<int (__cdecl *)(int)>(address)(WADLG_BUTTONFG);
+    return GetSysColor(COLOR_BTNTEXT);
+}
+
 COLORREF HostLibrary::listTextColor(HWND list, int row) const {
     if (!IsWindowEnabled(list)) return GetSysColor(COLOR_GRAYTEXT);
     const bool selected = ListView_GetItemState(list, row, LVIS_SELECTED) != 0;

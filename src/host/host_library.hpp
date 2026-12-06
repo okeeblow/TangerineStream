@@ -31,6 +31,7 @@ public:
     UINT_PTR insert(std::wstring label, std::wstring invariant, UINT_PTR parent, bool branch, int iconResource);
     void highlightRows(const std::set<UINT_PTR>& ids, UINT_PTR group = 0);
     COLORREF listTextColor(HWND list, int row) const;
+    COLORREF buttonTextColor() const;
     UINT_PTR selection() const;
     void select(UINT_PTR id) const;
     bool canGoBack() const { return !previousSelections_.empty(); }

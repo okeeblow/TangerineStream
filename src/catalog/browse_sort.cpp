@@ -63,7 +63,7 @@ std::string field(const Track& t, std::string_view key) {
         return t.bytes ? "Rolling" : "";
     }
     if (key == "genre") return t.genre;
-    if (key == "year") return number(t.year);
+    if (key == "year") return tag(t.metadata.tags, key, number(t.year));
     if (key == "releaseYear") return tag(t.metadata.tags, key, number(t.year));
     if (key == "duration_seconds") return number(t.duration);
     if (key == "sortName") return tag(t.metadata.tags, key, t.title);

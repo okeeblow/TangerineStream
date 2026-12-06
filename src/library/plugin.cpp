@@ -8,6 +8,7 @@
 #include "catalog/browse_sort.hpp"
 #include "catalog/collection.hpp"
 #include "library/server_icons.hpp"
+#include "library/report_columns.hpp"
 #include "library/backup_dialog.hpp"
 #include "ui/view_editor.hpp"
 #include "ui/dialog_form.hpp"
@@ -21,6 +22,7 @@
 #include <shared_mutex>
 
 #include <commctrl.h>
+#include <oleacc.h>
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -1478,6 +1480,39 @@ LRESULT CALLBACK libraryListProc(HWND list, UINT msg, WPARAM w, LPARAM l) {
 
 INT_PTR CALLBACK welcomeProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l);
 
+// Some Media Library skins paint a push button's text even when BS_ICON is set.
+LRESULT CALLBACK columnButtonProc(HWND button, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+    const LRESULT result = DefSubclassProc(button, message, w, l);
+    if (message != WM_PAINT && message != WM_PRINTCLIENT && message != WM_PRINT) return result;
+    HDC dc = w ? reinterpret_cast<HDC>(w) : GetDC(button);
+    if (!dc) return result;
+    RECT rect{};
+    GetClientRect(button, &rect);
+    const int dpi = windowDpi(button);
+    auto scaled = [dpi](int value) { return MulDiv(value, dpi, 96); };
+    const int pressed = (SendMessageW(button, BM_GETSTATE, 0, 0) & BST_PUSHED) ? scaled(1) : 0;
+    const int x = (rect.right - scaled(16)) / 2 + pressed;
+    const int y = (rect.bottom - scaled(16)) / 2 + pressed;
+    const COLORREF ink = IsWindowEnabled(button) ? hostLibrary.buttonTextColor() : GetSysColor(COLOR_GRAYTEXT);
+    HBRUSH brush = CreateSolidBrush(ink);
+    for (int start : {1, 6, 11}) {
+        RECT outline{x + scaled(start), y + scaled(3), x + scaled(start + 4), y + scaled(13)};
+        for (int i = 0; i < std::max(1, scaled(1)); ++i) {
+            FrameRect(dc, &outline, brush);
+            InflateRect(&outline, -1, -1);
+        }
+    }
+    DeleteObject(brush);
+    if (!w) ReleaseDC(button, dc);
+    return result;
+}
+
+LRESULT CALLBACK columnHeaderProc(HWND header, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR parent) {
+    if (message == WM_CONTEXTMENU)
+        return SendMessageW(reinterpret_cast<HWND>(parent), message, reinterpret_cast<WPARAM>(header), l);
+    return DefSubclassProc(header, message, w, l);
+}
+
 class View {
 public:
     View(HWND window, const Navigation& node)
@@ -1503,6 +1538,10 @@ public:
             skinWindow(control, SKINNEDWND_TYPE_LISTVIEW, SWLVS_FULLROWSELECT | SWLVS_SELALWAYS | SWLVS_DOUBLEBUFFER);
             attachListScrollbars(control);
         }
+        for (int id : {IDC_TRACKS, IDC_RESULTS, IDC_FILTER_FIRST, IDC_FILTER_SECOND, IDC_FILTER_THIRD}) {
+            SetWindowSubclass(ListView_GetHeader(GetDlgItem(hwnd, id)), columnHeaderProc, 1,
+                              reinterpret_cast<DWORD_PTR>(hwnd));
+        }
         for (int id : {IDC_DIVIDER_H, IDC_DIVIDER_V}) {
             auto divider = GetDlgItem(hwnd, id);
             hostLibrary.divider(divider, id == IDC_DIVIDER_V, dividerMoved, reinterpret_cast<LPARAM>(this));
@@ -1524,6 +1563,32 @@ public:
             tool.lpszText = const_cast<wchar_t*>(L"View options (F2 to edit)");
             SendMessageW(tip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
         }
+        IAccPropServices* accessibility = nullptr;
+        CoCreateInstance(CLSID_AccPropServices, nullptr, CLSCTX_INPROC_SERVER, IID_IAccPropServices,
+                         reinterpret_cast<void**>(&accessibility));
+        for (int pane = 0; pane < 5; ++pane) {
+            auto child = [&](const wchar_t* type, const wchar_t* text, DWORD style, int id) {
+                return CreateWindowExW(0, type, text, WS_CHILD | style, 0, 0, 0, 0, hwnd,
+                    reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), plugin.hDllInstance, nullptr);
+            };
+            auto button = child(L"Button", L"", WS_TABSTOP | BS_PUSHBUTTON, IDC_CHOOSE_COLUMNS + pane);
+            auto label = child(L"Static", L"", SS_CENTERIMAGE | SS_ENDELLIPSIS | SS_NOPREFIX, IDC_COLUMN_CAPTION + pane);
+            skinWindow(button, SKINNEDWND_TYPE_BUTTON);
+            SetWindowSubclass(button, columnButtonProc, 1, 0);
+            if (accessibility) accessibility->SetHwndPropStr(button, OBJID_CLIENT, CHILDID_SELF,
+                                                            PROPID_ACC_NAME, L"Choose columns");
+            skinWindow(label, SKINNEDWND_TYPE_STATIC);
+            if (tip) {
+                TOOLINFOW info{};
+                info.cbSize = sizeof(info);
+                info.hwnd = hwnd;
+                info.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+                info.uId = reinterpret_cast<UINT_PTR>(button);
+                info.lpszText = const_cast<wchar_t*>(L"Choose columns");
+                SendMessageW(tip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
+            }
+        }
+        if (accessibility) accessibility->Release();
         SendDlgItemMessageW(hwnd, IDC_QUERY, EM_SETLIMITTEXT, 256, 0);
     }
     ~View() {
@@ -1556,6 +1621,7 @@ public:
     void updatePreview();
     void saveOptions() { app->store.saveViewSettings(location.kind, writeViewOptions(location.kind, options)); }
     void displayOther(NMLVDISPINFOW& display);
+    bool headerMenu(HWND target, POINT point);
     void filterEvent(int pane) {
         if (!fillingFilters && filtered()) PostMessageW(hwnd, filtersChanged, pane, 0);
     }
@@ -1650,6 +1716,11 @@ private:
     std::string inputLayout;
     bool touch = false;
     bool narrowAlbums = false;
+    std::array<ReportColumns, 5> reports;
+    std::string reportKey(int pane) const;
+    std::vector<std::string>& configuredColumns(int pane);
+    Columns reportFields(int pane) const;
+    void chooseColumns(int pane, POINT point);
     std::string albumLayoutSnapshot() const {
         const auto saved = writeViewOptions(location.kind, options);
         SortTags snapshot;
@@ -1831,6 +1902,7 @@ void View::populateServers() {
 }
 
 void View::resetLocation() {
+    reports = {};
     if (!history.empty()) SetDlgItemTextW(hwnd, IDC_QUERY, L"");
     history.clear();
     location = categoryLocation(category);
@@ -1946,10 +2018,9 @@ void View::readList(std::optional<ViewOptions> layout) {
 }
 
 void View::updateRowCount() {
-    const int previousWidth = listViewportWidth(list);
     if (detailTiles()) fillTiles();
     else ListView_SetItemCountEx(list, rowCount(), LVSICF_NOSCROLL | LVSICF_NOINVALIDATEALL);
-    if (listViewportWidth(list) != previousWidth) resizeColumns();
+    resizeColumns();
     scheduleArtwork();
     InvalidateRect(list, nullptr, FALSE);
     updateSelection();
@@ -2005,6 +2076,7 @@ void View::receive(SearchResult search) {
     projecting = detailsPending = false;
     replaceRows([&] {
         if (search.layout) {
+            reports = {};
             options = std::move(*search.layout);
             order = search.sort;
             descending = order.descending;
@@ -2033,7 +2105,7 @@ void View::chooseOrder(SortChoice choice, bool reverse) {
 }
 
 void View::sortColumn(int column, bool preview) {
-    const auto& keys = preview ? options.trackColumns : displayColumns();
+    const auto& keys = !preview && showTiles() ? displayColumns() : reports[preview ? 1 : 0].visible;
     if (column < 0 || static_cast<size_t>(column) >= keys.size()) return;
     const std::string_view key = !preview && showTiles() && !coverDetails() ? std::string_view{"name"} : std::string_view{keys[column]};
     const auto& choices = sortChoices(preview ? BrowseKind::albumTracks : sourceKind());
@@ -2134,7 +2206,7 @@ void View::display(NMLVDISPINFOW& display) {
     if (row < 0 || row >= rowCount()) return;
     if (item.mask & LVIF_TEXT) {
         std::wstring text;
-        const auto& columns = displayColumns();
+        const auto& columns = showTiles() ? displayColumns() : reports[0].visible;
         if (showTiles() && !coverDetails()) {
             text = showTracks() ? wide(browseField(trackAt(row), "name")) : wide(itemAt(row).target.title);
             if (touchAlbums()) {
@@ -2156,14 +2228,14 @@ void View::displayOther(NMLVDISPINFOW& info) {
     if (!(item.mask & LVIF_TEXT) || !item.pszText || item.cchTextMax <= 0) return;
     std::wstring text;
     if (info.hdr.idFrom == IDC_RESULTS) {
-        if (item.iItem >= 0 && item.iItem < previewCount() && static_cast<size_t>(item.iSubItem) < options.trackColumns.size()) {
-            auto& key = options.trackColumns[item.iSubItem];
+        if (item.iItem >= 0 && item.iItem < previewCount() && static_cast<size_t>(item.iSubItem) < reports[1].visible.size()) {
+            auto& key = reports[1].visible[item.iSubItem];
             text = formatCell(key, trackValue(previewAt(item.iItem), key));
         }
     } else {
         size_t pane = info.hdr.idFrom - IDC_FILTER_FIRST;
         if (pane < options.filters.size() && static_cast<size_t>(item.iItem) < projection.groups[pane].size()) {
-            const auto& keys = options.filterColumns.at(options.filters[pane]);
+            const auto& keys = reports[2+pane].visible;
             if (static_cast<size_t>(item.iSubItem) < keys.size()) {
                 const auto& row = projection.groups[pane][item.iItem];
                 text = summaryCell(row, keys[item.iSubItem]);
@@ -2346,6 +2418,7 @@ void View::replaceRows(const std::function<void()>& replace) {
 }
 
 void View::clearPreview() {
+    SetDlgItemTextW(hwnd, IDC_COLUMN_CAPTION + 1, L"Tracks");
     previewSelection.clear();
     ListView_SetItemCount(GetDlgItem(hwnd, IDC_RESULTS), 0);
     previewTracks.reset();
@@ -2372,6 +2445,8 @@ void View::updatePreview() {
     if (selected == previewSelection) return;
     clearPreview();
     previewSelection = selected;
+    SetDlgItemTextW(hwnd, IDC_COLUMN_CAPTION + 1, selected.size() == 1 ?
+        wide(itemAt(selected.front()).target.title).c_str() : L"Tracks");
     if (groupedAlbums()) {
         auto preview = std::make_shared<AlbumResultTracks>();
         preview->source = projectionSource;
@@ -2754,6 +2829,7 @@ void View::activate(int index) {
     auto target = itemAt(index).target;
     history.push_back({location, query, std::move(items), std::move(sources), index, savedOrder()});
     location = std::move(target);
+    reports = {};
     SetDlgItemTextW(hwnd, IDC_QUERY, L"");
     startSearch();
     SetFocus(list);
@@ -2767,6 +2843,7 @@ void View::back() {
     auto outer = std::move(history.back());
     history.pop_back();
     location = std::move(outer.location);
+    reports = {};
     query = std::move(outer.query);
     SetDlgItemTextW(hwnd, IDC_QUERY, wide(query).c_str());
     KillTimer(hwnd, searchTimer);
@@ -3133,6 +3210,12 @@ void View::popup(int button) {
 void View::command(int id, int notification) {
     if (id == IDC_SERVER_SETTINGS) { configure(hwnd, app->selectedServer); return; }
     if (servers.empty()) return;
+    if (id >= IDC_CHOOSE_COLUMNS && id < IDC_CHOOSE_COLUMNS + 5) {
+        RECT anchor{};
+        GetWindowRect(GetDlgItem(hwnd,id), &anchor);
+        chooseColumns(id - IDC_CHOOSE_COLUMNS, {anchor.right,anchor.bottom});
+        return;
+    }
     if (id >= static_cast<int>(allServersCommand)) {
         const auto index = static_cast<size_t>(id - allServersCommand);
         if (!index) selectSources(category, {});
@@ -3178,8 +3261,8 @@ void View::command(int id, int notification) {
     case IDC_BACK: back(); break;
     case IDC_OPEN: activate(ListView_GetNextItem(list, -1, LVNI_SELECTED)); break;
     case IDC_EDIT_VIEW: case IDC_SIMPLE: case IDC_COVERS: case IDC_FILTERED:
-    case IDC_EDIT_COLUMNS: case IDC_EDIT_FILTER_FIRST: case IDC_EDIT_FILTER_FIRST + 1: case IDC_EDIT_FILTER_FIRST + 2:
     case IDC_ALBUM_AUTO: case IDC_ALBUM_GRID: case IDC_ALBUM_SPLIT: case IDC_ALBUM_UNDO:
+    case IDC_EDIT_COLUMNS: case IDC_EDIT_FILTER_FIRST: case IDC_EDIT_FILTER_FIRST + 1: case IDC_EDIT_FILTER_FIRST + 2:
     case IDC_ALBUM_RESULTS: case IDC_ALBUMS_RIGHT: case IDC_FILTERS_RIGHT: case IDC_RESULT_ART:
     case IDC_COVER_TITLES: case IDC_COVER_DETAILS: case IDC_COVER_COLUMNS:
         configureView(id); break;
@@ -3241,6 +3324,7 @@ void View::configureView(int id) {
             hasPreview() || filtered() ? L"Edit Results Columns" : L"Edit View Columns",
             viewFields(kind), songs ? defaultTrackColumns(location.kind, options.mode) : defaultColumns(kind),
             songs ? next.trackColumns : next.itemColumns)) return;
+        next.columnPolicies[songs ? "tracks" : "items"].automatic = false;
     } else if (id >= IDC_EDIT_FILTER_FIRST && id < IDC_EDIT_FILTER_FIRST + 3) {
         size_t pane = id - IDC_EDIT_FILTER_FIRST;
         if (pane >= next.filters.size()) return;
@@ -3249,6 +3333,7 @@ void View::configureView(int id) {
         auto label = findColumn(fields, key)->label;
         if (!editLibraryColumns(host, hwnd, std::wstring(L"Edit ") + label + L" Filter Columns",
                 summaryFields(label), defaultSummaryColumns(key), next.filterColumns[key])) return;
+        next.columnPolicies["filter." + key].automatic = false;
     } else switch (id) {
     case IDC_SIMPLE: next.mode = ViewMode::list; break;
     case IDC_COVERS: next.mode = ViewMode::covers; next.albumArt = true; break;
@@ -3293,6 +3378,7 @@ void View::configureView(int id) {
             if (!projecting) { app->submitDetails(hwnd, {}); detailsPending = false; }
         }
         if (refilter) {
+            reports = {};
             filterSelection = {};
             fillingFilters = true;
             for (int i = 0; i < 3; ++i) ListView_SetItemCount(GetDlgItem(hwnd, IDC_FILTER_FIRST + i), 0);
@@ -3667,8 +3753,36 @@ void View::layoutPanes(int dividerPosition, bool dragging) {
         }
         place(GetDlgItem(hwnd, right ? IDC_DIVIDER_V : IDC_DIVIDER_H), divider);
     }
-    place(list, filters ? second : first);
-    if (preview) place(GetDlgItem(hwnd, IDC_RESULTS), second);
+    std::array<bool, 5> showPicker{};
+    auto report = [&](int pane, HWND control, RECT bounds, const std::wstring& caption) {
+        const int edge = MulDiv(touch ? 48 : 22, windowDpi(hwnd), 96);
+        if (bounds.bottom - bounds.top > edge && bounds.right - bounds.left >= edge) {
+            auto label = GetDlgItem(hwnd, IDC_COLUMN_CAPTION + pane);
+            if (dialogText(hwnd, IDC_COLUMN_CAPTION + pane) != caption) SetWindowTextW(label, caption.c_str());
+            place(label, {bounds.left, bounds.top, bounds.right - edge, bounds.top + edge});
+            place(GetDlgItem(hwnd, IDC_CHOOSE_COLUMNS + pane),
+                  {bounds.right - edge, bounds.top, bounds.right, bounds.top + edge});
+            bounds.top += edge;
+            showPicker[pane] = true;
+        }
+        place(control, bounds);
+    };
+    if (showTiles())
+        place(list, filters ? second : first);
+    else {
+        const auto caption =
+            showTracks() && location.kind != BrowseKind::albumTracks && location.kind != BrowseKind::playlistTracks
+                ? L"Tracks"
+                : wide(location.title);
+        report(0, list, filters ? second : first, caption);
+    }
+    if (preview) {
+        std::wstring title = L"Tracks";
+        const int index = ListView_GetNextItem(list, -1, LVNI_SELECTED);
+        if (index >= 0 && index < rowCount() && ListView_GetSelectedCount(list) == 1)
+            title = wide(itemAt(index).target.title);
+        report(1, GetDlgItem(hwnd, IDC_RESULTS), second, title);
+    }
     if (filters) {
         const int n = std::min(3, static_cast<int>(options.filters.size()));
         for (int i = 0; i < n; ++i) {
@@ -3680,85 +3794,110 @@ void View::layoutPanes(int dividerPosition, bool dragging) {
                 pane.left += MulDiv(first.right - first.left, i, n);
                 pane.right = first.left + MulDiv(first.right - first.left, i + 1, n) - (i + 1 < n ? paneGap : 0);
             }
-            place(GetDlgItem(hwnd, IDC_FILTER_FIRST + i), pane);
+            const auto fields = filterFields(location.kind);
+            report(2 + i, GetDlgItem(hwnd, IDC_FILTER_FIRST + i), pane, findColumn(fields, options.filters[i])->label);
         }
     }
 
+    for (int i = 0; i < 5; ++i)
+        if (!showPicker[i]) {
+            ShowWindow(GetDlgItem(hwnd, IDC_CHOOSE_COLUMNS + i), SW_HIDE);
+            ShowWindow(GetDlgItem(hwnd, IDC_COLUMN_CAPTION + i), SW_HIDE);
+        }
     resizeColumns();
     if (dragging) panePreview.present(hwnd, paneBounds);
     scheduleArtwork();
 }
 
+std::string View::reportKey(int pane) const {
+    if (pane >= 2) return "filter." + options.filters.at(pane - 2);
+    return pane == 1 || showTracks() ? "tracks" : "items";
+}
+std::vector<std::string>& View::configuredColumns(int pane) {
+    if (pane >= 2) return options.filterColumns.at(options.filters.at(pane - 2));
+    return pane == 1 || showTracks() ? options.trackColumns : options.itemColumns;
+}
+Columns View::reportFields(int pane) const {
+    if (pane >= 2) {
+        const auto fields = filterFields(location.kind);
+        return summaryFields(findColumn(fields, options.filters.at(pane - 2))->label);
+    }
+    return viewFields(pane == 1 ? BrowseKind::tracks : groupedAlbums() ? BrowseKind::albums : sourceKind());
+}
+bool View::headerMenu(HWND target, POINT point) {
+    for (int i = 0; i < 5; ++i) {
+        HWND button = GetDlgItem(hwnd, IDC_CHOOSE_COLUMNS + i);
+        if (!IsWindowVisible(button)) continue;
+        HWND control = i == 0 ? list : GetDlgItem(hwnd, i == 1 ? IDC_RESULTS : IDC_FILTER_FIRST + i - 2);
+        HWND header = ListView_GetHeader(control);
+        RECT rect{};
+        GetWindowRect(header, &rect);
+        if (target != header && (target != control || !PtInRect(&rect, point))) continue;
+        if (point.x == -1 && point.y == -1) point = {rect.right, rect.bottom};
+        chooseColumns(i, point);
+        return true;
+    }
+    return false;
+}
+void View::chooseColumns(int pane, POINT point) {
+    if (!IsWindowVisible(GetDlgItem(hwnd, IDC_CHOOSE_COLUMNS + pane))) return;
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    auto& policy = options.columnPolicies[reportKey(pane)];
+    const auto fields = reportFields(pane);
+    auto& stored = configuredColumns(pane);
+    const auto visible = reports[pane].visible;
+    AppendMenuW(menu, MF_STRING | (policy.automatic ? MF_CHECKED : 0), 1, L"Automatically show and hide columns");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    for (size_t i = 0; i < fields.size(); ++i) {
+        const bool on = std::find(visible.begin(), visible.end(), fields[i].key) != visible.end();
+        const bool last = on && (visible.size() == 1 || (policy.automatic && i == 0));
+        AppendMenuW(menu, MF_STRING | (on ? MF_CHECKED : 0) | (last ? MF_GRAYED : 0), 2 + i, fields[i].label);
+    }
+    MLSKINNEDPOPUP popup{};
+    popup.cbSize = sizeof(popup);
+    popup.hmenu = menu;
+    popup.hwnd = hwnd;
+    popup.fuFlags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_RIGHTALIGN;
+    popup.x = point.x;
+    popup.y = point.y;
+    popup.skinStyle = SMS_USESKINFONT;
+    const UINT chosen = hostLibrary.popup(popup);
+    DestroyMenu(menu);
+    if (!chosen || chosen > fields.size() + 1) return;
+    if (chosen == 1) {
+        if (policy.automatic) stored = visible;
+        policy.automatic = !policy.automatic;
+    } else {
+        const std::string key = fields[chosen - 2].key;
+        const bool on = std::find(visible.begin(), visible.end(), key) != visible.end();
+        auto remove = [&](auto& keys) { keys.erase(std::remove(keys.begin(), keys.end(), key), keys.end()); };
+        remove(policy.hidden);
+        remove(policy.pinned);
+        (on ? policy.hidden : policy.pinned).push_back(key);
+        if (!policy.automatic) {
+            remove(stored);
+            if (!on) stored.push_back(key);
+        }
+    }
+    saveOptions();
+    resizeColumns();
+}
+
 void View::setColumns() {
-    auto header = [](HWND control, const Columns& fields, const std::vector<std::string>& keys) {
-        int count = Header_GetItemCount(ListView_GetHeader(control));
-        while (count > static_cast<int>(keys.size())) ListView_DeleteColumn(control, --count);
-        for (int i = 0; i < static_cast<int>(keys.size()); ++i) {
-            const auto* f = findColumn(fields, keys[i]);
-            if (!f) continue;
-            LVCOLUMNW column{};
-            column.mask = LVCF_TEXT | LVCF_SUBITEM;
-            column.iSubItem = i;
-            column.pszText = const_cast<wchar_t*>(f->label);
-            if (i < count) ListView_SetColumn(control, i, &column);
-            else ListView_InsertColumn(control, i, &column);
-        }
-    };
-    auto kind = groupedAlbums() ? BrowseKind::albums : sourceKind();
-    const auto keys = showTiles() && !coverDetails() ? std::vector<std::string>{"name"} : displayColumns();
-    header(list, viewFields(kind), keys);
-    auto markSort = [](HWND control, const std::vector<std::string>& columns, const char* key, bool reverse) {
-        const auto sorted = std::find(columns.begin(), columns.end(), key);
-        MLSkinnedListView_DisplaySort(control, sorted == columns.end() ? -1 : static_cast<int>(sorted - columns.begin()), !reverse);
-    };
-    markSort(list, keys, order.key, descending);
-    if (hasPreview()) {
-        auto results = GetDlgItem(hwnd, IDC_RESULTS);
-        header(results, viewFields(BrowseKind::tracks), options.trackColumns);
-        const auto sort = previewSort();
-        markSort(results, options.trackColumns, sort.key, sort.descending);
+    if (showTiles()) {
+        // The same native control presents both tiles and report columns.
+        reports[0].visible.clear();
+        const auto keys = coverDetails() ? displayColumns() : std::vector<std::string>{"name"};
+        setListHeader(list, viewFields(groupedAlbums() ? BrowseKind::albums : sourceKind()), keys);
+        const auto sorted = std::find(keys.begin(), keys.end(), order.key);
+        MLSkinnedListView_DisplaySort(list, sorted == keys.end() ? -1 : static_cast<int>(sorted - keys.begin()),
+                                      !descending);
     }
-    if (filtered()) {
-        auto fields = filterFields(location.kind);
-        for (size_t i = 0; i < options.filters.size(); ++i) {
-            auto& key = options.filters[i];
-            header(GetDlgItem(hwnd, IDC_FILTER_FIRST + static_cast<int>(i)),
-                   summaryFields(findColumn(fields, key)->label), options.filterColumns.at(key));
-        }
-    }
+    resizeColumns();
 }
 
 void View::resizeColumns() {
-    int dpi = windowDpi(hwnd);
-    auto fit = [dpi](HWND control, const Columns& fields, const std::vector<std::string>& keys) {
-        int total = 0, minimum = 0;
-        HDC dc = GetDC(control);
-        auto previous = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(control, WM_GETFONT, 0, 0)));
-        std::vector<int> widths;
-        for (auto& key : keys) {
-            const auto* f = findColumn(fields, key);
-            if (!f) { widths.push_back(0); continue; }
-            RECT extent{};
-            DrawTextW(dc, f->label, -1, &extent, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-            widths.push_back(extent.right + MulDiv(18, dpi, 96));
-            minimum += widths.back();
-            total += f->width;
-        }
-        SelectObject(dc, previous);
-        ReleaseDC(control, dc);
-        if (!total) return;
-        const int extra = std::max(0, listViewportWidth(control) - minimum);
-        int weight = 0, left = 0;
-        for (int i = 0; i < static_cast<int>(keys.size()); ++i) {
-            const auto* f = findColumn(fields, keys[i]);
-            if (!f) continue;
-            weight += f->width;
-            const int right = MulDiv(extra, weight, total);
-            const int width = widths[i] + right - left;
-            if (ListView_GetColumnWidth(control, i) != width) ListView_SetColumnWidth(control, i, width);
-            left = right;
-        }
-    };
     if (narrowAlbums && !detailRows) {
         LVTILEVIEWINFO tile{};
         tile.cbSize = sizeof(tile);
@@ -3769,14 +3908,43 @@ void View::resizeColumns() {
         ListView_SetTileViewInfo(list, &tile);
     }
     if (showTiles() && !coverDetails()) ListView_SetColumnWidth(list, 0, listViewportWidth(list));
-    else fit(list, viewFields(groupedAlbums() ? BrowseKind::albums : sourceKind()), displayColumns());
-    if (hasPreview()) fit(GetDlgItem(hwnd, IDC_RESULTS), viewFields(BrowseKind::tracks), options.trackColumns);
-    if (filtered()) {
-        auto fields = filterFields(location.kind);
-        for (size_t i = 0; i < options.filters.size(); ++i) {
-            auto& key = options.filters[i];
-            fit(GetDlgItem(hwnd, IDC_FILTER_FIRST + static_cast<int>(i)),
-                summaryFields(findColumn(fields, key)->label), options.filterColumns.at(key));
+    else if (showTiles()) {
+        const auto fields = viewFields(groupedAlbums() ? BrowseKind::albums : sourceKind());
+        const auto& keys = displayColumns();
+        int totalWeight = 0;
+        int remaining = listViewportWidth(list);
+        for (const auto& key : keys) {
+            const auto* field = findColumn(fields, key);
+            totalWeight += field->width;
+            remaining -= ListView_GetStringWidth(list, field->label) + MulDiv(18, windowDpi(hwnd), 96);
+        }
+        for (int i = 0; i < static_cast<int>(keys.size()); ++i) {
+            const auto* field = findColumn(fields, keys[i]);
+            const int heading = ListView_GetStringWidth(list, field->label) + MulDiv(18, windowDpi(hwnd), 96);
+            const int width = heading + MulDiv(std::max(0, remaining), field->width, totalWeight);
+            if (width != ListView_GetColumnWidth(list, i)) ListView_SetColumnWidth(list, i, width);
+        }
+    }
+    for (int pane = 0; pane < 5; ++pane) {
+        if ((pane == 0 && showTiles()) || (pane == 1 && !hasPreview()) ||
+            (pane >= 2 && (!filtered() || pane-2 >= static_cast<int>(options.filters.size())))) continue;
+        HWND control = pane == 0 ? list : GetDlgItem(hwnd,pane == 1 ? IDC_RESULTS : IDC_FILTER_FIRST+pane-2);
+        const int count = pane == 0 ? rowCount() : pane == 1 ? previewCount() : static_cast<int>(projection.groups[pane-2].size());
+        const bool songs = pane == 1 || showTracks();
+        auto cell = [&](int index, std::string_view key) {
+            if (pane >= 2) return summaryCell(projection.groups[pane-2][index],key);
+            if (songs) return formatCell(key,trackValue(pane == 1 ? previewAt(index) : trackAt(index),key));
+            return formatCell(key,browseField(itemAt(index),key));
+        };
+        auto& report = reports[pane];
+        report.fit(control,reportFields(pane),configuredColumns(pane),options.columnPolicies[reportKey(pane)],
+            count,songs && (pane == 1 || location.kind == BrowseKind::albumTracks),pane >= 2,cell);
+        if (pane < 2) {
+            const auto sort = pane == 1 ? previewSort() : order;
+            const auto& keys = report.visible;
+            const auto it = std::find(keys.begin(),keys.end(),sort.key);
+            MLSkinnedListView_DisplaySort(control,it == keys.end() ? -1 : static_cast<int>(it-keys.begin()),
+                                         !(pane == 1 ? sort.descending : descending));
         }
     }
 }
@@ -3917,6 +4085,9 @@ INT_PTR CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         case WM_KEYDOWN: if (w == VK_ESCAPE) view->cancelDrag(); break;
         case inputDevicesChanged: view->refreshInputLayout(); return TRUE;
         case dividerReleased: view->finishDividerDrag(); return TRUE;
+        case WM_CONTEXTMENU:
+            if (view->headerMenu(reinterpret_cast<HWND>(w),{static_cast<short>(LOWORD(l)),static_cast<short>(HIWORD(l))})) return TRUE;
+            break;
         case WM_SIZE: view->layout(LOWORD(l), HIWORD(l)); return TRUE;
         case 0x02e3: { // WM_DPICHANGED_AFTERPARENT on per-monitor-aware hosts
             RECT bounds{};
