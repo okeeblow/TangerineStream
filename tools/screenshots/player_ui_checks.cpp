@@ -579,6 +579,107 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     std::cout<<"PASS Albums and Tracks at "<<dpi<<" DPI: album refits, compound Year, scrolling, resizing, and column overrides"<<std::endl;
 }
 
+void seedFilenames(const fs::path& directory) {
+    Store store(directory);
+    std::vector<Server> accounts(1);
+    auto& server=accounts.front();
+    server.name="Filename fixture";
+    server.url=Loopback{false}.origin(1);
+    server.user=server.password="fixture";
+    store.saveProfiles(accounts,128,false);
+    store.setOfflineMode(true);
+    BrowsePage tracks;
+    auto song=[&](std::string stem) -> Track& {
+        auto& t=tracks.tracks.emplace_back();
+        t.id=std::to_string(tracks.tracks.size());
+        t.server=server.id;
+        t.suffix="flac";
+        t.metadata.tags["path"]="Archive - transfers/CD2/"+stem+".flac";
+        t.metadata.tags["filenameTitle"]="1";
+        t.title=std::move(stem);
+        return t;
+    };
+    for (int i=0;i<132;++i) song("Half-Life - Set A - Two-Part Take "+std::to_string(i));
+    song("ZZZ Take"); // Past the measured screen, this single row vetoes the split.
+    song(utf8(L"Jay-Z \u2013 Duet"));
+    song(utf8(L"One \u2014 Two \u2014 Three \u2014 Quartet"));
+    song("Band - EP - Mixed Trio");
+    song("Singer - Mixed Pair");
+    song("Other - Tagged companion");
+    song("Singer - Tagged").artist="Actual credit";
+    song("Bare-Hyphen");
+    song("Empty -  - Piece");
+    auto& literal=song("Title from file - Exact stem");
+    literal.metadata.tags.erase("filenameTitle");
+    auto& tagged=song("Different - Filename");
+    tagged.metadata.tags.erase("filenameTitle");
+    tagged.title="Different - Real title";
+    store.rememberPage(server.id,{BrowseKind::tracks,{},{}},true,0,tracks);
+    store.saveViewSettings(BrowseKind::tracks,{{"columnPriority.tracks","album,name,artist,albumArtist,format"}});
+}
+
+void checkFilenames(winampMediaLibraryPlugin* plugin, HWND library) {
+    HWND view=reinterpret_cast<HWND>(plugin->MessageProc(ML_MSG_TREE_ONCREATEVIEW,tracksNavigationId,
+                                                         reinterpret_cast<INT_PTR>(library),0));
+    require(IsWindow(view),"Could not open the filename fixture");
+    verifyDesktop(GetWindowThreadProcessId(view,nullptr));
+    const int dpi=windowDpi(view);
+    SetWindowPos(view,nullptr,0,0,MulDiv(1080,dpi,96),MulDiv(560,dpi,96),SWP_NOACTIVATE|SWP_NOZORDER|SWP_SHOWWINDOW);
+    const auto list=GetDlgItem(view,IDC_TRACKS);
+    auto search=[&](const wchar_t* query,int count) {
+        SetDlgItemTextW(view,IDC_QUERY,query);
+        SendMessageW(view,WM_COMMAND,IDC_SEARCH,0);
+        pumpUntil("Filename search did not finish",[&]{return ListView_GetItemCount(list)==count;});
+    };
+    auto cells=[&](int row, bool anonymous) {
+        std::vector<std::wstring> values;
+        for (int i=0;i<Header_GetItemCount(ListView_GetHeader(list));++i) {
+            wchar_t label[64]{}, value[128]{};
+            LVCOLUMNW column{};
+            column.mask=LVCF_TEXT; column.pszText=label; column.cchTextMax=64;
+            ListView_GetColumn(list,i,&column);
+            if (anonymous ? label[0]!=0 : std::wstring_view(label)!=L"Title") continue;
+            ListView_GetItemText(list,row,i,value,128);
+            values.emplace_back(value);
+            require(ListView_GetColumnWidth(list,i)>=ListView_GetStringWidth(list,value),"Filename text was clipped");
+        }
+        return values;
+    };
+    search(L"Take",133);
+    require(cells(0,true).empty(),"An unsplit filename below the first screen was overlooked");
+    search(L"Two-Part Take",132);
+    auto parts=cells(0,true);
+    require(parts.size()==3 && parts[0]==L"Set A" && parts[1].find(L"Two-Part Take ")==0 && parts[2]==L"Half-Life",
+            "Three anonymous columns did not follow the saved Album, Title, Artist order");
+    const auto picker=GetDlgItem(view,IDC_CHOOSE_COLUMNS);
+    menuChoice=L"Automatically show and hide columns";
+    SendMessageW(picker,BM_CLICK,0,0);
+    require(cells(0,true).empty() && cells(0,false).at(0).find(L"Half-Life - Set A - Two-Part Take ")==0,
+            "Manual columns lost the complete filename");
+    SendMessageW(picker,BM_CLICK,0,0);
+    require(cells(0,true)==parts,"Restoring automatic columns lost the split");
+    auto expect=[&](const wchar_t* query,bool anonymous,std::vector<std::wstring> expected) {
+        search(query,1);
+        pumpUntil("Unexpected filename cells",[&]{return cells(0,anonymous)==expected;});
+    };
+    expect(L"Duet",true,{L"Jay-Z",L"Duet"});
+    expect(L"Quartet",true,{L"One",L"Two",L"Three",L"Quartet"});
+    search(L"Mixed",2);
+    require(cells(0,true)==std::vector<std::wstring>{L"EP",L"Mixed Trio",L"Band"} &&
+            cells(1,true)==std::vector<std::wstring>{L"",L"Mixed Pair",L"Singer"},
+            "Different part counts did not keep both titles in the same blank column");
+    search(L"Tagged",2);
+    pumpUntil("A partly tagged view acquired anonymous columns",[&] {
+        return cells(0,true).empty() && cells(1,false)==std::vector<std::wstring>{L"Singer - Tagged"};
+    });
+    expect(L"Bare-Hyphen",false,{L"Bare-Hyphen"});
+    expect(L"Empty",false,{L"Empty -  - Piece"});
+    expect(L"Exact stem",true,{L"Title from file",L"Exact stem"});
+    expect(L"Real title",false,{L"Different - Real title"});
+    DestroyWindow(view);
+    std::cout<<"PASS filename-only columns at "<<dpi<<" DPI: complete result, blank headings, saved order, and manual mode"<<std::endl;
+}
+
 void runOnDesktop(HDESK desktop,LibraryCheck check) {
     require(SetThreadDesktop(desktop)!=FALSE,"Could not enter the private desktop");
     verifyDesktop(GetCurrentThreadId());
@@ -588,6 +689,7 @@ void runOnDesktop(HDESK desktop,LibraryCheck check) {
     fs::create_directories(directory);
     if (check==LibraryCheck::recovery) makeFutureLibrary(directory/L"library.sqlite3",nullptr);
     else if (check==LibraryCheck::layout) seedAlbums(directory);
+    else if (check==LibraryCheck::filenames) seedFilenames(directory);
     else seedJump(directory);
     auto module=GetModuleHandleW(nullptr);
     WNDCLASSW wc{};
@@ -630,6 +732,7 @@ void runOnDesktop(HDESK desktop,LibraryCheck check) {
             DestroyWindow(view);
             std::cout<<"PASS future library: plug-in displayed the pending-listen warning and kept the original profile"<<std::endl;
         } else if (check==LibraryCheck::layout) checkLayout(plugin,library);
+        else if (check==LibraryCheck::filenames) checkFilenames(plugin,library);
         else checkJump(player,library,module);
     } catch (...) {plugin->quit();throw;}
     plugin->quit();
@@ -659,8 +762,10 @@ void runPrivateCheck(LibraryCheck check, HANDLE dpiContext) {
 }
 void checkPlayerUI(LibraryCheck check) {
     if (check==LibraryCheck::layout) {
-        runPrivateCheck(check,DPI_AWARENESS_CONTEXT_UNAWARE);
-        runPrivateCheck(check,DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        for (auto dpi : {DPI_AWARENESS_CONTEXT_UNAWARE,DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2}) {
+            runPrivateCheck(check,dpi);
+            runPrivateCheck(LibraryCheck::filenames,dpi);
+        }
     } else runPrivateCheck(check,nullptr);
 }
 

@@ -1,3 +1,8 @@
+Tangerine Stream 0.75 (December 6th, 2026):
+* albums dropped on the Playlist queue up in disc and track order
+* split filenames at spaced dashes in entirely untagged lists
+* reorder the unnamed columns in Edit Columns
+
 Tangerine Stream 0.74 (December 6th, 2026):
 * refit columns on album and filter changes
 * columns higher up in Edit Columns get first dibs on space

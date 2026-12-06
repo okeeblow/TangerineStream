@@ -9,6 +9,7 @@
 #include "catalog/collection.hpp"
 #include "library/server_icons.hpp"
 #include "library/report_columns.hpp"
+#include "library/filename_columns.hpp"
 #include "library/backup_dialog.hpp"
 #include "ui/view_editor.hpp"
 #include "ui/dialog_form.hpp"
@@ -1923,6 +1924,7 @@ private:
     void cache(bool pin);
     void updateStatus();
     std::string trackValue(const Track& track, std::string_view field) const {
+        if (isFilenameField(field)) return filenameCell(track, field);
         if (field == "cache") {
             auto it = cacheLabels.find(track.key);
             if (it != cacheLabels.end()) return it->second;
@@ -3362,7 +3364,7 @@ void View::configureView(int id) {
 
         const auto context = reportContext(pane);
         auto priority = reports[pane].defaultPriority(fields, context);
-        auto visible = reports[pane].visible;
+        auto visible = reports[pane].visibleSettings();
         auto defaultChecks = reports[pane].defaultVisible(fields, context);
         return editLibraryColumns(host, hwnd, caption, fields, priority, visible, &policy, defaultChecks);
     };
@@ -4025,7 +4027,7 @@ void View::chooseColumns(int pane, POINT point) {
     auto& policy = options.columnPolicies[reportKey(pane)];
     const auto fields = reportFields(pane);
     auto& stored = configuredColumns(pane);
-    const auto visible = reports[pane].visible;
+    const auto visible = reports[pane].visibleSettings();
     AppendMenuW(menu, MF_STRING | (policy.automatic ? MF_CHECKED : 0), 1, L"Automatically show and hide columns");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     const auto autoCheck = policy.automatic ? automaticColumnCheck(hwnd) : nullptr;
@@ -4056,7 +4058,7 @@ void View::chooseColumns(int pane, POINT point) {
     if (!chosen || chosen > fields.size() + 1) return;
     if (chosen == 1) {
         if (policy.automatic) stored = visible;
-        else reports[pane].rowsChanged();
+        if (!policy.automatic || visible != reports[pane].visible) reports[pane].rowsChanged();
         policy.automatic = !policy.automatic;
     } else {
         const std::string key = fields[chosen - 2].key;
@@ -4188,8 +4190,10 @@ void View::resizeColumns() {
         const auto sort = pane == 1 ? previewSort() : order;
         const auto context = reportContext(pane);
         auto& report = reports[pane];
+        ReportColumns::TrackAt songAt;
+        if (pane < 2 && songs) songAt = [&](int row) -> const Track& { return pane == 1 ? previewAt(row) : trackAt(row); };
         report.fit(control,reportFields(pane),configuredColumns(pane),options.columnPolicies[reportKey(pane)],
-            count,context,cell);
+            count,context,cell,songAt);
         if (pane < 2) {
             const auto& keys = report.visible;
             const auto it = std::find(keys.begin(),keys.end(),sort.key);

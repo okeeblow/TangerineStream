@@ -1,4 +1,5 @@
 #include "library/report_columns.hpp"
+#include "library/filename_columns.hpp"
 #include "ui/dpi.hpp"
 #include <commctrl.h>
 #include <algorithm>
@@ -9,11 +10,11 @@ void setListHeader(HWND list, const Columns& fields, const std::vector<std::stri
     while (count > static_cast<int>(keys.size())) ListView_DeleteColumn(list, --count);
     for (int i = 0; i < static_cast<int>(keys.size()); ++i) {
         const auto* f = findColumn(fields, keys[i]);
-        if (!f) continue;
+        if (!f && !isFilenameField(keys[i])) continue;
         LVCOLUMNW column{};
         column.mask = LVCF_TEXT | LVCF_SUBITEM;
         column.iSubItem = i;
-        column.pszText = const_cast<wchar_t*>(f->label);
+        column.pszText = const_cast<wchar_t*>(f ? f->label : L"");
         if (i < count)
             ListView_SetColumn(list, i, &column);
         else
@@ -23,13 +24,15 @@ void setListHeader(HWND list, const Columns& fields, const std::vector<std::stri
 
 void ReportColumns::rowsChanged() {
     contentWidth.clear();
+    filenameFields.clear();
     firstValue.clear();
     varying.clear();
     distinctCredits = distinctCounts = includeDisc = false;
     measured = false;
 }
 
-void ReportColumns::measure(HWND list, const Columns& fields, int rowCount, const ReportContext& context, const Cell& cell) {
+void ReportColumns::measure(HWND list, const Columns& fields, int rowCount, const ReportContext& context, const Cell& cell,
+                            const TrackAt& trackAt) {
     const auto currentFont = reinterpret_cast<HFONT>(SendMessageW(list, WM_GETFONT, 0, 0));
     const auto currentDpi = windowDpi(list);
     if (dpi != currentDpi || font != currentFont) {
@@ -55,8 +58,40 @@ void ReportColumns::measure(HWND list, const Columns& fields, int rowCount, cons
         const bool wholeList = rowCount <= 128;
         const int first = wholeList ? firstRow : std::clamp(ListView_GetTopIndex(list), firstRow, rowCount - 1);
         const int sampleSize = wholeList ? rowCount : std::clamp(ListView_GetCountPerPage(list) + 1, 32, 128);
+        // Eligibility is a property of every track in this result, even when widths are sampled.
+        int longestPatternRow = first;
+        if (sample && trackAt) {
+            size_t maxParts = 0;
+            for (int i = 0; i < rowCount; ++i) {
+                const auto parts = filenameParts(untaggedFilename(trackAt(i)));
+                if (parts.empty()) {
+                    maxParts = 0;
+                    break;
+                }
+                if (parts.size() > maxParts) {
+                    maxParts = parts.size();
+                    longestPatternRow = i;
+                }
+            }
+            for (size_t i = 1; i < maxParts; ++i)
+                filenameFields.emplace_back(std::string(filenameFieldPrefix) + std::to_string(i - 1));
+            if (maxParts) filenameFields.emplace_back(filenameTitleField);
+            for (const auto& key : filenameFields) headerWidth[key] = MulDiv(24, dpi, 96);
+        }
         for (const auto& field : fields)
             headerWidth[field.key] = extent(field.label) + MulDiv(18, dpi, 96);
+        auto measureFilename = [&](int row) {
+            const auto parts = filenameParts(untaggedFilename(trackAt(row)));
+            for (size_t j = 0; j < parts.size(); ++j) {
+                auto& pixels = contentWidth[j + 1 == parts.size() ? filenameFields.back() : filenameFields[j]];
+                pixels = std::max(pixels, extent(wide(parts[j])) + MulDiv(12, dpi, 96));
+            }
+        };
+        if (!filenameFields.empty()) {
+            const int end = first + std::min(sampleSize, rowCount - first);
+            for (int i = first; i < end; ++i) measureFilename(i);
+            if (longestPatternRow < first || longestPatternRow >= end) measureFilename(longestPatternRow);
+        }
         auto measureRows = [&](int start) {
             const int end = start + std::min(sampleSize, rowCount - start);
             for (const auto& field : fields) for (int i = start; i < end; ++i) {
@@ -74,8 +109,9 @@ void ReportColumns::measure(HWND list, const Columns& fields, int rowCount, cons
             measureRows(first);
             // An opening page can lack credits that are already in memory. Measure
             // one more window for each missing identifier we find in the loaded tracks.
-            if (findColumn(fields, "album")) {
-                includeDisc = context.serverHasDiscNumbers || contentWidth.count("disc");
+            const bool tracks = findColumn(fields, "album") != nullptr;
+            if (tracks) includeDisc = context.serverHasDiscNumbers || contentWidth.count("disc");
+            if (tracks && filenameFields.empty()) {
                 for (const char* key : {"artist", "album", "albumArtist"}) {
                     if (contentWidth.count(key)) continue;
                     for (int i = 0; i < rowCount; ++i) {
@@ -160,14 +196,27 @@ std::vector<std::string> ReportColumns::defaultPriority(const Columns& fields, c
     return keys;
 }
 
+static std::vector<std::string> settingsFields(const std::vector<std::string>& keys) {
+    std::vector<std::string> result;
+    for (const auto& key : keys) {
+        if (key == filenameTitleField) result.emplace_back("name");
+        else if (!isFilenameField(key)) result.push_back(key);
+    }
+    return result;
+}
+
+std::vector<std::string> ReportColumns::visibleSettings() const {
+    return settingsFields(visible);
+}
+
 std::vector<std::string> ReportColumns::defaultVisible(const Columns& fields, const ReportContext& context) const {
-    return headerWidth.empty() ? std::vector<std::string>{fields.front().key} : layout(fields, {}, {}, context).keys;
+    return headerWidth.empty() ? std::vector<std::string>{fields.front().key} : settingsFields(layout(fields, {}, {}, context).keys);
 }
 
 void ReportColumns::fit(HWND list, const Columns& fields, const std::vector<std::string>& configured,
-                        const ColumnPolicy& policy, int rowCount, const ReportContext& context, const Cell& cell) {
+                        const ColumnPolicy& policy, int rowCount, const ReportContext& context, const Cell& cell, const TrackAt& trackAt) {
     if (fields.empty()) return;
-    measure(list, fields, rowCount, context, cell);
+    measure(list, fields, rowCount, context, cell, policy.automatic ? trackAt : TrackAt{});
     RECT outer{};
     GetWindowRect(list, &outer);
     // Reserve the scrollbar before the native control updates its scroll range.
@@ -196,7 +245,8 @@ void ReportColumns::fit(HWND list, const Columns& fields, const std::vector<std:
 ReportColumns::Layout ReportColumns::layout(const Columns& fields, const std::vector<std::string>& configured,
                                             const ColumnPolicy& policy, const ReportContext& context) const {
     const int width = viewportWidth;
-    const std::string title = fields.front().key;
+    const bool split = policy.automatic && !filenameFields.empty();
+    const std::string title = split ? filenameFields.back() : fields.front().key;
     auto preferred = [&](const std::string& key) {
         if (auto custom = manualWidth.find(key); custom != manualWidth.end()) return custom->second;
         auto value = contentWidth.find(key);
@@ -238,13 +288,16 @@ ReportColumns::Layout ReportColumns::layout(const Columns& fields, const std::ve
             return true;
         };
         reserve(title, true, true);
-        for (const auto& key : policy.pinned) reserve(key, false, true);
+        for (const auto& key : filenameFields) reserve(key, true, true);
+        for (const auto& key : policy.pinned) if (!split || key != "name") reserve(key, false, true);
 
         auto order = columnOrder(context);
+        if (split && order.sortField == "name") order.sortField.clear();
         if (!policy.priority.empty()) {
             std::vector<std::string> ranked;
             for (const auto& key : policy.priority)
-                if (key == title || contains(order.identity, key) || contains(order.metadata, key)) ranked.push_back(key);
+                if (split && key == "name") ranked.push_back(title);
+                else if (key == title || contains(order.identity, key) || contains(order.metadata, key)) ranked.push_back(key);
             order.identity.clear();
             order.metadata = std::move(ranked);
         }
@@ -288,6 +341,22 @@ ReportColumns::Layout ReportColumns::layout(const Columns& fields, const std::ve
         auto append = [&](const std::string& key) {
             if (widths.count(key) && !contains(next, key)) next.push_back(key);
         };
+        if (split) {
+            const auto priority = policy.priority.empty() ? defaultPriority(fields, context) : policy.priority;
+            // Three parts have conventional Artist and Album positions. Otherwise
+            // keep the anonymous prefix together at the first credit/album position.
+            for (const auto& key : priority) {
+                if (key == "name") append(title);
+                if (filenameFields.size() == 3) {
+                    if (key == "artist") append(filenameFields[0]);
+                    if (key == "album") append(filenameFields[1]);
+                } else if (key == "artist" || key == "album" || key == "albumArtist") {
+                    for (size_t i = 0; i + 1 < filenameFields.size(); ++i) append(filenameFields[i]);
+                }
+                append(key);
+            }
+            for (const auto& key : filenameFields) append(key);
+        }
         if (order.albumSequence && policy.priority.empty()) {
             append("disc");
             append("track");
