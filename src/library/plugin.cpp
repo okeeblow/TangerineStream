@@ -963,8 +963,8 @@ LRESULT CALLBACK playerProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, D
                     app->hostMetadata.artworkChanged(filename.c_str());
                 } else {
                     app->updateLyrics(key);
-                    hostPlayer.metadataChanged(filename.c_str());
                 }
+                hostPlayer.metadataChanged(filename.c_str());
             }
         } catch (const std::exception&) {}
         return 0;

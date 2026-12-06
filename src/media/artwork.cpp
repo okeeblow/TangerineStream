@@ -15,6 +15,7 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 constexpr int playbackCoverSize = 640;
+constexpr auto playbackCoverWait = std::chrono::milliseconds(2500);
 constexpr int artworkWorkers = 6;
 constexpr unsigned maxBackgroundLoads = 2;
 
@@ -161,6 +162,7 @@ void ArtworkLoader::stop() {
         stopping_ = true;
     }
     ready_.notify_all();
+    trackCoverReady_.notify_all();
     for (auto& worker : workers_) worker.join();
 }
 
@@ -241,8 +243,9 @@ void ArtworkLoader::requestTrack(Id key, bool priority) {
                 if (!priority) return;
                 pendingTracks_.erase(tracks_.back().key);
                 tracks_.pop_back();
+                trackCoverReady_.notify_all();
             }
-            pendingTracks_.insert(key);
+            pendingTracks_.emplace(key, false);
         }
         if (priority) tracks_.push_front({key, true});
         else tracks_.push_back({key, false});
@@ -251,11 +254,27 @@ void ArtworkLoader::requestTrack(Id key, bool priority) {
 }
 
 std::string ArtworkLoader::trackArtwork(const Track& track) {
-    auto cached = store_.artwork(track.server, songArtwork(track));
-    if (cached.data.empty() && !track.albumId.empty())
-        cached = store_.artwork(track.server, albumArtwork(store_, track));
-    if ((!cached.canReuseFor(playbackCoverSize) || metadataCheckDue(cached.nextCheckMs, nowMs())) && store_.networkAvailable(track.server))
-        requestTrack(track.key, true);
+    auto readCover = [&] {
+        auto cached = store_.artwork(track.server, songArtwork(track));
+        if (cached.data.empty() && !track.albumId.empty())
+            cached = store_.artwork(track.server, albumArtwork(store_, track));
+        return cached;
+    };
+    auto cached = readCover();
+    if ((cached.canReuseFor(playbackCoverSize) && !metadataCheckDue(cached.nextCheckMs, nowMs())) ||
+        !store_.networkAvailable(track.server)) return std::move(cached.data);
+    requestTrack(track.key, true);
+    // WACUP's artwork worker can use the pending download on its first lookup.
+    // Keep UI-thread requests and lower-resolution cache hits immediate.
+    if (cached.data.empty() && GetCurrentThreadId() != GetWindowThreadProcessId(player_, nullptr)) {
+        std::unique_lock lock(mutex_);
+        trackCoverReady_.wait_for(lock, playbackCoverWait, [&] {
+            auto trackRequest = pendingTracks_.find(track.key);
+            return stopping_ || trackRequest == pendingTracks_.end() || trackRequest->second;
+        });
+        lock.unlock();
+        cached = readCover();
+    }
     return std::move(cached.data);
 }
 
@@ -294,6 +313,11 @@ void ArtworkLoader::loadTrack(Id key, bool requested, IWICImagingFactory* factor
             }
         }
     } catch (const std::exception&) {}
+    {
+        std::scoped_lock lock(mutex_);
+        pendingTracks_.at(key) = true;
+    }
+    trackCoverReady_.notify_all();
     if (store_.networkAvailable(track.server)) {
         const auto retryAt = store_.claimLyricsCheck(key, requested);
         if (!retryAt) return;
@@ -393,6 +417,7 @@ void ArtworkLoader::load() {
                 ready_.notify_one();
             } else {
                 pendingTracks_.erase(track);
+                trackCoverReady_.notify_all();
             }
             if (prefetch != prefetchingTracks_.end()) prefetchingTracks_.erase(prefetch);
         } else if (recheck) {

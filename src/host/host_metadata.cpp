@@ -12,6 +12,7 @@
 #include <Metadata/svc_metatag.h>
 #include <cstring>
 #include <functional>
+#include <shared_mutex>
 
 namespace tangerine {
 
@@ -65,7 +66,9 @@ public:
     int _dispatch(int message, void* result, void** args, int count) override {
         try {
             switch (message) {
-            case SVC_ALBUMARTPROVIDER_PROVIDERTYPE: return returnValue(result, int(ALBUMARTPROVIDER_TYPE_DATABASE));
+            // A .tstream file stands in for the server track, including its primary cover.
+            // WACUP queries embedded providers before starting its online artwork search.
+            case SVC_ALBUMARTPROVIDER_PROVIDERTYPE: return returnValue(result, int(ALBUMARTPROVIDER_TYPE_EMBEDDED));
             case SVC_ALBUMARTPROVIDER_GETALBUMARTDATA:
                 if (count != 5) return 0;
                 return returnValue(result, get(*static_cast<const wchar_t**>(args[0]),
@@ -89,7 +92,7 @@ private:
     Store& store_;
     const Playback& playback_;
     ArtworkLoader& artwork_;
-    std::mutex mutex_;
+    std::shared_mutex mutex_;
     api_memmgr* memory_ = nullptr;
 
     int get(const wchar_t* filename, const wchar_t* type, void** bits, size_t* length, wchar_t** format) {
@@ -99,7 +102,7 @@ private:
         *format = nullptr;
         if (!filename || (type && *type && _wcsicmp(type, L"cover") != 0 &&
                          _wcsicmp(type, L"playing") != 0)) return 1;
-        std::scoped_lock lock(mutex_);
+        std::shared_lock lock(mutex_);
         if (!memory_) return 1;
         const auto key = playback_.key(filename);
         if (!key) return 1;
