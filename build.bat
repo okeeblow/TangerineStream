@@ -89,6 +89,7 @@ set "ts_parallel=--parallel"
 set "ts_mingw_cmake=%ts_mingw:\=/%"
 set "ts_ninja_cmake=%ts_ninja:\=/%"
 if "%ts_config%"=="Debug" set "ts_build=%ts_build%-debug"
+if defined TANGERINE_BUILD_ROOT set "ts_build=%TANGERINE_BUILD_ROOT%\%ts_build%"
 cmake.exe -S . -B "%ts_build%" -G Ninja -DCMAKE_BUILD_TYPE=%ts_config% ^
     "-DCMAKE_C_COMPILER=%ts_mingw_cmake%/gcc.exe" ^
     "-DCMAKE_CXX_COMPILER=%ts_mingw_cmake%/g++.exe" "-DCMAKE_RC_COMPILER=%ts_mingw_cmake%/windres.exe" ^
@@ -127,6 +128,7 @@ if errorlevel 1 goto missing_cmake
 if "%ts_screenshots%"=="ON" set "ts_build=build-screenshots-vs-v143"
 set "ts_parallel="
 if "%ts_config%"=="Debug" set "ts_build=%ts_build%-debug"
+if defined TANGERINE_BUILD_ROOT set "ts_build=%TANGERINE_BUILD_ROOT%\%ts_build%"
 cmake.exe -S . -B "%ts_build%" -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=%ts_config% -DTANGERINE_SCREENSHOTS=%ts_screenshots%
 goto build
 
