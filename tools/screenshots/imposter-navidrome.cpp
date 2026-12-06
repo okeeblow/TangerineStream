@@ -1,6 +1,7 @@
 #include <httplib.h>
 #include "demo.hpp"
 #include "navidrome_checks.hpp"
+#include "smart_playlists.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cctype>
@@ -44,6 +45,7 @@ public:
         yearPadding_=static_cast<int>(views["releaseYear"]["padding"].get_int64().value());
     }
     std::string pose(const std::string& key) const { return fixture_.poses.at(key); }
+    const Fixture& music() const { return fixture_; }
     int total(const std::string& collection) const { return fixture_.collections.at(collection).total; }
     std::string queue() const {
         std::string result="[";
@@ -169,7 +171,23 @@ void visualizationAudio(Reply& reply,int seconds,const std::string& trackId) {
     reply.set_content(std::move(wav),"audio/wav");
 }
 
-void rest(Catalog& db,const Request& request,Reply& reply) {
+std::string playlistPage(Catalog& catalog,SmartPlaylists& smart,int start,int count,const std::string& filter,int& total) {
+    auto headers=smart.headers(filter);
+    const int authored=static_cast<int>(headers.size());
+    const int take=std::min(count,std::max(0,authored-start));
+    auto existing=catalog.list("playlist",std::max(0,start-authored),count-take,filter,&total);
+    total+=authored;
+    if (!take) return existing;
+    std::string page="[";
+    for (int i=0;i<take;++i) {
+        if (i) page+=',';
+        page+=headers[start+i];
+    }
+    if (existing.size()>2) page+=',';
+    return page+existing.substr(1);
+}
+
+void rest(Catalog& db,SmartPlaylists& smart,const Request& request,Reply& reply) {
     std::string route=request.matches[1];
     auto id=param(request,"id");
     if (route=="ping" || route=="scrobble") return subsonic(reply);
@@ -190,12 +208,19 @@ void rest(Catalog& db,const Request& request,Reply& reply) {
         subsonic(reply,"\"starred2\":{"+property("album",db.list("starred/album",0,INT_MAX))+","+
             property("artist",db.list("starred/artist",0,INT_MAX))+","+property("song",db.list("starred/song",0,INT_MAX))+"}");
     } else if (route=="getAlbum") group("album","song",id=="metadata" ? metadataSongs : db.list("album/"+id,0,INT_MAX));
-    else if (route=="getPlaylist") group("playlist","entry",db.list("playlist/"+id,0,INT_MAX));
+    else if (route=="getPlaylist") {
+        const auto playlist=smart.get(id,true);
+        if (playlist.empty()) group("playlist","entry",db.list("playlist/"+id,0,INT_MAX));
+        else subsonic(reply,property("playlist",playlist));
+    }
     else if (route=="getSong") subsonic(reply,property("song",db.object("song",id)));
     else if (route=="getMusicFolders") group("musicFolders","musicFolder",db.list("folder",0,INT_MAX));
     else if (route=="getIndexes") group("indexes","index","[{\"artist\":"+db.list("folder/"+param(request,"musicFolderId"),0,INT_MAX)+"}]");
     else if (route=="getGenres") group("genres","genre",db.list("genre",0,INT_MAX));
-    else if (route=="getPlaylists") group("playlists","playlist",db.list("playlist",0,INT_MAX));
+    else if (route=="getPlaylists") {
+        int total;
+        group("playlists","playlist",playlistPage(db,smart,0,INT_MAX,{},total));
+    }
     else if (route=="getArtists") group("artists","index","[{\"artist\":"+db.list("albumartist",0,INT_MAX)+"}]");
     else if (route=="getArtist") group("artist","album",db.list("artist/"+id,0,INT_MAX));
     else if (route=="getMusicDirectory") group("directory","child",id=="metadata" ? metadataSongs : db.list("directory/"+id,0,INT_MAX));
@@ -225,6 +250,7 @@ void rest(Catalog& db,const Request& request,Reply& reply) {
 
 void serve(const std::filesystem::path& file,Loopback loopback,const std::string& user,const std::string& password,bool checkNative) {
     Catalog catalog(file);
+    SmartPlaylists smart(catalog.music());
     httplib::Server http;
     http.set_address_family(loopback.ipv6?AF_INET6:AF_INET);
     std::mutex streamMutex;
@@ -237,7 +263,22 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
         Element body;
         if (parser.parse(request.body).get(body) || field(body,"username")!=user || field(body,"password")!=password)
             reply.status=401;
-        else json(reply,"{"+property("token",jsonString(token))+"}");
+        else json(reply,"{\"id\":\"fixture-owner\",\"isAdmin\":false,"+property("token",jsonString(token))+"}");
+    });
+    auto writePlaylist=[&](const Request& request,Reply& reply) {
+        if (request.get_header_value("x-nd-authorization")!="Bearer "+token) {reply.status=401;return;}
+        const bool create=request.method=="POST";
+        try {
+            json(reply,smart.save(create ? std::string{} : request.matches[1].str(),request.body));
+        } catch (const std::exception& e) {reply.status=422;reply.set_content(e.what(),"text/plain");}
+    };
+    http.Post("/api/playlist",writePlaylist);
+    http.Put(R"(/api/playlist/(smart-[a-zA-Z0-9]+))",writePlaylist);
+    http.Get(R"(/api/playlist/(smart-[a-zA-Z0-9]+))",[&](const Request& request,Reply& reply) {
+        if (request.get_header_value("x-nd-authorization")!="Bearer "+token) {reply.status=401;return;}
+        auto playlist=smart.get(request.matches[1],false);
+        if (playlist.empty()) reply.status=404;
+        else json(reply,playlist);
     });
     http.Get(R"(/api/(album|artist|playlist|song|pose|lastStream))",[&](const Request& request,Reply& reply) {
         if (request.get_header_value("x-nd-authorization")!="Bearer "+token) {reply.status=401;return;}
@@ -260,14 +301,23 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
         if (kind=="song" && lower(filter)==lower(catalog.pose("filter"))) { kind="filtered-tracks"; filter.clear(); }
         if (kind=="album" && lower(filter)==lower(catalog.pose("albumQuery"))) { kind="album-search"; filter.clear(); }
         if (kind=="artist" && param(request,"role")=="albumartist") kind="albumartist";
-        auto page=catalog.list(kind,start,std::clamp(end-start,0,500),filter,&total);
+        const auto count=std::clamp(end-start,0,500);
+        auto page=kind=="playlist" ? playlistPage(catalog,smart,start,count,filter,total) :
+                                    catalog.list(kind,start,count,filter,&total);
+        if (kind=="playlist" && !param(request,"id").empty()) {
+            auto id=param(request,"id");
+            auto record=smart.get(id,false);
+            if (record.empty()) record=catalog.object(kind,id);
+            total=record=="{}" ? 0 : 1;
+            page=total ? "["+record+"]" : "[]";
+        }
         reply.set_header("x-total-count",std::to_string(total)); json(reply,page);
     });
     http.Get(R"(/rest/([A-Za-z0-9]+)\.view)",[&](const Request& request,Reply& reply) {
         auto salt=param(request,"s");
         if (param(request,"u")!=user || salt.empty() || param(request,"t")!=tangerine::md5(password+salt))
             return subsonic(reply,"\"error\":{\"code\":40,\"message\":\"Wrong credentials\"}",false);
-        rest(catalog,request,reply);
+        rest(catalog,smart,request,reply);
         if (request.matches[1]=="stream" && reply.status!=404) {
             std::lock_guard lock(streamMutex);
             lastStream=param(request,"id");

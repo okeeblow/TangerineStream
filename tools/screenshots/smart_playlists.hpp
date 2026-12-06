@@ -1,0 +1,21 @@
+#pragma once
+#include "demo.hpp"
+#include <mutex>
+
+namespace demo {
+
+// Editable playlists live for one imposter session. The exported music database stays read-only.
+class SmartPlaylists {
+public:
+    explicit SmartPlaylists(const Fixture& music) : music_(music) {}
+    std::string save(const std::string& id, const std::string& body);
+    std::string get(const std::string& id, bool tracks) const;
+    std::vector<std::string> headers(const std::string& filter) const;
+private:
+    struct Playlist { std::string id, body; };
+    std::string render(const Playlist& playlist, bool tracks) const;
+    const Fixture& music_;
+    mutable std::mutex mutex_;
+    std::map<std::string, Playlist> lists_;
+};
+}
