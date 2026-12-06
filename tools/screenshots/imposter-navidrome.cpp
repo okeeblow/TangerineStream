@@ -1,7 +1,5 @@
 #include <httplib.h>
 #include "demo.hpp"
-#include "storage/migrations.hpp"
-#include "storage/store.hpp"
 #include "navidrome_checks.hpp"
 #include <algorithm>
 #include <charconv>
@@ -320,30 +318,14 @@ static void checkStream(const std::string& origin,const std::string& user,const 
 int wmain(int argc,wchar_t** argv) {
     try {
         if ((argc==3 || argc==4) && std::wstring_view(argv[1])==L"future-library") {
-            if (std::filesystem::exists(argv[2])) throw tangerine::Error("The fixture needs a new database.");
+            tangerine::Server account;
             if (argc==4) {
-                tangerine::Store store(std::filesystem::path(argv[2]).parent_path());
-                tangerine::Server server;
-                server.name="Recovered music server";
-                server.url=tangerine::utf8(argv[3]);
-                if (!std::getline(std::cin,server.user) || !std::getline(std::cin,server.password))
+                account.name="Recovered music server";
+                account.url=tangerine::utf8(argv[3]);
+                if (!std::getline(std::cin,account.user) || !std::getline(std::cin,account.password))
                     throw tangerine::Error("Missing recovery fixture credentials.");
-                std::vector<tangerine::Server> profiles{server};
-                store.saveProfiles(profiles,256,false);
             }
-            demo::Database db(argv[2],SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE);
-            tangerine::migrateLibrary(db.get());
-            db.exec("INSERT INTO servers(id,name,url,user,password,native,cache_favorites,configured) "
-                    "VALUES(10,'Removed account','http://127.0.0.1','removed','',0,0,0)");
-            if (argc==3)
-                db.exec("INSERT INTO pending_listens(server,remote_id,listened_at_ms) VALUES(10,'unsent',1710000000000)");
-            else
-                db.exec("ALTER TABLE servers RENAME COLUMN upgrade_favorites TO future_favorites_policy");
-            demo::Query schema(db,"PRAGMA user_version");
-            if (!schema.next()) throw tangerine::Error("Missing library schema version.");
-            const auto future=schema.number()+1;
-            db.exec("CREATE TABLE future_migration(value TEXT); INSERT INTO future_migration VALUES('preserved')");
-            db.exec(("PRAGMA user_version="+std::to_string(future)).c_str());
+            demo::makeFutureLibrary(argv[2],argc==4?&account:nullptr);
             return 0;
         }
         demo::Loopback loopback{argc==4 && std::wstring_view(argv[3])==L"--ipv6"};
@@ -352,11 +334,12 @@ int wmain(int argc,wchar_t** argv) {
         if (!std::getline(std::cin,user) || !std::getline(std::cin,password) || user.empty() || password.empty())
             throw tangerine::Error("Missing credentials on standard input.");
         const std::wstring_view command(argv[1]);
-        if (command==L"check-stream") {
+        if (command==L"check-stream" || command==L"check-recovery") {
             const std::wstring port(argv[2]);
             if (port.empty() || port.find_first_not_of(L"0123456789")!=port.npos) throw demo::Error("Expected a loopback port.");
             auto origin=loopback.origin(std::stoul(port));
-            checkStream(origin,user,password);
+            if (command==L"check-stream") checkStream(origin,user,password);
+            else demo::checkRecovery(origin,user,password);
         }
         else if (std::wstring_view(argv[1])==L"refresh") demo::exportLibrary(argv[2],user,password);
         else if (std::wstring_view(argv[1])==L"serve" || std::wstring_view(argv[1])==L"check-navidrome")
