@@ -2,6 +2,7 @@
 
 #include "core/model.hpp"
 #include <memory>
+#include <functional>
 
 namespace tangerine {
 class Store;
@@ -15,7 +16,7 @@ struct CatalogState {
 
 class CatalogSync {
 public:
-    CatalogSync(Store& store, HttpClient& http);
+    CatalogSync(Store& store, HttpClient& http, std::function<void()> librariesChanged = {});
     ~CatalogSync();
     void configure();
     void request(Id server, const BrowseLocation& location, bool force = false);

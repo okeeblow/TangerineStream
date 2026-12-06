@@ -96,6 +96,8 @@ private:
 class ServerApi {
 public:
     virtual ~ServerApi() = default;
+    virtual MusicLibraries musicLibraries() = 0;
+    virtual std::vector<std::string> libraryAlbumIds(const std::string& library, int offset) = 0;
     virtual void ping() = 0;
     virtual std::string querySoftwareType() = 0;
     virtual LibraryStatus libraryStatus(const std::string& previousScan) = 0;

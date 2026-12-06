@@ -158,12 +158,14 @@ struct Navigation {
     Id server;
     bool branch;
     bool revealOnFirstClick = false;
+    std::string library{};
 };
 
 struct ServerBranch {
     Id server;
     std::string name;
     UINT_PTR treeItem = 0;
+    MusicLibraries libraries{};
 };
 
 struct SearchResult {
@@ -370,7 +372,7 @@ public:
             PostMessageW(plugin.hwndWinampParent, serverSoftwareChanged, 0, 0);
     }
     HttpClient http{[this](const Server& account, const std::string& type) { recordSoftware(account, type); }};
-    CatalogSync catalog{store, http};
+    CatalogSync catalog{store, http, [this] { PostMessageW(plugin.hwndWinampParent, navigationChanged, 0, 0); }};
     std::future<void> playlistVisibilitySave;
     Playback playback;
     ArtworkLoader artwork;
@@ -380,6 +382,7 @@ public:
     Id selectedServer = 0;
     // An empty set follows all configured servers, including accounts added later.
     std::set<Id> sourceServers;
+    std::string sourceLibrary;
     bool includesServer(Id id) const { return sourceServers.empty() || sourceServers.count(id); }
     size_t sourceCount() const { return sourceServers.empty() ? serverBranches.size() : sourceServers.size(); }
     UINT_PTR sourceTarget = 0;
@@ -679,6 +682,7 @@ void App::maintain() {
         std::vector<Server> profiles;
         try {
             profiles = store.servers();
+            store.expireLibraries(nowMs());
             store.trim();
         } catch (...) {}
         for (const auto& profile : profiles) {
@@ -931,7 +935,7 @@ bool supplyMetadata(LPARAM command, WPARAM data) {
 }
 
 void refreshNavigation();
-void selectSources(BrowseKind category, std::set<Id> servers, Id preferred = 0);
+void selectSources(BrowseKind category, std::set<Id> servers, Id preferred = 0, std::string library = {});
 constexpr UINT allServersCommand = 2000;
 constexpr int sortCommand = 1500;
 constexpr int directionCommand = 1499;
@@ -945,7 +949,7 @@ LRESULT CALLBACK playerProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, D
         PostMessageW(app->activeView, inputDevicesChanged, 0, 0);
     if (app && msg && (msg == app->navigationChanged || msg == app->serverSoftwareChanged)) {
         try {
-            if (msg == app->navigationChanged) refreshNavigation();
+            if (msg == app->navigationChanged) { refreshNavigation(); refreshJumpSources(); }
             if (msg == app->serverSoftwareChanged) {
                 app->catalog.configure();
                 if (app->settingsForm) SendMessageW(app->settingsForm, msg, 0, 0);
@@ -985,6 +989,7 @@ LRESULT CALLBACK playerProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, D
                     try { app->playlistVisibilitySave.get(); }
                     catch (const std::exception& error) { showError(plugin.hwndLibraryParent, error); }
                 }
+                refreshJumpCatalog(app->catalog);
                 app->finishSelectionJobs();
             }
             auto key = msg == WM_WA_IPC ? app->playback.key(reinterpret_cast<const wchar_t*>(w)) : 0;
@@ -1957,6 +1962,7 @@ void View::resetLocation() {
     if (!history.empty()) SetDlgItemTextW(hwnd, IDC_QUERY, L"");
     history.clear();
     location = categoryLocation(category);
+    location.library = app->sourceLibrary;
     startSearch();
 }
 
@@ -2006,7 +2012,7 @@ void View::searchChanged() {
     if (!text.empty() && history.empty() && sources.size() == 1 &&
         caret != app->navigation.end() && caret->second.branch) {
         // Searching from the single-server landing view now selects its category.
-        selectSources(category, app->sourceServers);
+        selectSources(category, app->sourceServers, currentServer, app->sourceLibrary);
         return;
     }
     startSearch();
@@ -2782,7 +2788,10 @@ void View::changePresentation() {
     }
     SetDlgItemTextW(hwnd, IDC_SORT_MENU, order.label);
     std::wstring caption = L"<All>";
-    if (app->sourceServers.size() == 1 && selected()) caption = wide(selected()->name);
+    if (app->sourceServers.size() == 1 && selected()) {
+        auto library = selected()->libraries.find(app->sourceLibrary);
+        caption = wide(library == selected()->libraries.end() ? selected()->name : library->second);
+    }
     else if (!app->sourceServers.empty()) caption = L"<Selected>";
     for (size_t pos = 0; (pos = caption.find(L'&', pos)) != caption.npos; pos += 2)
         caption.insert(pos, 1, L'&');
@@ -3184,6 +3193,7 @@ std::vector<Server> View::playlistAccounts(Id only) const {
 }
 
 void View::popup(int button) {
+    const auto scopes = button == IDC_SOURCE_MENU ? searchScopes(servers) : std::vector<SearchScope>{};
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     if (button == IDC_CACHE_MENU) {
@@ -3308,12 +3318,13 @@ void View::popup(int button) {
         if (!hostLibrary.nativeControls()) option(IDC_SERVER_SETTINGS, L"Server settings...");
     } else {
         AppendMenuW(menu, MF_STRING | (app->sourceServers.empty() ? MF_CHECKED : 0), allServersCommand, L"<All>");
-        for (size_t i = 0; i < servers.size(); ++i) {
-            auto label = wide(servers[i].name);
+        UINT choice = allServersCommand + 1;
+        for (const auto& scope : scopes) {
+            auto label = scope.menuLabel();
             for (size_t pos = 0; (pos = label.find(L'&', pos)) != label.npos; pos += 2)
                 label.insert(pos, 1, L'&');
-            AppendMenuW(menu, MF_STRING | (app->sourceServers.count(servers[i].id) ? MF_CHECKED : 0),
-                        allServersCommand + 1 + i, label.c_str());
+            AppendMenuW(menu, MF_STRING | (app->sourceServers.count(scope.server) && app->sourceLibrary == scope.library ? MF_CHECKED : 0),
+                        choice++, label.c_str());
         }
     }
     RECT anchor{};
@@ -3327,9 +3338,18 @@ void View::popup(int button) {
     popup.x = button == IDC_CACHE_MENU ? anchor.left : anchor.right;
     popup.y = button == IDC_CACHE_MENU ? anchor.top : anchor.bottom;
     popup.skinStyle = SMS_USESKINFONT;
+    const HWND owner = hwnd;
     const UINT chosen = hostLibrary.popup(popup);
     DestroyMenu(menu);
-    if (chosen) command(chosen, 0);
+    // Permission notifications can replace this view while the popup pumps messages.
+    if (!app || app->activeView != owner || reinterpret_cast<View*>(GetWindowLongPtrW(owner, DWLP_USER)) != this) return;
+    if (button == IDC_SOURCE_MENU && chosen > allServersCommand) {
+        const auto index = chosen - allServersCommand - 1;
+        if (index < scopes.size()) {
+            const auto& scope = scopes[index];
+            selectSources(category, {scope.server}, scope.server, scope.library);
+        }
+    } else if (chosen) command(chosen, 0);
 }
 
 void View::command(int id, int notification) {
@@ -3344,7 +3364,13 @@ void View::command(int id, int notification) {
     if (id >= static_cast<int>(allServersCommand)) {
         const auto index = static_cast<size_t>(id - allServersCommand);
         if (!index) selectSources(category, {});
-        else if (index <= servers.size()) selectSources(category, {servers[index - 1].id});
+        else {
+            const auto scopes = searchScopes(servers);
+            if (index <= scopes.size()) {
+                const auto& scope = scopes[index - 1];
+                selectSources(category, {scope.server}, scope.server, scope.library);
+            }
+        }
         return;
     }
     const auto& choices = sortChoices(sourceKind());
@@ -3769,7 +3795,7 @@ void View::layout(int width, int height) {
         sourceLabelWidth = std::max(sourceLabelWidth, static_cast<int>(extent.cx));
     };
     measureSource(L"<Selected>");
-    for (const auto& server : servers) measureSource(wide(server.name));
+    for (const auto& scope : searchScopes(servers)) measureSource(wide(scope.label));
     if (priorFont) SelectObject(dc, priorFont);
     const int available = std::max(0, width - gap * 2);
     const int padding = MulDiv(24, dpi, 96);
@@ -4535,6 +4561,7 @@ void highlightSources() {
 
 void showSourcesAt(UINT_PTR target, BrowseKind category, std::set<Id> servers) {
     if (!target) return;
+    app->sourceLibrary = app->navigation.at(target).library;
     app->sourceServers = std::move(servers);
     if (app->sourceServers.size() == 1) app->selectedServer = *app->sourceServers.begin();
     app->sourceCategory = category;
@@ -4555,7 +4582,7 @@ void showSourcesAt(UINT_PTR target, BrowseKind category, std::set<Id> servers) {
     }
 }
 
-void selectSources(BrowseKind category, std::set<Id> servers, Id preferred) {
+void selectSources(BrowseKind category, std::set<Id> servers, Id preferred, std::string library) {
     if (app->serverBranches.empty()) {
         showSourcesAt(app->treeId, category, std::move(servers));
         return;
@@ -4566,6 +4593,12 @@ void selectSources(BrowseKind category, std::set<Id> servers, Id preferred) {
     UINT_PTR target = 0;
     for (const auto& [row, node] : app->navigation) {
         if (!node.server || (!servers.empty() && !servers.count(node.server))) continue;
+        if (node.library != library) continue;
+        if (count == 1 && node.branch && node.library.empty()) {
+            // A multi-library server has no category directly beneath it.
+            if (!target) target = row;
+            continue;
+        }
         if (node.branch != (count > 1) || (!node.branch && node.category != category)) continue;
         if (!target) target = row;
         if (node.server == preferred) { target = row; break; }
@@ -4581,7 +4614,7 @@ bool onBranchClick(const NavigationClick& click) {
     try {
         const bool reveal = node.revealOnFirstClick && !click.wasExpanded;
         if (node.revealOnFirstClick && (click.wasExpanded || click.revealSubtree())) {
-            app->store.rememberBranchVisit(node.server);
+            app->store.rememberBranchVisit(node.server, node.library);
             node.revealOnFirstClick = false;
         }
         // WACUP also selects the row on an icon click. In a combined view the
@@ -4592,7 +4625,7 @@ bool onBranchClick(const NavigationClick& click) {
             if (!reveal) TreeView_Expand(click.tree, click.item, click.wasExpanded ? TVE_COLLAPSE : TVE_EXPAND);
             return true;
         }
-        if (click.toggleSelection && node.server) {
+        if (click.toggleSelection && node.server && node.library.empty()) {
             if (!app->activeView) {
                 showSourcesAt(click.id, node.category, {node.server});
                 return true;
@@ -4610,7 +4643,7 @@ bool onBranchClick(const NavigationClick& click) {
         if (!click.disclosure && app->activeView && hostLibrary.selection() == click.id) {
             std::set<Id> single;
             if (node.server) single.insert(node.server);
-            if (single != app->sourceServers || node.category != app->sourceCategory)
+            if (single != app->sourceServers || node.library != app->sourceLibrary || node.category != app->sourceCategory)
                 showSourcesAt(click.id, node.category, std::move(single));
         }
     } catch (const std::exception& error) { showError(plugin.hwndLibraryParent, error); }
@@ -4624,7 +4657,7 @@ void refreshNavigation() {
     if (!app->navigation.empty() && needsRoot == (app->treeId != 0) &&
         std::equal(profiles.begin(), profiles.end(), existing.begin(), existing.end(),
             [](const Server& profile, const ServerBranch& branch) {
-                return profile.id == branch.server && profile.name == branch.name;
+                return profile.id == branch.server && profile.name == branch.name && profile.libraries == branch.libraries;
             })) return;
 
     const auto current = app->navigation.find(hostLibrary.selection());
@@ -4632,6 +4665,7 @@ void refreshNavigation() {
     const bool restoreRoot = restore && current->second.branch && (!current->second.server || app->sourceCount() == 1);
     const Id caretServer = restore ? current->second.server : 0;
     const auto category = app->sourceCategory;
+    auto library = app->sourceLibrary;
     auto selection = app->sourceServers;
     for (auto it = selection.begin(); it != selection.end();) {
         if (std::none_of(profiles.begin(), profiles.end(), [&](const auto& p) { return p.id == *it; }))
@@ -4640,6 +4674,9 @@ void refreshNavigation() {
     }
     if (selection.size() > 1 && selection.size() == profiles.size()) selection.clear();
     if (existing.empty() && profiles.size() == 1) selection.insert(profiles.front().id);
+    if (std::none_of(profiles.begin(), profiles.end(), [&](const auto& p) {
+        return selection.count(p.id) && p.libraries.size() > 1 && p.libraries.count(library);
+    })) library.clear();
     std::vector<UINT_PTR> oldRoots;
     if (app->treeId) oldRoots.push_back(app->treeId);
     else for (const auto& branch : existing) oldRoots.push_back(branch.treeItem);
@@ -4660,11 +4697,20 @@ void refreshNavigation() {
             const auto invariant = (root ? L"server-" : L"Tangerine Stream server-") + std::to_wstring(profile.id);
             auto id = addTreeItem(wide(profile.name), invariant, root, true);
             if (!root) newRoots.push_back(id);
-            branches.push_back({profile.id, profile.name, id});
+            branches.push_back({profile.id, profile.name, id, profile.libraries});
             navigation.emplace(id, Navigation{BrowseKind::albums, profile.id, true, !app->store.hasVisitedBranch(profile.id)});
-            for (const auto& entry : categories) {
-                const auto child = addTreeItem(entry.name, entry.name, id, false, entry.iconResource);
-                navigation.emplace(child, Navigation{entry.kind, profile.id, false});
+            auto addCategories = [&](UINT_PTR parent, const std::string& libraryId) {
+                for (const auto& entry : categories) {
+                    const auto child = addTreeItem(entry.name, entry.name, parent, false, entry.iconResource);
+                    navigation.emplace(child, Navigation{entry.kind, profile.id, false, false, libraryId});
+                }
+            };
+            if (profile.libraries.size() <= 1) addCategories(id, {});
+            else for (const auto& [libraryId, name] : profile.libraries) {
+                auto branch = addTreeItem(wide(name), L"library-" + wide(libraryId), id, true);
+                navigation.emplace(branch, Navigation{BrowseKind::albums, profile.id, true,
+                    !app->store.hasVisitedBranch(profile.id, libraryId), libraryId});
+                addCategories(branch, libraryId);
             }
         }
     } catch (...) {
@@ -4675,15 +4721,18 @@ void refreshNavigation() {
     app->navigation.swap(navigation);
     existing.swap(branches);
     app->sourceServers = std::move(selection);
+    app->sourceLibrary = library;
     if (restore) {
         UINT_PTR rootToRestore = 0;
         if (restoreRoot) {
             if (!caretServer) rootToRestore = app->treeId;
             for (const auto& branch : existing)
-                if (branch.server == caretServer) rootToRestore = branch.treeItem;
+                if (branch.server == caretServer && library.empty()) rootToRestore = branch.treeItem;
+            if (!library.empty()) for (const auto& [row,node] : app->navigation)
+                if (node.branch && node.server == caretServer && node.library == library) rootToRestore = row;
         }
         if (rootToRestore) showSourcesAt(rootToRestore, category, app->sourceServers);
-        else selectSources(category, app->sourceServers, caretServer);
+        else selectSources(category, app->sourceServers, caretServer, library);
     }
     for (auto id : oldRoots) hostLibrary.remove(id);
 }
@@ -4920,6 +4969,7 @@ INT_PTR message(int type, INT_PTR a, INT_PTR b, INT_PTR c) {
                 else {
                     app->sourceQuery.clear();
                     app->sourceServers.clear();
+                    app->sourceLibrary = node.library;
                     if (node.server) {
                         app->sourceServers.insert(node.server);
                         app->selectedServer = node.server;

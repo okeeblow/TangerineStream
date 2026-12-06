@@ -13,6 +13,7 @@ struct Entry {
     Id key, server;
     std::wstring displayTitle, album;
     size_t artistLength;
+    std::string library;
 };
 
 enum MatchRank { exactTitle, titlePhrase, metadataPhrase, scatteredTerms, rankCount };
@@ -45,7 +46,7 @@ std::vector<Entry> loadIndex(const std::filesystem::path& database, std::atomic<
         "JOIN catalog c USING(server,parent_kind,parent_id) WHERE l.parent_kind=?1 AND l.parent_id='' "
         "UNION ALL SELECT t.key FROM tracks t JOIN servers s ON s.id=t.server AND s.configured=1 "
         "WHERE NOT EXISTS (SELECT 1 FROM catalog_lists WHERE server=t.server AND parent_kind=?1 AND parent_id='')) "
-        "SELECT key,server,artist,coalesce(nullif(title,''),remote_id),album FROM tracks "
+        "SELECT key,server,artist,coalesce(nullif(title,''),remote_id),album,library_id FROM accessible_tracks "
         "WHERE key IN members ORDER BY artist COLLATE NOCASE,title COLLATE NOCASE,server,key");
     rows.bind(static_cast<int>(BrowseKind::tracks));
     std::vector<Entry> result;
@@ -54,7 +55,7 @@ std::vector<Entry> loadIndex(const std::filesystem::path& database, std::atomic<
         const auto artistLength = label.size();
         if (artistLength) label += artistSeparator;
         label += wide(rows.text(3));
-        result.push_back({rows.integer(0), rows.integer(1), std::move(label), wide(rows.text(4)), artistLength});
+        result.push_back({rows.integer(0), rows.integer(1), std::move(label), wide(rows.text(4)), artistLength, rows.text(5)});
     }
     return result;
 }
@@ -69,11 +70,13 @@ JumpSearch::~JumpSearch() {
     worker_.join();
 }
 
-void JumpSearch::request(std::wstring text, Id server) {
+void JumpSearch::request(std::wstring text, Id server, std::string library, bool refreshIndex) {
     {
         std::lock_guard lock(mutex_);
         query_ = std::move(text);
         server_ = server;
+        library_ = std::move(library);
+        refreshIndex_ |= refreshIndex;
         ++revision_;
     }
     changed_.notify_one();
@@ -91,8 +94,6 @@ bool JumpSearch::take(std::vector<JumpMatch>& matches, std::wstring& error) {
 void JumpSearch::run() {
     std::vector<Entry> index;
     std::wstring failure;
-    try { index = loadIndex(database_, stopping_); }
-    catch (const std::exception& e) { failure = wide(e.what()); }
     unsigned processed = 0;
     while (!stopping_) {
         std::unique_lock lock(mutex_);
@@ -101,9 +102,16 @@ void JumpSearch::run() {
         processed = revision_;
         std::wistringstream words(query_);
         const Id scope = server_;
+        const auto library = library_;
+        const bool reload = std::exchange(refreshIndex_, false);
         lock.unlock();
         std::vector<JumpMatch> result;
         try {
+            if (reload) {
+                index.clear();
+                failure.clear();
+                index = loadIndex(database_, stopping_);
+            }
             std::vector<std::wstring> terms;
             std::wstring phrase;
             for (std::wstring term; words >> term;) {
@@ -115,7 +123,7 @@ void JumpSearch::run() {
                 std::array<std::vector<const Entry*>, rankCount> ranked;
                 for (const auto& entry : index) {
                     if (stopping_ || revision_ != processed) break;
-                    if (scope && scope != entry.server) continue;
+                    if ((scope && scope != entry.server) || (!library.empty() && entry.library != library)) continue;
                     if (std::all_of(terms.begin(), terms.end(), [&](const auto& term) {
                         return matches(entry.displayTitle, term) || matches(entry.album, term);
                     })) ranked[matchRank(entry, phrase)].push_back(&entry);

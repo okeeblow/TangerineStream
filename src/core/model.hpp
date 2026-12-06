@@ -31,6 +31,8 @@ struct StreamQuality {
     int kbps = 0;
 };
 
+using MusicLibraries = std::map<std::string, std::string>; // Remote ID to display name within an account.
+
 struct Server {
     Id id = 0;
     std::string name;
@@ -45,6 +47,8 @@ struct Server {
     std::int64_t connectionRevision = 0;
     std::int64_t nextSoftwareCheckMs = 0;
     std::int64_t nextEventCheckMs = 0;
+
+    MusicLibraries libraries{};
 
     bool isNavidrome() const { return _stricmp(softwareType.c_str(), "navidrome") == 0; }
 
@@ -100,6 +104,7 @@ struct BrowseLocation {
     std::string id;
     std::string title;
     Id server = 0;
+    std::string library{};
 };
 
 inline std::string albumLocationId(const std::string& id, const std::string& title, const std::string& credit) {
@@ -165,6 +170,24 @@ public:
 };
 
 std::wstring wide(std::string_view value);
+struct SearchScope {
+    Id server;
+    std::string library, label;
+
+    std::wstring menuLabel() const {
+        return library.empty() ? wide(label) : L"    \u2022  " + wide(label);
+    }
+};
+
+inline std::vector<SearchScope> searchScopes(const std::vector<Server>& servers) {
+    std::vector<SearchScope> scopes;
+    for (const auto& server : servers) {
+        scopes.push_back({server.id, {}, server.name});
+        if (server.libraries.size() > 1)
+            for (const auto& [id, name] : server.libraries) scopes.push_back({server.id, id, name});
+    }
+    return scopes;
+}
 std::string utf8(std::wstring_view value);
 bool matches(std::wstring_view text, std::wstring_view query);
 bool matches(const std::string& value, const std::wstring& query);

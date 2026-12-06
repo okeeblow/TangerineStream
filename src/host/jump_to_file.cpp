@@ -1,4 +1,5 @@
 #include "host/jump_to_file.hpp"
+#include "catalog/sync.hpp"
 #include "catalog/jump_search.hpp"
 #include "host/host_library.hpp"
 #include "storage/store.hpp"
@@ -8,6 +9,7 @@
 #include "ui/list_scroll.hpp"
 #include <commctrl.h>
 #include <algorithm>
+#include <utility>
 #include <memory>
 
 namespace tangerine {
@@ -73,6 +75,7 @@ struct Dialog {
     HWND window, edit, list, label, source = nullptr, results = nullptr;
     bool invoking = false, nativeSource = false;
     Id scope = 0;
+    std::string libraryId;
     std::wstring nativeModeCaption, scopeCaption = L"Search: All servers...";
     std::wstring nativeTitle, nativeJumpCaption, nativeSearchLabel;
     const wchar_t* searchLabel = L"Search for text";
@@ -86,7 +89,8 @@ struct Dialog {
         auto proc = SendMessageW(library, WM_ML_IPC, 1, ML_IPC_SKIN_WADLG_GETFUNC);
         return static_cast<UINT_PTR>(proc) > 1 ? reinterpret_cast<int (__cdecl*)(int)>(proc)(index) : GetSysColor(fallback);
     }
-    std::vector<Server> servers;
+    std::vector<SearchScope> scopes;
+    std::map<Id,std::uint64_t> trackRevisions;
     std::vector<JumpMatch> rows;
     std::unique_ptr<JumpSearch> search;
     bool hasQuery = false;
@@ -141,14 +145,14 @@ struct Dialog {
             if (auto button = GetDlgItem(window, id)) EnableWindow(button, enabled);
         }
     }
-    void request() {
+    void request(bool refreshIndex = false) {
         rows.clear();
         ListView_SetItemCount(results, 0);
         enableActions(false);
         auto query = caption(edit);
         hasQuery = query.find_first_not_of(L" \t\r\n\f\v") != std::wstring::npos;
         setStatus(hasQuery ? L"Searching..." : L"Type an artist, album or track title");
-        search->request(std::move(query), scope);
+        search->request(std::move(query), scope, libraryId, refreshIndex);
     }
     void select(int row) {
         if (rows.empty()) return;
@@ -224,7 +228,9 @@ void chooseSource(HWND hwnd) {
     };
     add(1, L"All servers", !view.scope);
     UINT choice = 2;
-    for (const auto& server : view.servers) add(choice++, wide(server.name), view.scope == server.id);
+    const auto scopes = view.scopes;
+    for (const auto& scope : scopes)
+        add(choice++, scope.menuLabel(), view.scope == scope.server && view.libraryId == scope.library);
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     const UINT playlist = choice;
     add(choice++, L"Current playlist", false);
@@ -246,8 +252,13 @@ void chooseSource(HWND hwnd) {
         releaseDialog(true);
         if (selected > playlist) SendDlgItemMessageW(hwnd, queueMode, BM_CLICK, 0, 0);
     } else {
-        view.scope = selected == 1 ? 0 : view.servers[selected-2].id;
-        view.scopeCaption = L"Search: " + (selected == 1 ? std::wstring(L"All servers") : wide(view.servers[selected-2].name)) + L"...";
+        const auto wanted = selected == 1 ? SearchScope{0, {}, "All servers"} : scopes.at(selected-2);
+        if (wanted.server && std::none_of(view.scopes.begin(), view.scopes.end(), [&](const auto& scope) {
+            return scope.server == wanted.server && scope.library == wanted.library;
+        })) return;
+        view.scope = wanted.server;
+        view.libraryId = wanted.library;
+        view.scopeCaption = L"Search: " + wide(wanted.label) + L"...";
         SetWindowTextW(view.source, view.scopeCaption.c_str());
         view.request();
     }
@@ -395,7 +406,7 @@ void bindDialog(HWND hwnd) {
     view.list = GetDlgItem(hwnd, nativeList);
     view.label = GetDlgItem(hwnd, -1);
     if (!view.label) view.label = GetDlgItem(hwnd, 0xffff);
-    view.servers = std::move(servers);
+    view.scopes = searchScopes(servers);
     view.source = GetDlgItem(hwnd, queueMode);
     view.nativeSource = IsWindowVisible(view.source);
     if (view.nativeSource) {
@@ -507,6 +518,7 @@ LRESULT CALLBACK readLibraryKey(int code, WPARAM remove, LPARAM data) {
                     if (open && dialog && open == dialog->window) {
                         if (dialog->scope) {
                             dialog->scope = 0;
+                            dialog->libraryId.clear();
                             dialog->scopeCaption = L"Search: All servers...";
                             SetWindowTextW(dialog->source, dialog->scopeCaption.c_str());
                             dialog->request();
@@ -558,6 +570,35 @@ void attachJumpToFile(HWND ml, HWND main, HINSTANCE instance, Store& store,
     readyMessage = RegisterWindowMessageW(L"Tangerine Stream Jump to File results");
     keyboardHook = SetWindowsHookExW(WH_GETMESSAGE, readLibraryKey, nullptr, GetWindowThreadProcessId(ml, nullptr));
     if (!keyboardHook) throw Error("Could not attach the Media Library Jump To Song shortcut.");
+}
+
+void refreshJumpSources() {
+    if (!dialog || !dialog->search) return;
+    auto& view = *dialog;
+    view.scopes = searchScopes(catalog->servers());
+    auto selected = std::find_if(view.scopes.begin(), view.scopes.end(), [&](const auto& scope) {
+        return scope.server == view.scope && scope.library == view.libraryId;
+    });
+    if (selected == view.scopes.end()) {
+        view.libraryId.clear();
+        selected = std::find_if(view.scopes.begin(), view.scopes.end(),
+            [&](const auto& scope) { return scope.server == view.scope && scope.library.empty(); });
+    }
+    if (selected == view.scopes.end()) view.scope = 0;
+    view.scopeCaption = L"Search: " + (view.scope ? wide(selected->label) : std::wstring(L"All servers")) + L"...";
+    SetWindowTextW(view.source, view.scopeCaption.c_str());
+    view.request(true);
+}
+
+void refreshJumpCatalog(CatalogSync& sync) {
+    if (!dialog || !dialog->search) return;
+    bool changed = false;
+    for (const auto& scope : dialog->scopes) {
+        if (!scope.library.empty()) continue;
+        const auto revision = sync.state(scope.server, {BrowseKind::tracks, {}, {}}).revision;
+        if (std::exchange(dialog->trackRevisions[scope.server], revision) != revision) changed = true;
+    }
+    if (changed) dialog->request(true);
 }
 
 void detachJumpToFile() {

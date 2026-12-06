@@ -1,3 +1,8 @@
+Tangerine Stream 0.81 (December 6th, 2026):
+* Navidrome libraries get their own branches in the Media Library when an account can browse more than one
+* the source menu and Jump To Song can search one library
+* removing library access hides its music and keeps the catalog rows for 3.33 days in case access returns
+
 Tangerine Stream 0.80 (December 6th, 2026):
 * added a Navidrome smart playlist editor under Playlists
 * the smart playlist editor reads .nsp files, including the name, comment, visibility, and rules

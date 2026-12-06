@@ -50,6 +50,10 @@ public:
 
     std::vector<Server> servers();
     Server server(Id id);
+    bool updateLibraries(const Server& account, const MusicLibraries& accessible);
+    std::vector<std::string> librariesToFilter(Id server, bool unindexedOnly = false);
+    void indexLibrary(const Server& account, const std::string& library, const std::set<std::string>& albums);
+    void expireLibraries(std::int64_t now);
     bool rememberServerSoftware(const Server& account, const std::string& softwareType);
     void scheduleSoftwareCheck(const Server& account, std::int64_t nextCheckMs);
     void scheduleEventCheck(const Server& account, std::int64_t nextCheckMs);
@@ -57,8 +61,8 @@ public:
                       const std::vector<Id>& removed = {}, const LibraryPreferences* library = nullptr);
     LibraryPreferences libraryPreferences();
     bool sharedRoot();
-    bool hasVisitedBranch(Id server);
-    void rememberBranchVisit(Id server);
+    bool hasVisitedBranch(Id server, const std::string& library = {});
+    void rememberBranchVisit(Id server, const std::string& library = {});
     int rollingMiB();
     std::string playbackSecret();
     int playbackPort();
@@ -128,6 +132,7 @@ private:
                          int offset, const BrowsePage& page);
     std::string setting(const char* key);
     void setSetting(const char* key, const std::string& value);
+    MusicLibraries loadLibraries(Id server);
     Server loadServer(Id id);
     Id saveProfile(const Server& server);
     Track loadTrack(Id key, bool configuredOnly = false);
