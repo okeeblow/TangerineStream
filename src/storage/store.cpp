@@ -775,7 +775,8 @@ BrowsePage readPage(Prepare prepare, Id server, const BrowseLocation& location, 
             }
         }
         if (kind == BrowseKind::albums || kind == BrowseKind::genreAlbums || kind == BrowseKind::artistAlbums) {
-            auto albumSql = std::string("SELECT album_id,album,min(coalesce(nullif(album_artist,''),artist)),"
+            auto albumSql = std::string("SELECT album_id,min(album),coalesce(min(nullif(album_artist,'')),"
+                "CASE WHEN count(DISTINCT nullif(artist,''))>1 THEN 'Various Artists' ELSE max(artist) END),"
                 "max(cover_id),count(*),CASE WHEN min(duration_seconds)>0 THEN sum(duration_seconds) ELSE 0 END"
                 " FROM tracks WHERE server=? AND album<>''");
             const bool indexed = hasList(prepare, server, {BrowseKind::tracks, {}, {}});
@@ -784,7 +785,8 @@ BrowsePage readPage(Prepare prepare, Id server, const BrowseLocation& location, 
             if (kind == BrowseKind::artistAlbums) albumSql += localLocation(location) ?
                 " AND (artist=? OR album_artist=?)" : " AND (artist_id=? OR album_artist_id=?"
                 " OR (artist_id='' AND artist=?) OR (album_artist_id='' AND album_artist=?))";
-            albumSql += " GROUP BY 1,2,CASE WHEN album_id='' THEN coalesce(nullif(album_artist,''),artist)"
+            albumSql += " GROUP BY album_id,CASE WHEN album_id='' THEN album ELSE '' END,"
+                "CASE WHEN album_id='' THEN coalesce(nullif(album_artist,''),artist)"
                 " ELSE '' END ORDER BY 2 COLLATE NOCASE,1 DESC";
             auto albums = prepare(albumSql.c_str());
             albums.bind(server);
