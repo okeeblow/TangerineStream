@@ -42,7 +42,8 @@ void saveCatalogItem(Database& db, const Entry& entry) {
     simdjson::dom::parser parser;
     const auto doc=parser.parse(entry.data).value();
     tangerine::SortTags tags;
-    for (auto [key,value]:doc.get_object().value()) {
+    const auto fields=doc.get_object().value();
+    for (auto [key,value]:fields) {
         if (key=="id" || key=="name" || key=="title" || key=="value" || key=="coverArt" ||
             key=="albumArtist" || key=="songCount" || key=="duration") continue;
         tags.emplace(key,value.is_string()?std::string(value.get_string().value()):simdjson::minify(value));
@@ -144,14 +145,16 @@ void Fixture::load(Database& db) {
             list.total=static_cast<int>(doc["total"].get_int64().value());
             int64_t leading=0;
             if (!doc["leading"].get_int64().get(leading)) list.leadingBlanks=static_cast<int>(leading);
-            for (auto item:doc["members"].get_array().value()) {
+            const auto members=doc["members"].get_array().value();
+            for (auto item:members) {
                 ObjectKey key{std::string(item.at(0).get_string().value()),std::string(item.at(1).get_string().value())};
                 if (!objects.count(key)) throw Error("Missing library object for "+name);
                 list.members.push_back(std::move(key));
             }
         } else if (name=="playback") {
             simdjson::dom::parser parser;
-            for (auto id:parser.parse(value).get_array().value()) playback.emplace_back(id.get_string().value());
+            const auto queue=parser.parse(value).get_array().value();
+            for (auto id:queue) playback.emplace_back(id.get_string().value());
         }
     }
     Query words(db,R"SQL(SELECT remote_id,json_extract(structured,'$."subsonic-response".lyricsList.structuredLyrics')

@@ -14,6 +14,7 @@ struct Document {
     simdjson::dom::parser parser;
     Element root;
     explicit Document(const std::string& json) : root(parser.parse(json).value()) {}
+    simdjson::dom::array array() const { return root.get_array().value(); }
 };
 
 std::vector<Element> rows(Element parent, const char* key) {
@@ -169,7 +170,7 @@ public:
         constexpr int albumPage=200;
         for (int start=0; ;start+=albumPage) {
             Document page(source_.list("album",albumPage,{},albumTotal,"name",false,start));
-            for (auto node:page.root.get_array().value()) libraryAlbums.push_back(project("album",node));
+            for (auto node:page.array()) libraryAlbums.push_back(project("album",node));
             if (start+albumPage>=albumTotal) break;
         }
         if (static_cast<int>(libraryAlbums.size())!=albumTotal) throw Error("Album library changed during export.");
@@ -344,7 +345,7 @@ private:
             const int start=std::max(0,total-listRows)*(fraction+phase)/100;
             Document page(source_.list(kind,listRows,params,total,"",false,start));
             std::vector<Entry> entries;
-            for (auto node:page.root.get_array().value()) entries.push_back(project(kind,node));
+            for (auto node:page.array()) entries.push_back(project(kind,node));
             std::stable_sort(entries.begin(),entries.end(),byName);
             const int score=variety(entries,0,static_cast<int>(entries.size()));
             if (score>bestScore) {bestScore=score;bestStart=start;best=std::move(entries);}
@@ -380,7 +381,7 @@ private:
             const int start=pageNumber<0?visibleStart:pageNumber*listRows;
             if (start>=playlistView.total) break;
             Document page(source_.list("playlist",listRows,{},total,"name",false,start));
-            for (auto node : page.root.get_array().value()) {
+            for (auto node : page.array()) {
                 const auto entry=project("playlist",node);
                 int64_t count=0;
                 if (havePlaylist_ || (!node["songCount"].get_int64().get(count) && count==0)) continue;
@@ -412,7 +413,7 @@ private:
             if (total<2 || (title!=fallback && total>8)) continue;
             collection("filtered-tracks",total);
             pose("filter",title);
-            for (auto node : page.root.get_array().value()) {
+            for (auto node : page.array()) {
                 auto song=project("song",node);
                 add("filtered-tracks",song);
                 add("song",song);
@@ -428,7 +429,7 @@ private:
             if(total<2 || total>8) continue;
             collection("album-search",total);
             pose("albumQuery",term);
-            for(auto node:page.root.get_array().value()) {
+            for(auto node:page.array()) {
                 auto album=project("album",node);
                 add("album-search",album);
                 add("album",album);

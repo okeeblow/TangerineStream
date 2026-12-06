@@ -59,7 +59,8 @@ public:
                 folders.members.push_back(key);
             }
             auto& music=fixture_.collections["library/1"];
-            for (const auto& title:views["playCount"]["titles"].get_array().value()) {
+            const auto titles=views["playCount"]["titles"].get_array().value();
+            for (const auto& title:titles) {
                 const auto label=title.get_string().value();
                 for (const auto& key:fixture_.collections.at("album").members)
                     if (fixture_.objects.at(key).name==label) music.members.push_back(key);
@@ -403,8 +404,11 @@ void rest(Catalog& db,SmartPlaylists& smart,Jukebox& jukebox,bool sharingEnabled
         auto variants=db.lyrics("",param(request,"title"));
         simdjson::dom::parser parser;
         std::string plain;
-        for(auto variant:parser.parse(variants).get_array().value())
-            for(auto line:variant["line"].get_array().value()) plain+=field(line,"value")+"\n";
+        const auto lyrics=parser.parse(variants).get_array().value();
+        for (auto variant:lyrics) {
+            const auto lines=variant["line"].get_array().value();
+            for (auto line:lines) plain+=field(line,"value")+"\n";
+        }
         group("lyrics","value",jsonString(plain));
     }
     else subsonic(reply,"\"error\":{\"code\":70,\"message\":\"Resource is outside the screenshot fixture\"}",false);
