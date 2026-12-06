@@ -4020,7 +4020,7 @@ void View::positionAlbumHeader(HWND changedHeader) {
         top = heading.top;
         size = height;
     }
-    const int left = inlineCaption ? client.left + fieldsWidth + gap : bounds.left;
+    const int left = inlineCaption ? client.left + fieldsWidth : bounds.left;
     place(label, {left, top, std::max<LONG>(left, right - size - gap), top + size}, true);
     place(button, {right - size, top, right, top + size}, true);
 }

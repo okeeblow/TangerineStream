@@ -283,11 +283,17 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     select(0);
     HWND label=GetDlgItem(view,IDC_COLUMN_CAPTION+1);
     auto rect=[](HWND child) {RECT box{}; GetWindowRect(child,&box); return box;};
-    const auto heading=rect(ListView_GetHeader(tracks));
+    auto header=ListView_GetHeader(tracks);
+    const auto heading=rect(header);
     const auto albumName=rect(label), button=rect(picker);
     require(caption(label)==L"&TWICE" && albumName.top==heading.top && button.top==heading.top &&
             albumName.right<=button.left && button.bottom<=heading.bottom,
             "The album name and column picker did not share the native header");
+    RECT lastField{};
+    require(Header_GetItemRect(header,Header_GetItemCount(header)-1,&lastField),
+            "Could not locate the last track column");
+    MapWindowPoints(header,nullptr,reinterpret_cast<POINT*>(&lastField),2);
+    require(albumName.left==lastField.right,"A gap separates the last column from the album caption");
     auto textPixels=[&](UINT cueState) {
         SendMessageW(view,WM_CHANGEUISTATE,MAKEWPARAM(cueState,UISF_HIDEACCEL),0);
         const int width=albumName.right-albumName.left, height=albumName.bottom-albumName.top;
@@ -317,7 +323,6 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     SendMessageW(picker,BM_CLICK,0,0);
     resize(260,1600);
     require(headers().size()==first.size(),"The column menu did not freeze visible fields");
-    auto header=ListView_GetHeader(tracks);
     SendMessageW(header,WM_CONTEXTMENU,reinterpret_cast<WPARAM>(header),MAKELPARAM(-1,-1));
     require(headers().size()<first.size(),"Automatic columns did not respond to a narrow window");
     menu(L"Album covers");
