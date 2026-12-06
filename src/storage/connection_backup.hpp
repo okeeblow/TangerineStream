@@ -8,6 +8,7 @@ namespace tangerine {
 struct LibraryPreferences {
     bool offline = false;
     int coverSize = 0;
+    std::string inputLayout = "automatic";
     std::map<BrowseKind, SortTags> views;
     std::map<BrowseKind, std::string> orders;
 };

@@ -84,7 +84,7 @@ std::string encode(const ConnectionBackup& backup, bool passwords) {
     std::string data = "{\n  \"format\": \"Tangerine Stream\",\n  \"version\": 1,\n  \"settings\": {\"rollingMiB\":" +
         std::to_string(backup.rollingMiB) + ",\"sharedRoot\":" + boolean(backup.sharedRoot) +
         ",\"offline\":" + boolean(backup.library.offline) + ",\"coverSize\":" + std::to_string(backup.library.coverSize) +
-        ",\"views\":{";
+        ",\"inputLayout\":" + jsonString(backup.library.inputLayout) + ",\"views\":{";
     bool comma = false;
     for (size_t i = 0; i < std::size(viewNames); ++i) {
         const auto kind = static_cast<BrowseKind>(i);
@@ -174,6 +174,12 @@ ConnectionBackup decodeBackup(std::string bytes, const std::string& passphrase) 
     backup.sharedRoot = required(settings["sharedRoot"].get_bool());
     backup.rollingMiB = number(required(settings["rollingMiB"]), 1048576);
     auto& library = backup.library;
+    auto layout = settings["inputLayout"];
+    if (layout.error() != simdjson::NO_SUCH_FIELD) {
+        library.inputLayout = textValue(required(layout), 16);
+        if (library.inputLayout != "automatic" && library.inputLayout != "traditional" && library.inputLayout != "touch")
+            throw Error("Unknown input layout in the backup.");
+    }
     library.offline = required(settings["offline"].get_bool());
     library.coverSize = number(required(settings["coverSize"]), 600);
     if (library.coverSize && library.coverSize < 100) throw Error("The cover size in this backup is too small.");
