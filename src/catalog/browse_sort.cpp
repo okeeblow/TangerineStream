@@ -166,8 +166,9 @@ std::vector<size_t> sort(std::vector<T>& rows, const SortChoice& choice, bool de
 
 std::string browseField(const Track& row, std::string_view key) { return field(row, key); }
 std::string browseField(const LibraryItem& row, std::string_view key) { return field(row, key); }
-std::pair<int, int> albumPosition(const Track& track) {
-    return {std::max(1, track.discNumber), track.trackNumber > 0 ? track.trackNumber : std::numeric_limits<int>::max()};
+std::pair<int, unsigned> albumPosition(const Track& track) {
+    return {std::max(1, track.discNumber),
+            track.trackNumber > 0 ? static_cast<unsigned>(track.trackNumber) : std::numeric_limits<unsigned>::max()};
 }
 
 std::vector<size_t> sortIndices(const std::vector<Track>& rows, const SortChoice& choice, bool descending,
