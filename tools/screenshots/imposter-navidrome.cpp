@@ -70,6 +70,34 @@ public:
             auto& songs=fixture_.collections.at("song");
             songs.leadingBlanks=0;
             songs.total=static_cast<int>(songs.members.size());
+        } else {
+            // Unpictured albums still belong to Music when the client indexes folder membership.
+            std::set<std::string> unpictured;
+            for (const auto& [key,entry]:fixture_.objects) {
+                if (entry.kind!="song") continue;
+                simdjson::dom::parser metadata;
+                const auto album=field(metadata.parse(entry.data).value(),"albumId");
+                if (!album.empty()) unpictured.insert(album);
+            }
+            auto& albums=fixture_.collections.at("album");
+            for (const auto& member:albums.members) unpictured.erase(member.second);
+            unpicturedAlbumIds_.assign(unpictured.begin(),unpictured.end());
+            for (const auto& [name,list]:fixture_.collections) {
+                if ((name=="song" || name.rfind("playlist/",0)==0) && static_cast<int>(list.members.size())<list.total) {
+                    unpicturedAlbumIds_.push_back("padding-track-album");
+                    break;
+                }
+            }
+            albums.total=std::max(albums.total,static_cast<int>(albums.members.size()+unpicturedAlbumIds_.size()));
+            // The photographed artist and genre rows also need a track in the accessible library.
+            for (const auto& [collection,fieldName]:std::map<std::string,std::string>{
+                     {"artist","artistId"},{"albumartist","albumArtistId"},{"genre","genre"}}) {
+                const auto page=list(collection,0,total(collection));
+                simdjson::dom::parser metadata;
+                const auto entries=metadata.parse(page).get_array().value();
+                auto& credits=paddingTrackCredits_[fieldName];
+                for (auto row:entries) credits.push_back(field(row,collection=="genre"?"value":"id"));
+            }
         }
     }
     std::string pose(const std::string& key) const { return fixture_.poses.at(key); }
@@ -120,7 +148,14 @@ public:
                     append("{"+property("value",jsonString(label))+"}");
                 } else {
                     auto id=jsonString("padding-"+name+"-"+std::to_string(i));
+                    if (name=="album" && static_cast<size_t>(blankIndex)<unpicturedAlbumIds_.size())
+                        id=jsonString(unpicturedAlbumIds_[blankIndex]);
                     std::string sortFields;
+                    if (name=="song" || name.rfind("playlist/",0)==0) sortFields+=",\"albumId\":\"padding-track-album\"";
+                    if (name=="song") {
+                        for (const auto& [fieldName,values]:paddingTrackCredits_)
+                            if (static_cast<size_t>(blankIndex)<values.size()) sortFields+=","+property(fieldName,jsonString(values[blankIndex]));
+                    }
                     if (name=="album") {
                         if (leading) sortFields+=",\"playCount\":2147483647";
                         if (blankIndex<songCountPadding_) sortFields+=",\"songCount\":2147483647";
@@ -199,6 +234,8 @@ private:
         if (auto it=playlistVisibility_.find(entry.id);it!=playlistVisibility_.end()) visible=it->second;
         return result+",\"public\":"+ (visible ? "true}" : "false}");
     }
+    std::vector<std::string> unpicturedAlbumIds_;
+    std::map<std::string,std::vector<std::string>> paddingTrackCredits_;
     mutable std::mutex visibilityMutex_;
     std::map<std::string,bool> playlistVisibility_;
     Database db_;
