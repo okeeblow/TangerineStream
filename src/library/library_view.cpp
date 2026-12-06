@@ -20,13 +20,19 @@ bool albums(BrowseKind kind) {
     return kind == BrowseKind::albums || kind == BrowseKind::genreAlbums || kind == BrowseKind::artistAlbums;
 }
 
-std::vector<std::string> decode(const std::string& value, const Columns& allowed, size_t limit = SIZE_MAX) {
+std::vector<std::string> decode(const std::string& value, const Columns& allowed, size_t limit = SIZE_MAX, bool acceptCustom = false) {
     std::vector<std::string> keys;
     size_t start = 0;
     while (start < value.size() && keys.size() < limit) {
         auto end = value.find(',', start);
         auto key = value.substr(start, end - start);
-        if (findColumn(allowed, key) && std::find(keys.begin(), keys.end(), key) == keys.end())
+        if (customTagField(key)) {
+            for (size_t pos = 4; (pos = key.find('%', pos)) != key.npos; ++pos) {
+                if (key.compare(pos, 3, "%2C") == 0) key.replace(pos, 3, ",");
+                else if (key.compare(pos, 3, "%25") == 0) key.replace(pos, 3, "%");
+            }
+        }
+        if ((findColumn(allowed, key) || (acceptCustom && customTagField(key))) && std::find(keys.begin(), keys.end(), key) == keys.end())
             keys.push_back(std::move(key));
         if (end == value.npos) break;
         start = end + 1;
@@ -35,7 +41,14 @@ std::vector<std::string> decode(const std::string& value, const Columns& allowed
 }
 std::string encode(const std::vector<std::string>& keys) {
     std::string result;
-    for (auto& key : keys) { if (!result.empty()) result += ','; result += key; }
+    for (const auto& key : keys) {
+        if (!result.empty()) result += ',';
+        for (char c : key) {
+            if (c == ',') result += "%2C";
+            else if (c == '%') result += "%25";
+            else result += c;
+        }
+    }
     return result;
 }
 
@@ -105,7 +118,7 @@ const Column* findColumn(const Columns& fields, std::string_view key) {
     return it == fields.end() ? nullptr : &*it;
 }
 
-Columns viewFields(BrowseKind kind) {
+static Columns standardViewFields(BrowseKind kind) {
     if (trackView(kind)) return {title, artist, album, duration, {"cache", L"Cache", 84}, albumArtist,
         {"disc", L"Disc", 4}, {"track", L"Track", 6}, genre, year, rating, plays, added, played,
         favorite, format, bitrate, channels, rate, depth, {"bpm", L"BPM", 45}, {"comment", L"Comment", 150},
@@ -120,7 +133,7 @@ Columns viewFields(BrowseKind kind) {
     return {{"name", L"Name", 160}, details, artist, albumArtist, genre, year, count, duration, id};
 }
 
-Columns filterFields(BrowseKind kind) {
+static Columns standardFilterFields(BrowseKind kind) {
     if (trackView(kind) || kind == BrowseKind::albums) return {album, albumArtist, artist, genre, year, format,
         rating, channels, bitrate, rate, depth, {"cache", L"Cache", 84}};
     if (albums(kind)) return {albumArtist, artist, genre, year, rating, {"name", L"Album", 160}};
@@ -131,7 +144,30 @@ Columns filterFields(BrowseKind kind) {
     return fields;
 }
 
-Columns summaryFields(const wchar_t* label) {
+static Columns withCustomFields(Columns fields, BrowseKind kind, const CustomTagFields& tags) {
+    auto append = [&](const std::set<std::string>& names) {
+        for (const auto& name : names) fields.push_back({"tag:" + name, wide(name), 120});
+    };
+    if (trackView(kind)) append(tags.tracks);
+    else if (albums(kind)) append(tags.albums);
+    else if (kind == BrowseKind::favorites || kind == BrowseKind::directory || kind == BrowseKind::folderIndex) {
+        auto names = tags.albums;
+        names.insert(tags.tracks.begin(), tags.tracks.end());
+        append(names);
+    }
+    return fields;
+}
+
+Columns viewFields(BrowseKind kind, const CustomTagFields& tags) {
+    return withCustomFields(standardViewFields(kind), kind, tags);
+}
+
+Columns filterFields(BrowseKind kind, const CustomTagFields& tags) {
+    // The Albums filtered layout groups tracks, including their track-only tags.
+    return withCustomFields(standardFilterFields(kind), kind == BrowseKind::albums ? BrowseKind::tracks : kind, tags);
+}
+
+Columns summaryFields(const std::wstring& label) {
     return {{"value", label, 155}, year, count, duration, {"items", L"Items", 55}};
 }
 std::vector<std::string> defaultSummaryColumns(std::string_view field) {
@@ -150,7 +186,26 @@ std::vector<std::string> defaultColumns(BrowseKind kind) {
     return {"name","details"};
 }
 
-ViewOptions readViewOptions(BrowseKind kind, const SortTags& values, bool textCatalog) {
+CustomTagFields savedCustomTagFields(BrowseKind kind, const SortTags& settings) {
+    CustomTagFields fields;
+    for (const auto& [setting, value] : settings) {
+        const bool tracks = setting == "customTrackColumns" || setting == "trackColumns" ||
+            setting == "columnPriority.tracks" || setting == "pinColumns.tracks" || setting == "hideColumns.tracks";
+        const bool items = setting == "itemColumns" || setting == "columnPriority.items" ||
+            setting == "pinColumns.items" || setting == "hideColumns.items";
+        const bool trackFilters = trackView(kind) || kind == BrowseKind::albums;
+        if (setting.rfind("columns.tag:", 0) == 0 && setting.size() > 12)
+            (trackFilters ? fields.tracks : fields.albums).insert(setting.substr(12));
+        const bool filter = setting == "filters";
+        if (!tracks && !items && !filter) continue;
+        auto& names = tracks || (filter && trackFilters) ? fields.tracks : fields.albums;
+        for (const auto& key : decode(value, {}, SIZE_MAX, true)) names.insert(key.substr(4));
+    }
+    return fields;
+}
+
+ViewOptions readViewOptions(BrowseKind kind, const SortTags& values, bool textCatalog, CustomTagFields* savedFields) {
+    auto tags = savedCustomTagFields(kind, values);
     ViewOptions o;
     auto get = [&](const std::string& key) {
         auto it = values.find(key);
@@ -178,10 +233,10 @@ ViewOptions readViewOptions(BrowseKind kind, const SortTags& values, bool textCa
     int percent = 0;
     std::from_chars(split.data(), split.data() + split.size(), percent);
     if (percent >= 15 && percent <= 85) o.splitPercent = percent;
-    auto fields = filterFields(kind);
+    auto fields = filterFields(kind, tags);
     o.filters = decode(get("filters"), fields, 3);
     if (o.filters.empty()) o.filters.push_back(fields.front().key);
-    const auto trackFields = viewFields(BrowseKind::tracks);
+    const auto trackFields = viewFields(BrowseKind::tracks, tags);
     if (values.count("customTrackColumns")) {
         o.trackColumns = decode(get("customTrackColumns"), trackFields);
     } else {
@@ -191,7 +246,7 @@ ViewOptions readViewOptions(BrowseKind kind, const SortTags& values, bool textCa
     }
     if (o.trackColumns.empty()) o.trackColumns = defaultTrackColumns(kind, o.mode);
     const auto itemKind = trackView(kind) ? BrowseKind::albums : kind;
-    o.itemColumns = decode(get("itemColumns"), viewFields(itemKind));
+    o.itemColumns = decode(get("itemColumns"), viewFields(itemKind, tags));
     if (o.itemColumns.empty()) o.itemColumns = defaultColumns(itemKind);
     for (const auto& f : fields) {
         auto columns = decode(get(std::string("columns.") + f.key), summaryFields(f.label));
@@ -204,9 +259,10 @@ ViewOptions readViewOptions(BrowseKind kind, const SortTags& values, bool textCa
             decode(get("columnPriority." + pane), available)};
     };
     policy("tracks", trackFields, values.count("customTrackColumns") || o.trackColumns != defaultTrackColumns(kind, o.mode));
-    policy("items", viewFields(itemKind), o.itemColumns != defaultColumns(itemKind));
+    policy("items", viewFields(itemKind, tags), o.itemColumns != defaultColumns(itemKind));
     for (const auto& f : fields)
         policy(std::string("filter.") + f.key, summaryFields(f.label), o.filterColumns[f.key] != defaultSummaryColumns(f.key));
+    if (savedFields) *savedFields = std::move(tags);
     return o;
 }
 SortTags writeViewOptions(BrowseKind kind, const ViewOptions& o) {
@@ -315,6 +371,14 @@ ViewProjection projectRows(const BrowsePage& source, bool songs, const ViewOptio
                 out.albums.push_back({{std::move(album), {}, t.coverId, 0, 0, t.metadata}, {}});
             }
             auto& group = out.albums[it->second];
+            if (!fresh) {
+                for (const auto& [name, values] : t.metadata.customTags) {
+                    auto& albumValues = group.item.metadata.customTags[name];
+                    for (const auto& value : values)
+                        if (std::find(albumValues.begin(), albumValues.end(), value) == albumValues.end())
+                            albumValues.push_back(value);
+                }
+            }
             if (group.item.coverId.empty()) group.item.coverId = t.coverId;
             ++group.item.songCount;
             group.item.duration += t.duration;
@@ -355,6 +419,15 @@ ViewProjection projectRows(const BrowsePage& source, bool songs, const ViewOptio
                 for (const auto& date : yearTagDates(years)) distinct.insert(date.substr(0, 4));
                 if (distinct.empty()) addValue(wide(years));
                 for (const auto& year : distinct) addValue(wide(year));
+            } else if (customTagField(key)) {
+                const auto& tags = songs ? source.tracks[row].metadata.customTags : source.items[row].metadata.customTags;
+                const auto found = tags.find(std::string_view(key).substr(4));
+                if (found == tags.end()) addValue({});
+                else {
+                    std::set<std::wstring, NaturalOrder> distinct;
+                    for (const auto& value : found->second) distinct.insert(wide(value));
+                    for (const auto& value : distinct) addValue(value);
+                }
             } else addValue(formatCell(key, field(key)));
         }
         if (match) out.matches.push_back(row);

@@ -177,6 +177,7 @@ struct SearchResult {
     std::optional<ViewOptions> layout;
     SortChoice sort{};
     std::map<Id, std::uint64_t> revisions;
+    CustomTagFields customTags;
     bool serverHasDiscNumbers = false;
     std::string error;
     double seconds = 0;
@@ -202,6 +203,7 @@ struct ViewDetails {
     std::shared_ptr<const AlbumResultTracks> preview;
     std::vector<size_t> previewOrder;
     std::string previewSort;
+    std::set<std::string> previewTagNames;
     std::optional<std::map<Id, std::string>> cacheChanges;
     std::string error;
 };
@@ -209,6 +211,8 @@ ViewDetails orderedPreview(std::shared_ptr<const AlbumResultTracks> tracks, cons
     ViewDetails result;
     result.preview = std::move(tracks);
     result.previewSort = setting;
+    for (size_t row = 0; row < result.preview->size(); ++row)
+        for (const auto& tag : result.preview->at(row).metadata.customTags) result.previewTagNames.insert(tag.first);
     if (!setting.empty()) {
         const auto sort = savedSort(BrowseKind::albumTracks, setting, defaultSort(BrowseKind::playlistTracks));
         const auto& selection = result.preview->selectedRows;
@@ -939,6 +943,10 @@ bool supplyMetadata(LPARAM command, WPARAM data) {
 void refreshNavigation();
 void selectSources(BrowseKind category, std::set<Id> servers, Id preferred = 0, std::string library = {});
 constexpr UINT allServersCommand = 2000;
+std::wstring literalCaption(std::wstring label) {
+    for (size_t pos = 0; (pos = label.find(L'&', pos)) != label.npos; pos += 2) label.insert(pos, 1, L'&');
+    return label;
+}
 constexpr int sortCommand = 1500;
 constexpr int directionCommand = 1499;
 constexpr int inputLayoutCommand = 1650;
@@ -1774,6 +1782,7 @@ private:
     bool touch = false;
     bool narrowAlbums = false;
     std::array<ReportColumns, 5> reports;
+    CustomTagFields customTags;
     bool serverHasDiscNumbers = false;
     std::string reportKey(int pane) const;
     ReportContext reportContext(int pane) const;
@@ -1998,7 +2007,8 @@ void View::resetContent() {
     tracks.clear();
     resetImages();
     if (servers.empty()) return;
-    options = readViewOptions(location.kind, app->store.viewSettings(location.kind), app->store.textCatalog());
+    const auto settings = app->store.viewSettings(location.kind);
+    options = readViewOptions(location.kind, settings, app->store.textCatalog(), &customTags);
     auto saved = sourceKind() == location.kind ? app->store.browseOrder(location.kind) : options.trackSort;
     order = savedSort(sourceKind(), saved, defaultSort(location.kind, trackView(sourceKind())));
     order.shuffleSeed = shuffleSeed;
@@ -2053,9 +2063,10 @@ void View::readList(std::optional<ViewOptions> layout) {
     const bool project = settings.mode == ViewMode::filtered || trackView(request.kind);
     auto reuse = layout && request.kind == sourceKind() ? projectionSource : nullptr;
     app->search(hwnd, [owner = app.get(), sources = sources, request, query = query,
-        project, settings, selection = layout ? FilterSelection{} : filterSelection, sort, reuse,
+        project, settings, viewKind = location.kind, reusedTags = reuse ? customTags : CustomTagFields{}, selection = layout ? FilterSelection{} : filterSelection, sort, reuse,
         layout = std::move(layout), labels = cacheLabels, reuseDiscNumbers = serverHasDiscNumbers](const Cancelled& cancelled) {
         SearchResult result;
+        result.customTags = reuse ? reusedTags : savedCustomTagFields(viewKind, owner->store.viewSettings(viewKind));
         result.layout = layout;
         result.sort = sort;
         result.serverHasDiscNumbers = reuse && reuseDiscNumbers;
@@ -2066,7 +2077,7 @@ void View::readList(std::optional<ViewOptions> layout) {
             result.revisions[source.server] = owner->catalog.state(source.server, request).revision;
             bool sourceHasDiscNumbers = false;
             auto rows = owner->store.browseList(source.server, request, query,
-                result.serverHasDiscNumbers ? nullptr : &sourceHasDiscNumbers);
+                result.serverHasDiscNumbers ? nullptr : &sourceHasDiscNumbers, &result.customTags);
             result.serverHasDiscNumbers |= sourceHasDiscNumbers;
             for (auto& item : rows.items) item.target.server = source.server;
             std::move(rows.items.begin(), rows.items.end(), std::back_inserter(result.rows->items));
@@ -2153,6 +2164,9 @@ void View::receive(SearchResult search) {
             descending = order.descending;
             filterSelection = {};
         }
+        if (customTags.tracks != search.customTags.tracks || customTags.albums != search.customTags.albums)
+            for (auto& report : reports) report.fieldsChanged();
+        customTags = std::move(search.customTags);
         projection = std::move(search.projection);
         projectionSource = std::move(search.projectedRows);
         items.clear();
@@ -2179,7 +2193,8 @@ void View::sortColumn(int column, bool preview) {
     const auto& keys = !preview && showTiles() ? displayColumns() : reports[preview ? 1 : 0].visible;
     if (column < 0 || static_cast<size_t>(column) >= keys.size()) return;
     const std::string_view key = !preview && showTiles() && !coverDetails() ? std::string_view{"name"} : std::string_view{keys[column]};
-    const auto& choices = sortChoices(preview ? BrowseKind::albumTracks : sourceKind());
+    auto choices = sortChoices(preview ? BrowseKind::albumTracks : sourceKind());
+    if (customTagField(key)) choices.push_back({std::string(key), wide(key.substr(4))});
     auto it = std::find_if(choices.begin(), choices.end(), [&](const SortChoice& choice) { return choice.key == key; });
     if (it == choices.end()) return;
     if (!preview) {
@@ -2376,6 +2391,9 @@ void View::receiveDetails(ViewDetails result) {
                 selection[previewIndex(row)] |= LVIS_SELECTED;
             if (!selection.empty()) ListView_SetItemState(control, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
         } else if (options.columnPolicies[reportKey(1)].automatic) reports[1].rowsChanged();
+        const auto previousTagCount = customTags.tracks.size();
+        customTags.tracks.merge(result.previewTagNames);
+        if (previousTagCount != customTags.tracks.size()) reports[1].fieldsChanged();
         previewTracks = std::move(result.preview);
         previewOrder = std::move(result.previewOrder);
         previewCountChanged();
@@ -2794,16 +2812,14 @@ void View::changePresentation() {
         if (images) ListView_SetImageList(list, images, LVSIL_NORMAL);
         ShowWindow(list, SW_SHOWNA);
     }
-    SetDlgItemTextW(hwnd, IDC_SORT_MENU, order.label);
+    SetDlgItemTextW(hwnd, IDC_SORT_MENU, literalCaption(order.label).c_str());
     std::wstring caption = L"<All>";
     if (app->sourceServers.size() == 1 && selected()) {
         auto library = selected()->libraries.find(app->sourceLibrary);
         caption = wide(library == selected()->libraries.end() ? selected()->name : library->second);
     }
     else if (!app->sourceServers.empty()) caption = L"<Selected>";
-    for (size_t pos = 0; (pos = caption.find(L'&', pos)) != caption.npos; pos += 2)
-        caption.insert(pos, 1, L'&');
-    SetDlgItemTextW(hwnd, IDC_SOURCE_MENU, caption.c_str());
+    SetDlgItemTextW(hwnd, IDC_SOURCE_MENU, literalCaption(std::move(caption)).c_str());
     const bool tiles = showTiles();
     if (tiles && !images) {
         images = ImageList_Create(tileSize, tileSize, ILC_COLOR32, 1, 8);
@@ -3204,14 +3220,18 @@ void View::popup(int button) {
     const auto scopes = button == IDC_SOURCE_MENU ? searchScopes(servers) : std::vector<SearchScope>{};
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
+    std::vector<SortChoice> menuSorts;
     if (button == IDC_CACHE_MENU) {
         AppendMenuW(menu, MF_STRING, IDC_KEEP_OFFLINE, L"Keep offline");
         AppendMenuW(menu, MF_STRING, IDC_UNPIN, L"Unpin");
     } else if (button == IDC_SORT_MENU) {
-        const auto& choices = sortChoices(sourceKind());
+        menuSorts = sortChoices(sourceKind());
+        for (const auto& field : viewFields(sourceKind(), customTags))
+            if (customTagField(field.key)) menuSorts.push_back({field.key, field.label});
+        const auto& choices = menuSorts;
         for (size_t i = 0; i < choices.size(); ++i) {
             const bool active = std::string_view(choices[i].key) == order.key;
-            AppendMenuW(menu, MF_STRING | (active ? MF_CHECKED : 0), sortCommand + i, choices[i].label);
+            AppendMenuW(menu, MF_STRING | (active ? MF_CHECKED : 0), sortCommand + i, literalCaption(choices[i].label).c_str());
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         if (std::string_view(order.key) != "sequence" && std::string_view(order.key) != "random")
@@ -3284,10 +3304,10 @@ void View::popup(int button) {
         option(IDC_SEARCH, L"Refresh view metadata\tF5");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         if (filtered()) {
-            auto fields = filterFields(location.kind);
+            auto fields = filterFields(location.kind, customTags);
             for (size_t i = 0; i < options.filters.size(); ++i) {
                 auto label = std::wstring(L"Edit \"") + findColumn(fields, options.filters[i])->label + L"\" filter columns...";
-                option(IDC_EDIT_FILTER_FIRST + static_cast<int>(i), label.c_str());
+                option(IDC_EDIT_FILTER_FIRST + static_cast<int>(i), literalCaption(label).c_str());
             }
             option(IDC_RESULT_ART, L"Display results using album art", options.resultArt);
             option(IDC_FILTERS_RIGHT, L"Show results to the right of the filter panes", options.filtersRight);
@@ -3332,9 +3352,7 @@ void View::popup(int button) {
         AppendMenuW(menu, MF_STRING | (app->sourceServers.empty() ? MF_CHECKED : 0), allServersCommand, L"<All>");
         UINT choice = allServersCommand + 1;
         for (const auto& scope : scopes) {
-            auto label = scope.menuLabel();
-            for (size_t pos = 0; (pos = label.find(L'&', pos)) != label.npos; pos += 2)
-                label.insert(pos, 1, L'&');
+            auto label = literalCaption(scope.menuLabel());
             AppendMenuW(menu, MF_STRING | (app->sourceServers.count(scope.server) && app->sourceLibrary == scope.library ? MF_CHECKED : 0),
                         choice++, label.c_str());
         }
@@ -3361,6 +3379,9 @@ void View::popup(int button) {
             const auto& scope = scopes[index];
             selectSources(category, {scope.server}, scope.server, scope.library);
         }
+    } else if (button == IDC_SORT_MENU && chosen >= sortCommand && chosen - sortCommand < menuSorts.size()) {
+        const auto& choice = menuSorts[chosen - sortCommand];
+        chooseOrder(choice, choice.descending);
     } else if (chosen) command(chosen, 0);
 }
 
@@ -3528,19 +3549,19 @@ void View::configureView(int id) {
             next.previousAlbumLayout = albumLayoutSnapshot();
         }
     } else if (id == IDC_EDIT_VIEW) {
-        if (!editLibraryView(host, hwnd, location.kind, supportsPreview(), next, size)) return;
+        if (!editLibraryView(host, hwnd, location.kind, supportsPreview(), next, size, filterFields(location.kind, customTags))) return;
     } else if (id == IDC_EDIT_COLUMNS || id == IDC_COVER_COLUMNS) {
         bool songs = showTracks() || (hasPreview() && id == IDC_EDIT_COLUMNS);
         auto kind = songs ? BrowseKind::tracks : groupedAlbums() ? BrowseKind::albums : location.kind;
         const int pane = hasPreview() && id == IDC_EDIT_COLUMNS ? 1 : 0;
         if (!editColumns(pane, id == IDC_COVER_COLUMNS ? L"Edit Album Art Columns" :
             hasPreview() || filtered() ? L"Edit Results Columns" : L"Edit View Columns",
-            viewFields(kind), songs ? defaultTrackColumns(location.kind, options.mode) : defaultColumns(kind),
+            viewFields(kind, customTags), songs ? defaultTrackColumns(location.kind, options.mode) : defaultColumns(kind),
             songs ? next.trackColumns : next.itemColumns)) return;
     } else if (id >= IDC_EDIT_FILTER_FIRST && id < IDC_EDIT_FILTER_FIRST + 3) {
         size_t pane = id - IDC_EDIT_FILTER_FIRST;
         if (pane >= next.filters.size()) return;
-        auto fields = filterFields(location.kind);
+        auto fields = filterFields(location.kind, customTags);
         const auto& key = next.filters[pane];
         auto label = findColumn(fields, key)->label;
         if (!editColumns(2 + pane, std::wstring(L"Edit ") + label + L" Filter Columns",
@@ -3564,6 +3585,10 @@ void View::configureView(int id) {
         (next.mode != options.mode || next.albumArt != options.albumArt || next.albumResults != options.albumResults ||
          next.albumsRight != options.albumsRight ||
          next.musicPreset != options.musicPreset))) next.automaticAlbumLayout = false;
+    for (const auto& field : next.filters) {
+        next.filterColumns.try_emplace(field, defaultSummaryColumns(field));
+        next.columnPolicies.try_emplace("filter." + field);
+    }
     const bool newPreset = next.musicPreset != options.musicPreset;
     const bool reload = next.mode != options.mode || newPreset;
     if (next.mode != options.mode && next.trackColumns == defaultTrackColumns(location.kind, options.mode))
@@ -3808,8 +3833,14 @@ void View::layout(int width, int height) {
     // Measure the whole set in the button font so the toolbar stays still.
     for (const auto& choice : sortChoices(sourceKind())) {
         RECT text{};
-        DrawTextW(dc, choice.label, -1, &text, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        DrawTextW(dc, choice.label.c_str(), -1, &text, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
         menuWidth = std::max(menuWidth, static_cast<int>(text.right));
+    }
+    for (const auto& field : viewFields(sourceKind(), customTags)) {
+        if (!customTagField(field.key)) continue;
+        SIZE extent{};
+        GetTextExtentPoint32W(dc, field.label.c_str(), static_cast<int>(field.label.size()), &extent);
+        menuWidth = std::max(menuWidth, std::min(static_cast<int>(extent.cx), MulDiv(180, dpi, 96)));
     }
     if (oldFont) SelectObject(dc, oldFont);
     menuWidth += MulDiv(24, dpi, 96);
@@ -4025,7 +4056,7 @@ void View::layoutPanes(int dividerPosition, bool dragging) {
                 pane.left += MulDiv(first.right - first.left, i, n);
                 pane.right = first.left + MulDiv(first.right - first.left, i + 1, n) - (i + 1 < n ? paneGap : 0);
             }
-            const auto fields = filterFields(location.kind);
+            const auto fields = filterFields(location.kind, customTags);
             report(2 + i, GetDlgItem(hwnd, IDC_FILTER_FIRST + i), pane, findColumn(fields, options.filters[i])->label);
         }
     }
@@ -4073,10 +4104,10 @@ std::vector<std::string>& View::configuredColumns(int pane) {
 }
 Columns View::reportFields(int pane) const {
     if (pane >= 2) {
-        const auto fields = filterFields(location.kind);
+        const auto fields = filterFields(location.kind, customTags);
         return summaryFields(findColumn(fields, options.filters.at(pane - 2))->label);
     }
-    return viewFields(pane == 1 ? BrowseKind::tracks : groupedAlbums() ? BrowseKind::albums : sourceKind());
+    return viewFields(pane == 1 ? BrowseKind::tracks : groupedAlbums() ? BrowseKind::albums : sourceKind(), customTags);
 }
 bool View::headerMenu(HWND target, POINT point) {
     for (int i = 0; i < 5; ++i) {
@@ -4168,7 +4199,7 @@ void View::chooseColumns(int pane, POINT point) {
     for (size_t i = 0; i < fields.size(); ++i) {
         const bool on = std::find(visible.begin(), visible.end(), fields[i].key) != visible.end();
         const bool last = on && (visible.size() == 1 || (policy.automatic && i == 0));
-        AppendMenuW(menu, MF_STRING | (on ? MF_CHECKED : 0) | (last ? MF_GRAYED : 0), 2 + i, fields[i].label);
+        AppendMenuW(menu, MF_STRING | (on ? MF_CHECKED : 0) | (last ? MF_GRAYED : 0), 2 + i, literalCaption(fields[i].label).c_str());
         if (autoCheck && on && std::find(policy.pinned.begin(), policy.pinned.end(), fields[i].key) == policy.pinned.end())
             SetMenuItemBitmaps(menu, 2 + i, MF_BYCOMMAND, nullptr, autoCheck);
     }
@@ -4215,7 +4246,7 @@ void View::setColumns() {
         // The same native control presents both tiles and report columns.
         reports[0].visible.clear();
         const auto keys = coverDetails() ? displayColumns() : std::vector<std::string>{"name"};
-        setListHeader(list, viewFields(groupedAlbums() ? BrowseKind::albums : sourceKind()), keys);
+        setListHeader(list, viewFields(groupedAlbums() ? BrowseKind::albums : sourceKind(), customTags), keys);
         const auto sorted = std::find(keys.begin(), keys.end(), order.key);
         MLSkinnedListView_DisplaySort(list, sorted == keys.end() ? -1 : static_cast<int>(sorted - keys.begin()),
                                       !descending);
@@ -4294,18 +4325,18 @@ void View::resizeColumns() {
     }
     if (showTiles() && !coverDetails()) ListView_SetColumnWidth(list, 0, listViewportWidth(list));
     else if (showTiles()) {
-        const auto fields = viewFields(groupedAlbums() ? BrowseKind::albums : sourceKind());
+        const auto fields = viewFields(groupedAlbums() ? BrowseKind::albums : sourceKind(), customTags);
         const auto& keys = displayColumns();
         int totalWeight = 0;
         int remaining = listViewportWidth(list);
         for (const auto& key : keys) {
             const auto* field = findColumn(fields, key);
             totalWeight += field->width;
-            remaining -= ListView_GetStringWidth(list, field->label) + MulDiv(18, windowDpi(hwnd), 96);
+            remaining -= ListView_GetStringWidth(list, field->label.c_str()) + MulDiv(18, windowDpi(hwnd), 96);
         }
         for (int i = 0; i < static_cast<int>(keys.size()); ++i) {
             const auto* field = findColumn(fields, keys[i]);
-            const int heading = ListView_GetStringWidth(list, field->label) + MulDiv(18, windowDpi(hwnd), 96);
+            const int heading = ListView_GetStringWidth(list, field->label.c_str()) + MulDiv(18, windowDpi(hwnd), 96);
             const int width = heading + MulDiv(std::max(0, remaining), field->width, totalWeight);
             if (width != ListView_GetColumnWidth(list, i)) ListView_SetColumnWidth(list, i, width);
         }

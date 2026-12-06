@@ -334,6 +334,7 @@ void seedAlbums(const fs::path& directory) {
             intro.discNumber=(i%2) ? 2 : 1;
             intro.trackNumber=i>2 ? 1 : 2;
         }
+        if (i==150) intro.metadata.customTags["session writer"]={"AC/DC","Second Writer"};
         intro.suffix="flac";
         allTracks.tracks.push_back(std::move(intro));
     }
@@ -355,15 +356,17 @@ void CALLBACK moveLengthFirst(HWND view, UINT, UINT_PTR timer, DWORD) {
     HWND form=FindWindowExW(frame,nullptr,L"#32770",nullptr);
     HWND list=GetDlgItem(form,IDC_COLUMNS);
     std::map<std::wstring,int> states;
-    int length=-1, year=-1;
+    int length=-1, year=-1, writer=-1;
     for (int row=0;row<ListView_GetItemCount(list);++row) {
         wchar_t field[64]{};
         ListView_GetItemText(list,row,0,field,64);
         states[field]=ListView_GetItemState(list,row,LVIS_STATEIMAGEMASK)>>12;
+        if (std::wstring_view(field)==L"session writer") writer=row;
         if (std::wstring_view(field)==L"Length") length=row;
         if (std::wstring_view(field)==L"Year") year=row;
     }
     editorChecksMatched=states[L"Artist"]>2 && states[L"Format"]==2 && states[L"BPM"]==1 && states[L"Length"]>2;
+    editorChecksMatched &= writer>=0;
     if (year>=0) {
         ListView_SetItemState(list,year,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
         SendMessageW(list,WM_KEYDOWN,VK_SPACE,1);
@@ -373,6 +376,24 @@ void CALLBACK moveLengthFirst(HWND view, UINT, UINT_PTR timer, DWORD) {
         ListView_SetItemState(list,length,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
         for (int i=0;i<length;++i) SendMessageW(form,WM_COMMAND,IDC_MOVE_UP,0);
         editorChecksMatched &= (ListView_GetItemState(list,0,LVIS_STATEIMAGEMASK)>>12)>2;
+    }
+    SendMessageW(frame,WM_COMMAND,IDOK,0);
+}
+
+void CALLBACK pinSessionWriter(HWND view, UINT, UINT_PTR timer, DWORD) {
+    KillTimer(view,timer);
+    HWND frame=GetActiveWindow();
+    verifyDesktop(GetWindowThreadProcessId(frame,nullptr));
+    HWND form=FindWindowExW(frame,nullptr,L"#32770",nullptr);
+    HWND list=GetDlgItem(form,IDC_COLUMNS);
+    for (int row=0;row<ListView_GetItemCount(list);++row) {
+        wchar_t name[64]{};
+        ListView_GetItemText(list,row,0,name,64);
+        if (std::wstring_view(name)!=L"session writer") continue;
+        ListView_SetItemState(list,row,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+        if (ListView_GetCheckState(list,row)) SendMessageW(list,WM_KEYDOWN,VK_SPACE,1);
+        SendMessageW(list,WM_KEYDOWN,VK_SPACE,1);
+        break;
     }
     SendMessageW(frame,WM_COMMAND,IDOK,0);
 }
@@ -633,6 +654,20 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
         });
         return headers();
     };
+    require(SetTimer(view,45,100,pinSessionWriter)!=0,"Could not schedule custom tag selection");
+    SendMessageW(view,WM_COMMAND,IDC_EDIT_COLUMNS,0);
+    DestroyWindow(view);
+    view=reinterpret_cast<HWND>(plugin->MessageProc(ML_MSG_TREE_ONCREATEVIEW,tracksNavigationId,
+                                                    reinterpret_cast<INT_PTR>(library),0));
+    tracks=GetDlgItem(view,IDC_TRACKS);
+    resize(1600,760);
+    pumpUntil("Saved custom column did not load",[&] {return ListView_GetItemCount(tracks)==153;});
+    require(headers().count(L"session writer"),"The custom tag chosen in Edit Columns was lost on reopening");
+    menuChoice=L"session writer";
+    SendDlgItemMessageW(view,IDC_SORT_MENU,BM_CLICK,0,0);
+    pumpUntil("Sorting by a custom tag did not show the tagged track first",[&] {
+        return cellText(L"session writer")==L"AC/DC / Second Writer" && cellText(L"Title")==L"! Intro 150";
+    });
     const auto remix=search(L"Extended Instrumental Mix");
     const auto single=search(L"Short title");
     require(remix.at(L"Title")>single.at(L"Title") && !remix.count(L"Date Added") && single.count(L"Date Added"),

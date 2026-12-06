@@ -151,7 +151,13 @@ function Save-ClassicModernGallery {
     Start-PoseTrack 'edit-columns'
     Command $form 1058
     $dialog=Wait-For {Find-Form 1067} 'columns editor'
-    Save-Shot 'edit-columns' $ui.Root($dialog) $ui.Item($dialog,1067)
+    $columns=$ui.Item($dialog,1067)
+    [void](Wait-For {$ui.SelectListItem($columns,'library_shelf')} 'the Navidrome custom tag in Edit Columns')
+    $selected=$ui.Send($columns,0x100c,-1,2)
+    if ($ui.Send($columns,0x102c,$selected,0xf000) -eq 0x1000) {[void]$ui.Send($columns,0x100,0x20,1)}
+    for ($row=$selected; $row -gt 2; $row--) {[void]$ui.Send($dialog,0x111,1071,0)}
+    [void]$ui.Send($columns,0x1013,0,0)
+    Save-Shot 'edit-columns' $ui.Root($dialog) $columns
     $ui.Post($ui.Root($dialog),0x10,0,0)
     [void](Wait-For {!(Find-Form 1067)} 'closed columns editor')
     Select-View 'Offline Cache'

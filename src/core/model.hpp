@@ -61,9 +61,19 @@ using SortTags = std::map<std::string, std::string, std::less<>>;
 std::string encodeSortTags(const SortTags& tags);
 SortTags decodeSortTags(const std::string& text);
 
+using TagValues = std::map<std::string, std::vector<std::string>, std::less<>>;
+struct CustomTagFields {
+    std::set<std::string> tracks, albums;
+};
+
+inline bool customTagField(std::string_view key) {
+    return key.size() > 4 && key.substr(0, 4) == "tag:";
+}
+
 struct MediaMetadata {
     SortTags tags;
     std::optional<double> ratingFraction;
+    TagValues customTags{};
 };
 
 std::string encodeMediaMetadata(const MediaMetadata& metadata);

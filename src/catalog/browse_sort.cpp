@@ -14,7 +14,7 @@
 
 namespace tangerine {
 namespace {
-constexpr SortChoice sequence{"sequence", L"Original order"}, name{"name", L"Name"}, id{"id", L"ID"},
+const SortChoice sequence{"sequence", L"Original order"}, name{"name", L"Name"}, id{"id", L"ID"},
     album{"album", L"Album"}, disc{"disc", L"Disc number", true}, artist{"artist", L"Artist"}, albumArtist{"albumArtist", L"Album Artist"},
     duration{"duration_seconds", L"Duration", true, true}, plays{"playCount", L"Most played", true, true},
     randomOrder{"random", L"Random"}, rating{"rating_fraction", L"Rating", true, true},
@@ -35,7 +35,19 @@ std::string number(int64_t value, int minimum = 1) {
     return value >= minimum ? std::to_string(value) : std::string{};
 }
 
+std::string customTagText(const MediaMetadata& metadata, std::string_view key) {
+    const auto it = metadata.customTags.find(key.substr(4));
+    if (it == metadata.customTags.end()) return {};
+    std::string text;
+    for (const auto& value : it->second) {
+        if (!text.empty()) text += " / ";
+        text += value;
+    }
+    return text;
+}
+
 std::string field(const LibraryItem& item, std::string_view key) {
+    if (customTagField(key)) return customTagText(item.metadata, key);
     if (key == "rating_fraction") return item.metadata.ratingFraction ? decimalText(*item.metadata.ratingFraction) : std::string{};
     if (key == "name") return item.target.title;
     if (key == "details") return item.subtitle;
@@ -50,6 +62,7 @@ std::string field(const LibraryItem& item, std::string_view key) {
 }
 
 std::string field(const Track& t, std::string_view key) {
+    if (customTagField(key)) return customTagText(t.metadata, key);
     if (key == "rating_fraction") return t.metadata.ratingFraction ? decimalText(*t.metadata.ratingFraction) : std::string{};
     if (key == "name") return t.title.empty() ? t.id : t.title;
     if (key == "id") return t.id;
@@ -271,6 +284,8 @@ const SortChoice& defaultSort(BrowseKind kind, bool showingTracks) {
 }
 SortChoice savedSort(BrowseKind kind, std::string_view setting, SortChoice fallback) {
     if (setting.empty() || (setting.front() != '+' && setting.front() != '-')) return fallback;
+    const auto key = setting.substr(1);
+    if (customTagField(key)) return {std::string(key), wide(key.substr(4)), false, setting.front() == '-'};
     for (auto choice : sortChoices(kind)) {
         if (setting.substr(1) == choice.key) {
             choice.descending = setting.front() == '-';

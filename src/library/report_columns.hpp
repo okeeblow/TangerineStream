@@ -6,7 +6,8 @@ namespace tangerine {
 
 struct ReportContext {
     BrowseKind kind;
-    std::string_view summaryField, sortField;
+    std::string_view summaryField;
+    std::string sortField;
     std::vector<std::string> groupFields;
     std::wstring artist, genre;
     bool serverHasDiscNumbers = false;
@@ -17,6 +18,7 @@ struct ReportColumns {
     using TrackAt = std::function<const Track&(int)>;
     std::vector<std::string> visible;
     std::vector<std::string> visibleSettings() const;
+    void fieldsChanged() { headerWidth.clear(); rowsChanged(); }
     void rowsChanged();
     std::vector<std::string> defaultVisible(const Columns& fields, const ReportContext& context) const;
     std::vector<std::string> defaultPriority(const Columns& fields, const ReportContext& context) const;

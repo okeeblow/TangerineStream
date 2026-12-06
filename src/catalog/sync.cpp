@@ -339,7 +339,8 @@ private:
     void library(CatalogWriter& writer, bool force, bool walkAllIds = false) {
         const BrowseLocation albums{Kind::albums, {}, {}}, tracks{Kind::tracks, {}, {}};
         const auto albumCheck = writer.lastCheck(profile_.id, albums), trackCheck = writer.lastCheck(profile_.id, tracks);
-        if (!force && !stale(albumCheck, false) && !stale(trackCheck, false)) return;
+        const bool needTagIndex = profile_.isNavidrome() && (!albumCheck.customTagsChecked || !trackCheck.customTagsChecked);
+        if (!force && !needTagIndex && !stale(albumCheck, false) && !stale(trackCheck, false)) return;
         if (status_.scanning) throw Error("Waiting for the server's library scan to finish.");
         if (!albumCheck.checkedMs) fullList(writer, albums);
         AlbumDelta delta;
@@ -348,9 +349,9 @@ private:
         if (profile_.isNavidrome()) {
             auto prior = catalogTimestamp(trackCheck.scan), current = catalogTimestamp(status_.scan);
             walkAllIds |= prior && current && *current < *prior;
-            delta = albumDelta(*api_, known, walkAllIds, [this] { checkRunning(); });
+            delta = albumDelta(*api_, known, walkAllIds || needTagIndex, [this] { checkRunning(); });
         }
-        const bool incremental = delta.versioned && albumCheck.checkedMs && trackCheck.checkedMs &&
+        const bool incremental = !needTagIndex && delta.versioned && albumCheck.checkedMs && trackCheck.checkedMs &&
             (!known.empty() || writer.libraryEmpty(profile_.id));
         if (!incremental) {
             if (!delta.versioned && profile_.isNavidrome()) {

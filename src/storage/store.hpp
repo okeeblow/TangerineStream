@@ -86,7 +86,7 @@ public:
                       int offset, BrowsePage& page);
     BrowsePage cachedPage(Id server, const BrowseLocation& location, const std::string& query, int offset);
     BrowsePage browseList(Id server, const BrowseLocation& location, const std::string& query,
-                          bool* serverHasDiscNumbers = nullptr);
+                          bool* serverHasDiscNumbers = nullptr, CustomTagFields* customTags = nullptr);
     bool hasBrowseList(Id server, const BrowseLocation& location);
     bool playlistRefreshOnAccess(Id server, const BrowseLocation& location);
     std::filesystem::path databasePath() const { return cache_.parent_path() / L"library.sqlite3"; }
