@@ -371,6 +371,7 @@ public:
     }
     HttpClient http{[this](const Server& account, const std::string& type) { recordSoftware(account, type); }};
     CatalogSync catalog{store, http};
+    std::future<void> playlistVisibilitySave;
     Playback playback;
     ArtworkLoader artwork;
     HostMetadataServices hostMetadata;
@@ -978,6 +979,11 @@ LRESULT CALLBACK playerProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, D
                 if (Clock::now() >= app->nextInputRefresh) {
                     app->nextInputRefresh = Clock::now() + std::chrono::seconds(30);
                     app->refreshInputs();
+                }
+                if (app->playlistVisibilitySave.valid() &&
+                    app->playlistVisibilitySave.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                    try { app->playlistVisibilitySave.get(); }
+                    catch (const std::exception& error) { showError(plugin.hwndLibraryParent, error); }
                 }
                 app->finishSelectionJobs();
             }
@@ -1914,7 +1920,7 @@ private:
     void back();
     void play(bool enqueue);
     void cache(bool pin);
-    const LibraryItem* selectedSmartPlaylist() const;
+    const LibraryItem* selectedPlaylist(bool smartOnly = false) const;
     std::vector<Server> playlistAccounts(Id only = 0) const;
     void updateStatus();
     std::string trackValue(const Track& track, std::string_view field) const {
@@ -3158,11 +3164,12 @@ void View::cache(bool pin) {
     refresh();
 }
 
-const LibraryItem* View::selectedSmartPlaylist() const {
+const LibraryItem* View::selectedPlaylist(bool smartOnly) const {
     if (location.kind != BrowseKind::playlists || showTracks() || ListView_GetSelectedCount(list) != 1) return nullptr;
     const int row = ListView_GetNextItem(list, -1, LVNI_SELECTED);
     if (row < 0 || row >= rowCount()) return nullptr;
     const auto& item = itemAt(row);
+    if (!smartOnly) return &item;
     const auto type = item.metadata.tags.find("smartPlaylist");
     return type != item.metadata.tags.end() && type->second == "1" ? &item : nullptr;
 }
@@ -3198,9 +3205,27 @@ void View::popup(int button) {
         if (location.kind == BrowseKind::playlists && !playlistAccounts().empty()) {
             const bool online = !app->store.offlineMode();
             AppendMenuW(menu, online ? MF_STRING : MF_GRAYED, IDC_NEW_SMART_PLAYLIST, L"New smart playlist...");
-            AppendMenuW(menu, online && selectedSmartPlaylist() ? MF_STRING : MF_GRAYED,
+            AppendMenuW(menu, online && selectedPlaylist(true) ? MF_STRING : MF_GRAYED,
                         IDC_EDIT_SMART_PLAYLIST, L"Edit smart playlist...");
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        }
+        if (location.kind == BrowseKind::playlists) {
+            if (HMENU visibility = CreatePopupMenu()) {
+                const auto* item = selectedPlaylist();
+                const bool available = item && !selectedPlaylist(true) && !app->playlistVisibilitySave.valid() &&
+                    app->store.networkAvailable(item->target.server);
+                AppendMenuW(visibility, MF_STRING, IDC_PLAYLIST_PRIVATE, L"Private");
+                AppendMenuW(visibility, MF_STRING, IDC_MAKE_PLAYLIST_PUBLIC, L"Public");
+                if (item) {
+                    const auto state = item->metadata.tags.find("playlistPublic");
+                    if (state != item->metadata.tags.end())
+                        CheckMenuRadioItem(visibility, IDC_PLAYLIST_PRIVATE, IDC_MAKE_PLAYLIST_PUBLIC,
+                            state->second == "1" ? IDC_MAKE_PLAYLIST_PUBLIC : IDC_PLAYLIST_PRIVATE, MF_BYCOMMAND);
+                }
+                AppendMenuW(menu, MF_POPUP | (available ? 0 : MF_GRAYED),
+                            reinterpret_cast<UINT_PTR>(visibility), L"Playlist visibility");
+                AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            }
         }
         if (location.kind == BrowseKind::albums) {
             const bool covers = options.mode == ViewMode::covers && options.albumArt && options.musicPreset.empty();
@@ -3342,9 +3367,21 @@ void View::command(int id, int notification) {
     }
     switch (id) {
     case directionCommand: chooseOrder(order, !descending); break;
+    case IDC_PLAYLIST_PRIVATE: case IDC_MAKE_PLAYLIST_PUBLIC: {
+        const auto* item = selectedPlaylist();
+        if (!item || selectedPlaylist(true) || app->playlistVisibilitySave.valid() ||
+            !app->store.networkAvailable(item->target.server)) break;
+        auto profile = app->store.server(item->target.server);
+        app->playlistVisibilitySave = std::async(std::launch::async,
+            [service = app.get(), profile = std::move(profile), playlist = item->target.id, visible = id == IDC_MAKE_PLAYLIST_PUBLIC] {
+                service->http.connect(profile)->setPlaylistPublic(playlist, visible);
+                service->catalog.playlistSaved(profile.id, playlist);
+            });
+        break;
+    }
     case IDC_NEW_SMART_PLAYLIST: case IDC_EDIT_SMART_PLAYLIST: {
         if (location.kind != BrowseKind::playlists || app->store.offlineMode()) break;
-        const auto* item = id == IDC_EDIT_SMART_PLAYLIST ? selectedSmartPlaylist() : nullptr;
+        const auto* item = id == IDC_EDIT_SMART_PLAYLIST ? selectedPlaylist(true) : nullptr;
         if (id == IDC_EDIT_SMART_PLAYLIST && !item) break;
         const auto accounts = playlistAccounts(item ? item->target.server : 0);
         const auto playlistId = item ? item->target.id : std::string{};

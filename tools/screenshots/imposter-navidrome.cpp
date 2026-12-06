@@ -110,7 +110,7 @@ public:
         for (const auto& key:list.members) {
             const auto& item=fixture_.objects.at(key);
             if (!needle.empty() && lower(item.name).find(needle)==std::string::npos) continue;
-            if (index++>=start && emitted<count) append(item.data);
+            if (index++>=start && emitted<count) append(item.kind=="playlist" ? playlistHeader(item) : item.data);
         }
         if (needle.empty()) padTo(list.total,false);
         if (totalOut) *totalOut=index;
@@ -118,7 +118,14 @@ public:
     }
     std::string object(const std::string& kind,const std::string& id) {
         auto found=fixture_.objects.find({kind,id});
-        return found==fixture_.objects.end()?"{}":found->second.data;
+        if (found==fixture_.objects.end()) return "{}";
+        return kind=="playlist" ? playlistHeader(found->second) : found->second.data;
+    }
+    bool setPlaylistPublic(const std::string& id,bool visible) {
+        if (!fixture_.objects.count({"playlist",id})) return false;
+        std::lock_guard lock(visibilityMutex_);
+        playlistVisibility_[id]=visible;
+        return true;
     }
     bool cover(Reply& reply,const std::string& id) {
         auto found=fixture_.coverAliases.find(id);
@@ -131,6 +138,25 @@ public:
         return true;
     }
 private:
+    std::string playlistHeader(const Entry& entry) const {
+        simdjson::dom::parser parser;
+        auto header=parser.parse(entry.data).get_object().value();
+        bool visible=false;
+        std::string result="{";
+        for (auto [key,value]:header) {
+            if (key=="public") {
+                if (value.get_bool().get(visible)) visible=field(header,"public")=="true";
+                continue;
+            }
+            if (result.size()>1) result+=',';
+            result+=property(std::string(key),simdjson::minify(value));
+        }
+        std::lock_guard lock(visibilityMutex_);
+        if (auto it=playlistVisibility_.find(entry.id);it!=playlistVisibility_.end()) visible=it->second;
+        return result+",\"public\":"+ (visible ? "true}" : "false}");
+    }
+    mutable std::mutex visibilityMutex_;
+    std::map<std::string,bool> playlistVisibility_;
     Database db_;
     Fixture fixture_;
     int namePadding_, songCountPadding_, yearPadding_;
@@ -190,6 +216,12 @@ std::string playlistPage(Catalog& catalog,SmartPlaylists& smart,int start,int co
 void rest(Catalog& db,SmartPlaylists& smart,const Request& request,Reply& reply) {
     std::string route=request.matches[1];
     auto id=param(request,"id");
+    if (route=="updatePlaylist") {
+        const auto visible=param(request,"public");
+        if ((visible!="true" && visible!="false") || !db.setPlaylistPublic(param(request,"playlistId"),visible=="true"))
+            return subsonic(reply,"\"error\":{\"code\":70,\"message\":\"Playlist unavailable\"}",false);
+        return subsonic(reply);
+    }
     if (route=="ping" || route=="scrobble") return subsonic(reply);
     if (route=="getOpenSubsonicExtensions") return subsonic(reply,"\"openSubsonicExtensions\":[]");
     if (route=="getCoverArt") { if (!db.cover(reply,id)) reply.status=404; return; }
@@ -210,8 +242,11 @@ void rest(Catalog& db,SmartPlaylists& smart,const Request& request,Reply& reply)
     } else if (route=="getAlbum") group("album","song",id=="metadata" ? metadataSongs : db.list("album/"+id,0,INT_MAX));
     else if (route=="getPlaylist") {
         const auto playlist=smart.get(id,true);
-        if (playlist.empty()) group("playlist","entry",db.list("playlist/"+id,0,INT_MAX));
-        else subsonic(reply,property("playlist",playlist));
+        if (!playlist.empty()) return subsonic(reply,property("playlist",playlist));
+        auto header=db.object("playlist",id);
+        if (header=="{}") return subsonic(reply,"\"error\":{\"code\":70,\"message\":\"Playlist unavailable\"}",false);
+        header.pop_back();
+        subsonic(reply,property("playlist",header+","+property("entry",db.list("playlist/"+id,0,INT_MAX))+"}"));
     }
     else if (route=="getSong") subsonic(reply,property("song",db.object("song",id)));
     else if (route=="getMusicFolders") group("musicFolders","musicFolder",db.list("folder",0,INT_MAX));

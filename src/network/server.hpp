@@ -106,6 +106,7 @@ public:
     }
     virtual bool listenForChanges(HANDLE, const EventReceiver&) { return false; }
     virtual BrowsePage browse(const BrowseLocation& location, const std::string& query, int offset) = 0;
+    virtual void setPlaylistPublic(const std::string& id, bool visible) = 0;
     virtual SmartPlaylist smartPlaylist(const std::string&) {
         throw Error("The smart playlist editor requires Navidrome.");
     }

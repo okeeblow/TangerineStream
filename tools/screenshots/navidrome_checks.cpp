@@ -404,11 +404,12 @@ void checkPlaylistEditor(HttpClient& http,const Server& account) {
     require(mix.name=="Fixture mix" && mix.publicPlaylist && mix.comment=="https://example.invalid/a/*b*/",
             "Loading .nsp metadata or comments changed the playlist");
     auto api=http.connect(account);
-    api->saveSmartPlaylist({},mix);
+    const auto saved=api->saveSmartPlaylist({},mix);
     const auto lists=api->browse({BrowseKind::playlists,{},{}},mix.name,0);
     require(lists.items.size()==1 && lists.items.front().target.title==mix.name &&
             lists.items.front().subtitle=="Smart playlist","Could not find the newly saved smart playlist");
     const auto target=lists.items.front().target;
+    require(target.id==saved,"Creation confirmed a different playlist");
     auto read=api->smartPlaylist(target.id);
     require(read.name==mix.name && read.publicPlaylist && read.comment==mix.comment && read.rules==mix.rules,
             "The native API lost smart playlist rules or metadata on save");
@@ -416,7 +417,7 @@ void checkPlaylistEditor(HttpClient& http,const Server& account) {
     require(page.tracks.size()==1 && page.tracks.front().title=="Sim Broadway","Imported rules selected the wrong track");
     read.name="Revised fixture mix";
     read.rules=R"({"any":[{"contains":{"title":"missing title test 441701"}}]})";
-    api->saveSmartPlaylist(target.id,read);
+    require(api->saveSmartPlaylist(target.id,read)==target.id,"Editing confirmed a different playlist");
     require(api->smartPlaylist(target.id).name==read.name && api->browse(target,{},0).tracks.empty(),
             "Editing the rules did not change the existing smart playlist");
     read.rules=R"({"sort":"title"})";
@@ -426,6 +427,25 @@ void checkPlaylistEditor(HttpClient& http,const Server& account) {
     require(rejected && api->smartPlaylist(target.id).rules.find("missing title test")!=std::string::npos,
             "Invalid rules replaced the saved playlist");
     std::cout<<"PASS .nsp import, native playlist creation, rule evaluation, editing, and validation"<<std::endl;
+
+    const auto ordinary=api->browse({BrowseKind::playlists,{},{}},"Burnout 3",0);
+    require(ordinary.items.size()==1,"Missing ordinary M3U8 fixture");
+    const auto list=ordinary.items.front().target;
+    auto ids=[&] {
+        std::vector<std::string> result;
+        for (const auto& t:api->browse(list,{},0).tracks) result.push_back(t.id);
+        return result;
+    };
+    const auto tracks=ids();
+    require(!tracks.empty(),"Missing M3U8 tracks");
+    for (bool visible:{true,false}) {
+        api->setPlaylistPublic(list.id,visible);
+        const auto header=api->changedObject(BrowseKind::playlists,list.id);
+        require(header.items.size()==1 && header.items.front().target.title==list.title &&
+                header.items.front().metadata.tags.at("playlistPublic")==(visible ? "1" : "0") && ids()==tracks,
+                "The playlist visibility or contents did not survive a fresh read");
+    }
+    std::cout<<"PASS private and public visibility on an ordinary playlist, including track order"<<std::endl;
 }
 }
 
