@@ -92,6 +92,15 @@ void checkYears(BrowsePage page) {
 
 void checkMusicTags(HttpClient& http, Server account) {
     const BrowseLocation album{BrowseKind::albumTracks,"metadata",{}};
+    auto subsonic=account;
+    subsonic.softwareType.clear();
+    auto api=http.connect(subsonic);
+    checkYears(api->albumSongs(album.id,0));
+    auto folder=api->browse({BrowseKind::directory,album.id,{}},"Blue Monday",0);
+    require(folder.items.size()==1 && folder.items[0].target.title=="07 - Blue Monday",
+            "OpenSubsonic folder search missed a filename-only song");
+    folder=api->browse({BrowseKind::directory,album.id,{}},"Guest Singer",0);
+    require(folder.items.size()==2,"OpenSubsonic folder search missed a guest artist");
     const auto directory=std::filesystem::temp_directory_path()/("MusicTags-"+randomHex());
     {
         Store cache(directory);
