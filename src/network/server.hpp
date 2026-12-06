@@ -35,6 +35,13 @@ using InternetHandle = std::unique_ptr<void, CloseInternetHandle>;
 
 class ServerApi;
 
+struct SmartPlaylist {
+    std::string name, rules, comment;
+    bool publicPlaylist = false;
+    bool autoImported = false;
+};
+SmartPlaylist parseSmartPlaylistFile(std::string contents, const std::string& filenameStem);
+
 struct LibraryStatus {
     bool scanning = false;
     std::string scan;
@@ -99,6 +106,12 @@ public:
     }
     virtual bool listenForChanges(HANDLE, const EventReceiver&) { return false; }
     virtual BrowsePage browse(const BrowseLocation& location, const std::string& query, int offset) = 0;
+    virtual SmartPlaylist smartPlaylist(const std::string&) {
+        throw Error("The smart playlist editor requires Navidrome.");
+    }
+    virtual std::string saveSmartPlaylist(const std::string&, const SmartPlaylist&) {
+        throw Error("The smart playlist editor requires Navidrome.");
+    }
     virtual std::string cover(const LibraryItem& item, int size) = 0;
     virtual Lyrics lyrics(const Track& track) = 0;
     virtual AudioStream stream(const Track& track, const StreamQuality& quality,

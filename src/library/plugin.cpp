@@ -11,6 +11,7 @@
 #include "library/report_columns.hpp"
 #include "library/filename_columns.hpp"
 #include "library/backup_dialog.hpp"
+#include "library/smart_playlist_dialog.hpp"
 #include "ui/view_editor.hpp"
 #include "ui/dialog_form.hpp"
 #include "host/jump_to_file.hpp"
@@ -146,15 +147,6 @@ BrowseLocation categoryLocation(BrowseKind kind) {
 
 void showError(HWND window, const std::exception& error) {
     MessageBoxW(window, wide(error.what()).c_str(), pluginName, MB_OK | MB_ICONERROR);
-}
-
-std::wstring dialogText(HWND dialog, int item) {
-    auto control = GetDlgItem(dialog, item);
-    int length = GetWindowTextLengthW(control);
-    std::wstring text(length + 1, L'\0');
-    auto written = GetWindowTextW(control, text.data(), length + 1);
-    text.resize(written);
-    return text;
 }
 
 std::string getText(HWND dialog, int item) {
@@ -1922,6 +1914,8 @@ private:
     void back();
     void play(bool enqueue);
     void cache(bool pin);
+    const LibraryItem* selectedSmartPlaylist() const;
+    std::vector<Server> playlistAccounts(Id only = 0) const;
     void updateStatus();
     std::string trackValue(const Track& track, std::string_view field) const {
         if (isFilenameField(field)) return filenameCell(track, field);
@@ -3164,6 +3158,24 @@ void View::cache(bool pin) {
     refresh();
 }
 
+const LibraryItem* View::selectedSmartPlaylist() const {
+    if (location.kind != BrowseKind::playlists || showTracks() || ListView_GetSelectedCount(list) != 1) return nullptr;
+    const int row = ListView_GetNextItem(list, -1, LVNI_SELECTED);
+    if (row < 0 || row >= rowCount()) return nullptr;
+    const auto& item = itemAt(row);
+    const auto type = item.metadata.tags.find("smartPlaylist");
+    return type != item.metadata.tags.end() && type->second == "1" ? &item : nullptr;
+}
+
+std::vector<Server> View::playlistAccounts(Id only) const {
+    std::vector<Server> result;
+    for (const auto& server : app->store.servers()) {
+        if (server.isNavidrome() && app->includesServer(server.id) && (!only || server.id == only))
+            result.push_back(server);
+    }
+    return result;
+}
+
 void View::popup(int button) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
@@ -3183,6 +3195,13 @@ void View::popup(int button) {
         auto option = [&](int id, const wchar_t* label, bool checked = false) {
             AppendMenuW(menu, MF_STRING | (checked ? MF_CHECKED : 0), id, label);
         };
+        if (location.kind == BrowseKind::playlists && !playlistAccounts().empty()) {
+            const bool online = !app->store.offlineMode();
+            AppendMenuW(menu, online ? MF_STRING : MF_GRAYED, IDC_NEW_SMART_PLAYLIST, L"New smart playlist...");
+            AppendMenuW(menu, online && selectedSmartPlaylist() ? MF_STRING : MF_GRAYED,
+                        IDC_EDIT_SMART_PLAYLIST, L"Edit smart playlist...");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        }
         if (location.kind == BrowseKind::albums) {
             const bool covers = options.mode == ViewMode::covers && options.albumArt && options.musicPreset.empty();
             option(IDC_ALBUM_AUTO, L"Automatic album layout", options.automaticAlbumLayout);
@@ -3323,6 +3342,16 @@ void View::command(int id, int notification) {
     }
     switch (id) {
     case directionCommand: chooseOrder(order, !descending); break;
+    case IDC_NEW_SMART_PLAYLIST: case IDC_EDIT_SMART_PLAYLIST: {
+        if (location.kind != BrowseKind::playlists || app->store.offlineMode()) break;
+        const auto* item = id == IDC_EDIT_SMART_PLAYLIST ? selectedSmartPlaylist() : nullptr;
+        if (id == IDC_EDIT_SMART_PLAYLIST && !item) break;
+        const auto accounts = playlistAccounts(item ? item->target.server : 0);
+        const auto playlistId = item ? item->target.id : std::string{};
+        if (auto saved = editSmartPlaylist(hwnd, plugin.hDllInstance, hostLibrary, app->store, app->http, accounts, playlistId))
+            app->catalog.playlistSaved(saved->server, saved->id);
+        break;
+    }
     case IDC_SORT_MENU: case IDC_VIEW_OPTIONS: case IDC_SOURCE_MENU: case IDC_CACHE_MENU: popup(id); break;
     case IDC_QUERY:
         if (notification == EN_CHANGE) SetTimer(hwnd, searchTimer, 300, nullptr);

@@ -11,7 +11,7 @@ HunterGate(
     SHA1 6498c5d0dec25d7fffb2b0574ebaf265179b894d
     LOCAL
 )
-project(ml_tangerinestream VERSION 0.75 LANGUAGES C CXX RC)
+project(ml_tangerinestream VERSION 0.80 LANGUAGES C CXX RC)
 set(TANGERINE_PRODUCT_NAME "Tangerine Stream")
 # Use decimal fields in VERSIONINFO. Each extra six after .66 is one revision.
 string(SUBSTRING "${PROJECT_VERSION_MINOR}" 0 2 release_minor)
@@ -149,7 +149,7 @@ target_compile_definitions(in_tangerinestream PRIVATE UNICODE_INPUT_PLUGIN)
 target_link_libraries(in_tangerinestream PRIVATE user32)
 
 add_wacup_plugin(ml_tangerinestream
-    src/library/plugin.cpp src/library/backup_dialog.cpp src/library/library_view.cpp src/library/server_icons.cpp
+    src/library/plugin.cpp src/library/backup_dialog.cpp src/library/smart_playlist_dialog.cpp src/library/library_view.cpp src/library/server_icons.cpp
     src/library/report_columns.cpp src/ui/list_scroll.cpp src/ui/touch_input.cpp src/ui/split_pane_preview.cpp src/ui/view_editor.cpp
     src/playback/playback.cpp src/media/artwork.cpp
     src/host/jump_to_file.cpp src/host/host_metadata.cpp ${host_player_sources} src/host/host_library.cpp src/host/navigation_tree.cpp

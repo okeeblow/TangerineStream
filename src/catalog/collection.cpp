@@ -21,7 +21,9 @@ std::vector<Track> resolveCollectionTracks(Store& store, HttpClient& http, const
         auto key = std::make_pair(location.kind, location.id);
         if (!ancestors.insert(key).second) return;
         bool online = store.networkAvailable(server);
-        if (online && location.kind != BrowseKind::offline && !localLocation(location) && !store.hasBrowseList(server, location)) {
+        const bool refresh = online && store.playlistRefreshOnAccess(server, location);
+        if (online && location.kind != BrowseKind::offline && !localLocation(location) &&
+            (refresh || !store.hasBrowseList(server, location))) {
             try {
                 auto profile = store.server(server);
                 if (!api) api = http.connect(profile);
@@ -34,7 +36,7 @@ std::vector<Track> resolveCollectionTracks(Store& store, HttpClient& http, const
                     if (offset > INT_MAX - 2 * pageSize || (page.items.empty() && page.tracks.empty()))
                         throw Error("The server returned an incomplete collection.");
                 }
-                writer->publish(profile, location, CatalogUpdate::replaceList, {}, nullptr, true);
+                writer->publish(profile, location, CatalogUpdate::replaceList, {}, nullptr, !refresh);
             } catch (const ConnectionError&) {
                 store.connectionFailed(server);
                 online = false;

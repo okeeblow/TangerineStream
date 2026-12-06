@@ -39,6 +39,7 @@ std::string field(const LibraryItem& item, std::string_view key) {
     if (key == "rating_fraction") return item.metadata.ratingFraction ? decimalText(*item.metadata.ratingFraction) : std::string{};
     if (key == "name") return item.target.title;
     if (key == "details") return item.subtitle;
+    if (key == "playlistType") return tag(item.metadata.tags, "smartPlaylist") == "1" ? "Smart" : "";
     if (key == "id") return item.target.id;
     if (key == "songCount") return number(item.songCount, 0);
     if (key == "duration_seconds") return number(item.duration);

@@ -837,6 +837,18 @@ bool Store::hasBrowseList(Id server, const BrowseLocation& location) {
          !localLocation(location) && hasList(statement, server, {BrowseKind::tracks, {}, {}}));
 }
 
+bool Store::playlistRefreshOnAccess(Id server, const BrowseLocation& location) {
+    if (location.kind != BrowseKind::playlistTracks) return false;
+    std::scoped_lock lock(mutex_);
+    // Older caches and Subsonic-only connections may lack the native playlist type.
+    auto check = prepare("SELECT coalesce(json_extract(nullif(c.sort_tags,''),'$.smartPlaylist'),"
+        " s.software_type='navidrome' COLLATE NOCASE) FROM servers s LEFT JOIN catalog c"
+        " ON c.server=s.id AND c.parent_kind=? AND c.parent_id='' AND c.kind=? AND c.id=? AND c.slot=0"
+        " WHERE s.id=? AND s.configured=1");
+    check.bind(static_cast<int>(BrowseKind::playlists)).bind(static_cast<int>(location.kind)).bind(location.id).bind(server);
+    return check.row() && check.integer(0) != 0;
+}
+
 BrowsePage Store::cachedPage(Id server, const BrowseLocation& location, const std::string& query, int offset) {
     std::scoped_lock lock(mutex_);
     if (!configured_.count(server)) return {};

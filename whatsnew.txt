@@ -1,3 +1,8 @@
+Tangerine Stream 0.80 (December 6th, 2026):
+* added a Navidrome smart playlist editor under Playlists
+* the smart playlist editor reads .nsp files, including the name, comment, visibility, and rules
+* opening or playing a Navidrome smart playlist picks up its current tracks in the server's order
+
 Tangerine Stream 0.75 (December 6th, 2026):
 * dragging an album cover or album row to the Playlist enqueues its tracks in disc and track order
 * filenames split into automatic columns when every track in the list is untagged and has a spaced dash in its name

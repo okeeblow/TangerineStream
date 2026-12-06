@@ -167,6 +167,11 @@ JsonDocument parseJson(const std::string& input) {
     return document;
 }
 
+void checkPlaylistRules(const Json& rules) {
+    if (!rules.value.is_object() || rules.at("all").value.is_array() == rules.at("any").value.is_array())
+        throw Error("Use an array of rules under either \"all\" or \"any\".");
+}
+
 std::string finishJson(simdjson::builder::string_builder& builder) {
     std::string result;
     if (auto error = builder.move_to(result)) throw Error(simdjson::error_message(error));
@@ -451,9 +456,16 @@ void appendItem(std::vector<LibraryItem>& result, const Json& node, BrowseKind k
     case BrowseKind::artistAlbums:
         subtitle = itemCount(node.at("albumCount").seconds(), "album", "albums");
         break;
-    case BrowseKind::playlistTracks:
-        subtitle = itemCount(node.at("songCount").seconds(), "track", "tracks");
+    case BrowseKind::playlistTracks: {
+        const auto rules = node.at("rules");
+        const bool smart = rules.value.is_object() || !node.at("validUntil").string().empty();
+        if (smart)
+            metadata.tags["smartPlaylist"] = "1";
+        else if (!rules.value.error() && rules.value.is_null())
+            metadata.tags["smartPlaylist"] = "0";
+        subtitle = smart ? "Smart playlist" : itemCount(node.at("songCount").seconds(), "track", "tracks");
         break;
+    }
     default: break;
     }
     const auto& count = node.at("songCount");
@@ -1193,23 +1205,61 @@ public:
         return result;
     } catch (const NativeApiUnavailable&) { return Subsonic::songs(query, offset); }
 
+    SmartPlaylist smartPlaylist(const std::string& id) override {
+        auto response = nativeRequest(playlistUrl(id));
+        auto playlist = readJson(*response);
+        if (playlist.at("id").string() != id) throw Error("Navidrome returned a different playlist.");
+        const auto rules = playlist.requiredObject("rules");
+        if (!admin_ && (userId_.empty() || playlist.at("ownerId").string() != userId_))
+            throw Error("Only the playlist owner or a Navidrome administrator can edit these rules.");
+        return {playlist.at("name").string(), windowsLines(simdjson::prettify(rules.value.value_unsafe(), 2)),
+                playlist.at("comment").string(), playlist.at("public").boolean().value_or(false),
+                playlist.at("sync").boolean().value_or(false)};
+    }
+
+    std::string saveSmartPlaylist(const std::string& id, const SmartPlaylist& playlist) override {
+        if (playlist.name.find_first_not_of(" \t\r\n") == std::string::npos) throw Error("Enter a playlist name.");
+        auto rules = parseJson(playlist.rules);
+        checkPlaylistRules(rules);
+        const auto body = "{\"name\":" + jsonString(playlist.name) + ",\"comment\":" + jsonString(playlist.comment) +
+            ",\"public\":" + (playlist.publicPlaylist ? "true" : "false") +
+            ",\"rules\":" + simdjson::minify(rules.value.value_unsafe()) + "}";
+        auto response = nativeRequest(playlistUrl(id), id.empty() ? L"POST" : L"PUT", body);
+        if (response->status == 403) throw Error("Navidrome denied permission to save this playlist.");
+        if (response->status != 200) {
+            auto detail = response->text(8192);
+            if (detail.size() > 512 || detail.find('<') != std::string::npos) detail.clear();
+            throw Error("Navidrome could not save the playlist (HTTP " + std::to_string(response->status) + "). " + detail);
+        }
+        const auto saved = readJson(*response).at("id").string();
+        if (!usableId(saved) || (!id.empty() && saved != id))
+            throw Error("Navidrome did not confirm the saved playlist ID. Refresh Playlists to check the result.");
+        return saved;
+    }
+
 private:
     std::string token_;
+    std::string userId_;
+    bool admin_ = false;
     std::chrono::steady_clock::time_point retryLoginAfter_{};
+
+    std::string playlistUrl(const std::string& id) const {
+        auto url = server_.url + "/api/playlist";
+        if (!id.empty()) {
+            if (!usableId(id) || id == "." || id == "..") throw Error("Invalid playlist ID.");
+            url += '/';
+            appendEscaped(url, id);
+        }
+        return url;
+    }
 
     JsonDocument list(const char* endpoint, int offset, const char* order, Parameters parameters,
                       bool descending = false, int* total = nullptr) {
         parameters.insert(parameters.end(), {{"_start", std::to_string(offset)},
             {"_end", std::to_string(offset + pageSize)}, {"_sort", order}, {"_order", descending ? "DESC" : "ASC"}});
         auto url = server_.url + "/api/" + endpoint + queryString(parameters);
-        auto response = authorizedGet(url);
-        if (response->status == 401) {
-            token_.clear();
-            response = authorizedGet(url);
-        }
+        auto response = nativeRequest(url);
         if (nativeAccessDenied(response->status)) throw NativeApiUnavailable();
-        auto renewed = response->header(L"x-nd-authorization");
-        if (validToken(renewed)) token_ = std::move(renewed);
         if (total) {
             auto count = response->header(L"x-total-count");
             int value = -1;
@@ -1226,10 +1276,22 @@ private:
         return !token.empty() && token.find_first_not_of(
             "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") == std::string::npos;
     }
-    std::unique_ptr<Response> authorizedGet(const std::string& url) {
-        if (token_.empty()) token_ = login();
-        return std::make_unique<Response>(http_, url, L"GET",
-            L"x-nd-authorization: Bearer " + wide(token_) + L"\r\n");
+    std::unique_ptr<Response> nativeRequest(const std::string& url, const wchar_t* method = L"GET",
+                                            const std::string& body = {}) {
+        auto send = [&] {
+            if (token_.empty()) token_ = login();
+            auto headers = L"x-nd-authorization: Bearer " + wide(token_) + L"\r\n";
+            if (!body.empty()) headers += L"Content-Type: application/json\r\n";
+            return std::make_unique<Response>(http_, url, method, headers, body);
+        };
+        auto response = send();
+        if (response->status == 401) {
+            token_.clear();
+            response = send();
+        }
+        auto renewed = response->header(L"x-nd-authorization");
+        if (validToken(renewed)) token_ = std::move(renewed);
+        return response;
     }
     std::string login(std::string* software = nullptr) {
         if (std::chrono::steady_clock::now() < retryLoginAfter_) throw NativeApiUnavailable();
@@ -1245,6 +1307,8 @@ private:
         auto token = account.at("token").string();
         if (!validToken(token))
             throw Error("Navidrome login returned an invalid token.");
+        userId_ = account.at("id").string();
+        admin_ = account.at("isAdmin").boolean().value_or(false);
         if (!account.at("subsonicSalt").string().empty() && !account.at("subsonicToken").string().empty()) {
             rememberSoftware("navidrome");
             if (software) *software = "navidrome";
@@ -1254,6 +1318,44 @@ private:
 };
 
 } // namespace
+
+SmartPlaylist parseSmartPlaylistFile(std::string contents, const std::string& filenameStem) {
+    // Navidrome's .nsp reader accepts line and block comments outside JSON strings.
+    bool quoted = false;
+    for (size_t i = 0; i < contents.size(); ++i) {
+        if (quoted && contents[i] == '\\') { ++i; continue; }
+        if (contents[i] == '"') quoted = !quoted;
+        if (quoted || contents[i] != '/' || i + 1 == contents.size()) continue;
+        size_t end;
+        if (contents[i + 1] == '/') {
+            end = contents.find_first_of("\r\n", i + 2);
+            if (end == std::string::npos) end = contents.size();
+        } else if (contents[i + 1] == '*') {
+            end = contents.find("*/", i + 2);
+            if (end == std::string::npos) throw Error("Unclosed comment in the smart playlist file.");
+            end += 2;
+        } else continue;
+        std::fill(contents.begin() + i, contents.begin() + end, ' ');
+        i = end - 1;
+    }
+    auto file = parseJson(contents);
+    checkPlaylistRules(file);
+    SmartPlaylist playlist;
+    playlist.name = file.at("name").string();
+    if (playlist.name.empty()) playlist.name = filenameStem;
+    playlist.comment = file.at("comment").string();
+    playlist.publicPlaylist = file.at("public").boolean().value_or(false);
+    std::string rules = "{";
+    const auto fields = file.value.get_object();
+    for (auto field : fields.value_unsafe()) {
+        if (field.key == "name" || field.key == "comment" || field.key == "public") continue;
+        if (rules.size() > 1) rules += ',';
+        rules += jsonString(field.key) + ":" + simdjson::minify(field.value);
+    }
+    auto definition = parseJson(rules + "}");
+    playlist.rules = windowsLines(simdjson::prettify(definition.value.value_unsafe(), 2));
+    return playlist;
+}
 
 std::string md5(const std::string& value) {
     BCRYPT_ALG_HANDLE algorithm = nullptr;

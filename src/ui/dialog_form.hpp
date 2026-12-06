@@ -1,8 +1,16 @@
 #pragma once
 
 #include <windows.h>
+#include <string>
 
 namespace tangerine {
+
+inline std::wstring dialogText(HWND dialog, int item) {
+    const auto control = GetDlgItem(dialog, item);
+    std::wstring text(GetWindowTextLengthW(control) + 1, L'\0');
+    text.resize(GetWindowTextW(control, text.data(), static_cast<int>(text.size())));
+    return text;
+}
 
 // A native modal frame keeps its caption while the Media Library skins its child form.
 struct DialogForm {
