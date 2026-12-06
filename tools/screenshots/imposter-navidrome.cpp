@@ -96,7 +96,10 @@ public:
                         if (blankIndex<songCountPadding_) sortFields+=",\"songCount\":2147483647";
                         if (blankIndex<yearPadding_) sortFields+=",\"releaseYear\":9999";
                     }
-                    append("{"+property("id",id)+","+property("name",jsonString(blank))+","+property("title",jsonString(blank))+sortFields+"}");
+                    // Keep a leading track placeholder from falling back to its remote ID.
+                    const bool leadingSong=earlyName && (name=="song" || name.rfind("playlist/",0)==0);
+                    append("{"+property("id",id)+","+property("name",jsonString(blank))+","+
+                           property("title",jsonString(leadingSong ? " \xe2\x81\xa0" : blank))+sortFields+"}");
                 }
             }
             index=end;
