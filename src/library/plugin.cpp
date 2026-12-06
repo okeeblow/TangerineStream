@@ -1507,6 +1507,30 @@ LRESULT CALLBACK columnButtonProc(HWND button, UINT message, WPARAM w, LPARAM l,
     return result;
 }
 
+// The skin's static painter can interpret tag text as a mnemonic when Alt reveals keyboard cues.
+LRESULT CALLBACK albumCaptionProc(HWND label, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
+    if (message != WM_PAINT && message != WM_PRINTCLIENT && message != WM_PRINT)
+        return DefSubclassProc(label, message, w, l);
+    PAINTSTRUCT paint{};
+    HDC dc = w ? reinterpret_cast<HDC>(w) : BeginPaint(label, &paint);
+    if (dc) {
+        const int saved = SaveDC(dc);
+        RECT area{};
+        GetClientRect(label, &area);
+        const HWND parent = GetParent(label);
+        auto brush = reinterpret_cast<HBRUSH>(SendMessageW(parent, WM_CTLCOLORSTATIC,
+            reinterpret_cast<WPARAM>(dc), reinterpret_cast<LPARAM>(label)));
+        FillRect(dc, &area, brush ? brush : GetSysColorBrush(COLOR_BTNFACE));
+        SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(reinterpret_cast<HWND>(data), WM_GETFONT, 0, 0)));
+        SetBkMode(dc, TRANSPARENT);
+        const auto title = dialogText(parent, GetDlgCtrlID(label));
+        DrawTextW(dc, title.c_str(), -1, &area, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        RestoreDC(dc, saved);
+    }
+    if (!w) EndPaint(label, &paint);
+    return 0;
+}
+
 LRESULT CALLBACK columnHeaderProc(HWND header, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR parent) {
     if (message == WM_CONTEXTMENU)
         return SendMessageW(reinterpret_cast<HWND>(parent), message, reinterpret_cast<WPARAM>(header), l);
@@ -3758,6 +3782,10 @@ void View::layoutPanes(int dividerPosition, bool dragging) {
         const int edge = MulDiv(touch ? 48 : 22, windowDpi(hwnd), 96);
         if (bounds.bottom - bounds.top > edge && bounds.right - bounds.left >= edge) {
             auto label = GetDlgItem(hwnd, IDC_COLUMN_CAPTION + pane);
+            if (pane == 1 || (pane == 0 && location.kind == BrowseKind::albumTracks))
+                SetWindowSubclass(label, albumCaptionProc, 1, reinterpret_cast<DWORD_PTR>(control));
+            else
+                RemoveWindowSubclass(label, albumCaptionProc, 1);
             if (dialogText(hwnd, IDC_COLUMN_CAPTION + pane) != caption) SetWindowTextW(label, caption.c_str());
             place(label, {bounds.left, bounds.top, bounds.right - edge, bounds.top + edge});
             place(GetDlgItem(hwnd, IDC_CHOOSE_COLUMNS + pane),

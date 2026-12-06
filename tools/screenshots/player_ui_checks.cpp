@@ -219,7 +219,7 @@ void seedAlbums(const fs::path& directory) {
     BrowsePage albums;
     for (const auto number : {1,2}) {
         const auto id=std::to_string(number);
-        LibraryItem album{{BrowseKind::albumTracks,id,"Album "+id,server},"Artist",{},number};
+        LibraryItem album{{BrowseKind::albumTracks,id,number==1 ? "&TWICE" : "Album "+id,server},"Artist",{},number};
         albums.items.push_back(album);
         BrowsePage songs;
         for (int track=1; track<=number; ++track) {
@@ -281,6 +281,28 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
         pumpUntil("Missing selected album tracks",[&] {return ListView_GetItemCount(tracks)==index+1;});
     };
     select(0);
+    HWND label=GetDlgItem(view,IDC_COLUMN_CAPTION+1);
+    RECT albumName{};
+    GetWindowRect(label,&albumName);
+    auto textPixels=[&](UINT cueState) {
+        SendMessageW(view,WM_CHANGEUISTATE,MAKEWPARAM(cueState,UISF_HIDEACCEL),0);
+        const int width=albumName.right-albumName.left, height=albumName.bottom-albumName.top;
+        HDC screen=GetDC(label), dc=CreateCompatibleDC(screen);
+        HBITMAP bitmap=CreateCompatibleBitmap(screen,width,height);
+        auto previous=SelectObject(dc,bitmap);
+        SendMessageW(label,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(dc),PRF_CLIENT);
+        std::vector<COLORREF> pixels;
+        for (int y=0;y<height;++y) for (int x=0;x<width;++x) pixels.push_back(GetPixel(dc,x,y));
+        SelectObject(dc,previous); DeleteObject(bitmap); DeleteDC(dc); ReleaseDC(label,screen);
+        return pixels;
+    };
+    const auto hidden=textPixels(UIS_SET);
+    require(std::any_of(hidden.begin(),hidden.end(),[&](auto p){return p!=hidden.front();}),"The captured album caption is blank");
+    require(hidden==textPixels(UIS_CLEAR),
+            "Revealing Alt-key cues changed the rendered album name");
+    SetWindowTextW(label,L"TWICE");
+    require(hidden!=textPixels(UIS_CLEAR),"The caption dropped the literal ampersand");
+    SetWindowTextW(label,L"&TWICE");
     const auto first=headers();
     require(first.count(L"Year") && first.at(L"Year")>=ListView_GetStringWidth(tracks,LR"(2026\\2026-12-01)"),
             "The initial Year column clipped a compound date");
