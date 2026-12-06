@@ -34,7 +34,7 @@ std::string lower(std::string text) {
 }
 class Catalog {
 public:
-    explicit Catalog(const std::filesystem::path& file) : db_(file,SQLITE_OPEN_READONLY|SQLITE_OPEN_FULLMUTEX) {
+    Catalog(const std::filesystem::path& file,bool libraryExample) : db_(file,SQLITE_OPEN_READONLY|SQLITE_OPEN_FULLMUTEX) {
         fixture_.load(db_);
         auto albumWindows=fixture_.poses.find("albumWindows");
         if (albumWindows==fixture_.poses.end()) throw Error("Update the demo library with regenerate-screenshots.bat WACUP rebuild-db.");
@@ -43,6 +43,27 @@ public:
         namePadding_=static_cast<int>(views["name"]["padding"].get_int64().value());
         songCountPadding_=static_cast<int>(views["songCount"]["padding"].get_int64().value());
         yearPadding_=static_cast<int>(views["releaseYear"]["padding"].get_int64().value());
+        if (libraryExample) {
+            auto& folders=fixture_.collections["folder"];
+            folders={};
+            for (const auto* name:{"Music","Audiobooks","Lectures","Standup"}) {
+                const auto id=std::to_string(++folders.total);
+                ObjectKey key{"folder",id};
+                fixture_.objects[key]={"folder",id,name,{},"{\"id\":"+id+","+property("name",jsonString(name))+"}"};
+                folders.members.push_back(key);
+            }
+            auto& music=fixture_.collections["library/1"];
+            for (const auto& title:views["playCount"]["titles"].get_array().value()) {
+                const auto label=title.get_string().value();
+                for (const auto& key:fixture_.collections.at("album").members)
+                    if (fixture_.objects.at(key).name==label) music.members.push_back(key);
+            }
+            music.total=static_cast<int>(music.members.size());
+            fixture_.collections["album"]=music;
+            auto& songs=fixture_.collections.at("song");
+            songs.leadingBlanks=0;
+            songs.total=static_cast<int>(songs.members.size());
+        }
     }
     std::string pose(const std::string& key) const { return fixture_.poses.at(key); }
     const Fixture& music() const { return fixture_; }
@@ -262,8 +283,13 @@ void rest(Catalog& db,SmartPlaylists& smart,const Request& request,Reply& reply)
     else if (route=="getArtists") group("artists","index","[{\"artist\":"+db.list("albumartist",0,INT_MAX)+"}]");
     else if (route=="getArtist") group("artist","album",db.list("artist/"+id,0,INT_MAX));
     else if (route=="getMusicDirectory") group("directory","child",id=="metadata" ? metadataSongs : db.list("directory/"+id,0,INT_MAX));
-    else if (route=="getAlbumList2") group("albumList2","album",db.list(param(request,"type")=="byGenre"?
-        "genre/"+param(request,"genre"):"album",index(request,"offset",0),index(request,"size",10)));
+    else if (route=="getAlbumList2") {
+        std::string collection="album";
+        const auto folder=param(request,"musicFolderId");
+        if (!folder.empty() && db.music().collections.count("library/1")) collection="library/"+folder;
+        else if (param(request,"type")=="byGenre") collection="genre/"+param(request,"genre");
+        group("albumList2","album",db.list(collection,index(request,"offset",0),index(request,"size",10)));
+    }
     else if (route=="search3") {
         std::string values;
         for (std::string kind:{"album","artist","song"}) {
@@ -286,8 +312,8 @@ void rest(Catalog& db,SmartPlaylists& smart,const Request& request,Reply& reply)
 }
 } // namespace
 
-void serve(const std::filesystem::path& file,Loopback loopback,const std::string& user,const std::string& password,bool checkNative) {
-    Catalog catalog(file);
+void serve(const std::filesystem::path& file,Loopback loopback,const std::string& user,const std::string& password,bool checkNative,bool libraryExample) {
+    Catalog catalog(file,libraryExample);
     SmartPlaylists smart(catalog.music());
     httplib::Server http;
     http.set_address_family(loopback.ipv6?AF_INET6:AF_INET);
@@ -440,8 +466,8 @@ int wmain(int argc,wchar_t** argv) {
             else demo::checkRecovery(origin,user,password);
         }
         else if (std::wstring_view(argv[1])==L"refresh") demo::exportLibrary(argv[2],user,password);
-        else if (std::wstring_view(argv[1])==L"serve" || std::wstring_view(argv[1])==L"check-navidrome")
-            demo::serve(argv[2],loopback,user,password,command==L"check-navidrome");
+        else if (command==L"serve" || command==L"serve-libraries" || command==L"check-navidrome")
+            demo::serve(argv[2],loopback,user,password,command==L"check-navidrome",command==L"serve-libraries");
         else throw tangerine::Error("Unknown imposter-navidrome command.");
         return 0;
     } catch (const std::exception& error) {

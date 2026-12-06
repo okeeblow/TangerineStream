@@ -98,7 +98,7 @@ public:
         BOOL wow64=FALSE;
         if (IsWow64Process(GetCurrentProcess(),&wow64) && wow64)
             shell=Path(_wgetenv(L"SystemRoot"))/L"Sysnative/cmd.exe";
-        const auto option=action==L"refresh"?L" rebuild-db":action==L"recovery"?L" recovery":action==L"playback"?L" playback-test":L"";
+        const auto option=action==L"refresh"?L" rebuild-db":action==L"libraries"?L" libraries":action==L"recovery"?L" recovery":action==L"playback"?L" playback-test":L"";
         auto command=L"cmd.exe /d /c \""+quoted(script)+L" WACUP "+compiler+option+L" --no-pause\"";
         std::wstring desktop=L"WinSta0\\"+name;
         STARTUPINFOW startup{sizeof(startup)};
@@ -138,7 +138,7 @@ public:
     }
 };
 void runSession(const Path& script,const std::wstring& compiler,const std::wstring& action,DWORD ownerPid) {
-    if ((compiler!=L"msys2" && compiler!=L"vs") || (action!=L"capture" && action!=L"refresh" && action!=L"recovery" && action!=L"playback"))
+    if ((compiler!=L"msys2" && compiler!=L"vs") || (action!=L"capture" && action!=L"refresh" && action!=L"recovery" && action!=L"libraries" && action!=L"playback"))
         throw std::runtime_error("Invalid screenshot target.");
     auto owner=checked(OpenProcess(SYNCHRONIZE,FALSE,ownerPid),"Open screenshot launcher");
     SessionLock lock(0);
