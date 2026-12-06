@@ -3,6 +3,7 @@
 #include "host/host_library.hpp"
 #include "storage/store.hpp"
 #include <Winamp/wa_dlg.h>
+#include <api/service/waservicefactory.h>
 #include "ui/dpi.hpp"
 #include "ui/list_scroll.hpp"
 #include <commctrl.h>
@@ -17,6 +18,7 @@ constexpr int jumpButton = 4918, queueButton = 4919, moveButton = 4920, queueMod
 constexpr UINT jumpCommand = 40194; // WINAMP_JUMPFILE
 constexpr UINT_PTR jumpSubclass = 0x7153;
 constexpr int sourceId = 0x7154, resultsId = 0x7155;
+constexpr wchar_t songSearchTitle[] = L"Jump To Song";
 
 HWND library, player;
 HINSTANCE module;
@@ -46,11 +48,40 @@ RECT bounds(HWND window, HWND parent) {
     return r;
 }
 
+// Wasabi skins draw the container name. WM_SETTEXT only changes the HWND caption.
+// Dispatch IDs from Wasabi's api_wnd.h and api_window.h, omitted from the packaged SDK.
+void setSkinTitle(HWND frame, const wchar_t* title) {
+    constexpr GUID windowService = {0xabb8fbc7, 0x6255, 0x4d41, {0xac,0xab,0xd3,0xd6,0x1d,0xdd,0x74,0xee}};
+    constexpr int rootWndFromOSHandle = 65, invalidate = 2100, setWindowTitle = 7120;
+    auto* services = hostApiServices(player);
+    auto* factory = services ? services->service_getServiceByGuid(windowService) : nullptr;
+    auto* windows = factory ? static_cast<Dispatchable*>(factory->getInterface(FALSE)) : nullptr;
+    if (!windows) return;
+    Dispatchable* layout = nullptr;
+    void* handleArgs[] = {&frame};
+    windows->_dispatch(rootWndFromOSHandle, &layout, handleArgs, 1);
+    if (layout) {
+        void* titleArgs[] = {&title};
+        layout->_dispatch(setWindowTitle, nullptr, titleArgs, 1);
+        // The inactive skin can retain the old title's pixels until its next resize.
+        layout->_dispatch(invalidate, nullptr, nullptr, 0);
+    }
+    factory->releaseInterface(windows);
+}
+
 struct Dialog {
     HWND window, edit, list, label, source = nullptr, results = nullptr;
     bool invoking = false, nativeSource = false;
     Id scope = 0;
     std::wstring nativeModeCaption, scopeCaption = L"Search: All servers...";
+    std::wstring nativeTitle, nativeJumpCaption, nativeSearchLabel;
+    const wchar_t* searchLabel = L"Search for text";
+    HWND embedFrame = nullptr, skinFrame = nullptr;
+    void setTitle(const wchar_t* title) const {
+        SetWindowTextW(window, title);
+        if (embedFrame && IsChild(embedFrame, window)) SetWindowTextW(embedFrame, title);
+        if (skinFrame && GetAncestor(window, GA_ROOT) == skinFrame) setSkinTitle(skinFrame, title);
+    }
     COLORREF color(int index, int fallback) const {
         auto proc = SendMessageW(library, WM_ML_IPC, 1, ML_IPC_SKIN_WADLG_GETFUNC);
         return static_cast<UINT_PTR>(proc) > 1 ? reinterpret_cast<int (__cdecl*)(int)>(proc)(index) : GetSysColor(fallback);
@@ -145,7 +176,7 @@ LRESULT CALLBACK labelProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DW
             if (l && reinterpret_cast<const wchar_t*>(l) != dialog->scopeCaption.c_str())
                 dialog->nativeModeCaption = reinterpret_cast<const wchar_t*>(l);
             l = reinterpret_cast<LPARAM>(dialog->scopeCaption.c_str());
-        } else l = reinterpret_cast<LPARAM>(L"Search for text");
+        } else l = reinterpret_cast<LPARAM>(dialog->searchLabel);
     }
     return DefSubclassProc(hwnd, msg, w, l);
 }
@@ -162,12 +193,17 @@ void releaseDialog(bool restore) {
     if (!old) return;
     RemoveWindowSubclass(old->window, hostProc, jumpSubclass);
     RemoveWindowSubclass(old->list, playlistListProc, jumpSubclass);
-    if (old->label) RemoveWindowSubclass(old->label, labelProc, jumpSubclass);
+    if (old->label) {
+        RemoveWindowSubclass(old->label, labelProc, jumpSubclass);
+        SetWindowTextW(old->label, old->nativeSearchLabel.c_str());
+    }
     if (old->nativeSource) {
         RemoveWindowSubclass(old->source, labelProc, jumpSubclass);
         SetWindowTextW(old->source, old->nativeModeCaption.c_str());
     } else if (old->source) DestroyWindow(old->source);
     if (old->results) DestroyWindow(old->results);
+    if (!old->nativeTitle.empty()) old->setTitle(old->nativeTitle.c_str());
+    if (!old->nativeJumpCaption.empty()) SetDlgItemTextW(old->window, jumpButton, old->nativeJumpCaption.c_str());
     if (!restore) return;
     ShowWindow(old->list, SW_SHOWNA);
     old->enableActions(true);
@@ -239,7 +275,7 @@ void invokeNative(HWND hwnd, WPARAM command, LPARAM sender) {
     const auto item = SendMessageW(list, LB_ADDSTRING, 0,
         (style & LBS_HASSTRINGS) || !(style & (LBS_OWNERDRAWFIXED | LBS_OWNERDRAWVARIABLE)) ?
         reinterpret_cast<LPARAM>(match.title.c_str()) : position);
-    if (item < 0) throw Error("Jump to File could not select the track.");
+    if (item < 0) throw Error("Jump To Song could not select the track.");
     SendMessageW(list, LB_SETITEMDATA, item, position);
     if (style & (LBS_MULTIPLESEL | LBS_EXTENDEDSEL)) {
         SendMessageW(list, LB_SETSEL, FALSE, -1);
@@ -338,11 +374,18 @@ HWND visibleDialog() {
     EnumThreadWindows(GetCurrentThreadId(), findFrame, reinterpret_cast<LPARAM>(&found));
     return found;
 }
+void focusQuery(HWND hwnd) {
+    SetActiveWindow(GetAncestor(hwnd, GA_ROOT));
+    HWND edit = GetDlgItem(hwnd, nativeQuery);
+    SetFocus(edit);
+    SendMessageW(edit, EM_SETSEL, 0, -1);
+}
+
 void bindDialog(HWND hwnd) {
     if (dialog) releaseDialog(true);
     auto servers = catalog->servers();
     if (servers.empty()) {
-        SetFocus(GetDlgItem(hwnd, nativeQuery));
+        focusQuery(hwnd);
         return;
     }
     dialog = std::make_unique<Dialog>();
@@ -363,6 +406,14 @@ void bindDialog(HWND hwnd) {
         view.source = CreateWindowExW(0, WC_BUTTONW, nullptr, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
             0,0,0,0, hwnd, reinterpret_cast<HMENU>(sourceId), module, nullptr);
     }
+    view.nativeSearchLabel = caption(view.label);
+    view.nativeTitle = caption(hwnd);
+    const HWND parent = GetAncestor(hwnd, GA_PARENT), frame = GetAncestor(hwnd, GA_ROOT);
+    if (classIs(parent, L"Winamp Gen") && caption(parent) == view.nativeTitle) view.embedFrame = parent;
+    if (classIs(frame, L"BaseWindow_RootWnd") && caption(frame) == view.nativeTitle &&
+        !IsChild(frame, library) && !IsChild(frame, player)) view.skinFrame = frame;
+    // Classic can cache the painted frame title. Shared skin containers also keep their own title.
+    if (frame != hwnd && !view.skinFrame) view.searchLabel = songSearchTitle;
     SetWindowTextW(view.source, view.scopeCaption.c_str());
     view.results = CreateWindowExW(0, WC_LISTVIEWW, L"Matching tracks", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
         LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | LVS_OWNERDATA | LVS_SHOWSELALWAYS,
@@ -371,7 +422,7 @@ void bindDialog(HWND hwnd) {
         throw Error("Could not attach server search to Jump to File.");
     if (view.label) {
         SetWindowSubclass(view.label, labelProc, jumpSubclass, 0);
-        SetWindowTextW(view.label, L"Search for text");
+        SetWindowTextW(view.label, view.searchLabel);
     }
     const auto font = SendMessageW(view.edit, WM_GETFONT, 0, 0);
     SendMessageW(view.results, WM_SETFONT, font, FALSE);
@@ -390,30 +441,35 @@ void bindDialog(HWND hwnd) {
     SetWindowSubclass(view.list, playlistListProc, jumpSubclass, 0);
     view.layout();
     view.fitResults();
+    view.setTitle(songSearchTitle);
+    if (const HWND jump = GetDlgItem(hwnd, jumpButton)) {
+        view.nativeJumpCaption = caption(jump);
+        SetWindowTextW(jump, L"&Jump To Song");
+    }
     // JTFE can restore its previous playlist query. Keep any new keystrokes
     // the listener entered while the host was opening the native window.
     if (!SendMessageW(view.edit, EM_GETMODIFY, 0, 0) && GetWindowTextLengthW(view.edit))
         SetWindowTextW(view.edit, L"");
     view.search = std::make_unique<JumpSearch>(catalog->databasePath(), hwnd, readyMessage);
     view.request();
-    SetFocus(view.edit);
-    SendMessageW(view.edit, EM_SETSEL, 0, -1);
+    focusQuery(hwnd);
 }
 void stopDiscovery() {
     if (discoveryTimer) KillTimer(nullptr, discoveryTimer);
     discoveryTimer = 0;
 }
+void openServerSearch(HWND hwnd) {
+    try { bindDialog(hwnd); }
+    catch (const std::exception& e) {
+        releaseDialog(true);
+        MessageBoxW(hwnd, wide(e.what()).c_str(), L"Tangerine Stream", MB_OK | MB_ICONERROR);
+    }
+}
 void discover() {
     HWND hwnd = visibleDialog();
     if (!hwnd && GetTickCount64() < deadline) return;
     stopDiscovery();
-    if (hwnd) {
-        try { bindDialog(hwnd); }
-        catch (const std::exception& e) {
-            releaseDialog(true);
-            MessageBoxW(hwnd, wide(e.what()).c_str(), L"Tangerine Stream", MB_OK | MB_ICONERROR);
-        }
-    }
+    if (hwnd) openServerSearch(hwnd);
 }
 
 bool acceptsText(HWND hwnd) {
@@ -422,6 +478,18 @@ bool acceptsText(HWND hwnd) {
     return !_wcsicmp(name, L"Edit") || !_wcsnicmp(name, L"RichEdit", 8) ||
         (!_wcsicmp(name, L"ComboBox") && (GetWindowLongPtrW(hwnd, GWL_STYLE) & 3) != CBS_DROPDOWNLIST);
 }
+
+bool playerShortcutWindow(HWND hwnd) {
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (root == GetAncestor(player, GA_ROOT)) return true;
+#ifdef IPC_FF_ISMAINWND
+    if (classIs(root, L"BaseWindow_RootWnd") &&
+        SendMessageW(player, WM_WA_IPC, reinterpret_cast<WPARAM>(root), IPC_FF_ISMAINWND)) return true;
+#endif
+    HWND playlist = reinterpret_cast<HWND>(SendMessageW(player, WM_WA_IPC, IPC_GETWND_PE, IPC_GETWND));
+    return playlist && root == GetAncestor(playlist, GA_ROOT);
+}
+
 LRESULT CALLBACK readLibraryKey(int code, WPARAM remove, LPARAM data) {
     if (code == HC_ACTION && remove == PM_REMOVE) {
         auto& msg = *reinterpret_cast<MSG*>(data);
@@ -431,7 +499,9 @@ LRESULT CALLBACK readLibraryKey(int code, WPARAM remove, LPARAM data) {
         }
         if (msg.message == WM_KEYDOWN && GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_MENU) >= 0 &&
             GetKeyState(VK_SHIFT) >= 0) {
-            if (msg.wParam == 'J' && (msg.hwnd == library || IsChild(library, msg.hwnd)) && !acceptsText(msg.hwnd)) {
+            if (msg.wParam == 'J' && !acceptsText(msg.hwnd) &&
+                !(dialog && (dialog->window == msg.hwnd || IsChild(dialog->window, msg.hwnd))) &&
+                (msg.hwnd == library || IsChild(library, msg.hwnd))) {
                 if (!(msg.lParam & (1L << 30)) && !discoveryTimer) {
                     const HWND open = visibleDialog();
                     if (open && dialog && open == dialog->window) {
@@ -441,15 +511,23 @@ LRESULT CALLBACK readLibraryKey(int code, WPARAM remove, LPARAM data) {
                             SetWindowTextW(dialog->source, dialog->scopeCaption.c_str());
                             dialog->request();
                         }
-                        SetActiveWindow(GetAncestor(open, GA_ROOT));
-                        SetFocus(dialog->edit);
-                        SendMessageW(dialog->edit, EM_SETSEL, 0, -1);
+                        focusQuery(open);
+                    } else if (open) {
+                        SetWindowTextW(GetDlgItem(open, nativeQuery), L"");
+                        openServerSearch(open);
                     } else {
                         deadline = GetTickCount64() + 2500;
                         discoveryTimer = SetTimer(nullptr, 0, 20, nullptr);
-                        if (!open) PostMessageW(player, WM_COMMAND, jumpCommand, 0);
+                        PostMessageW(player, WM_COMMAND, jumpCommand, 0);
                     }
                 }
+                msg.message = WM_NULL;
+            } else if (msg.wParam == 'J' && dialog && !acceptsText(msg.hwnd) &&
+                       msg.hwnd != dialog->window && !IsChild(dialog->window, msg.hwnd) &&
+                       playerShortcutWindow(msg.hwnd)) {
+                HWND open = dialog->window;
+                releaseDialog(true);
+                focusQuery(open);
                 msg.message = WM_NULL;
             } else if (dialog && (msg.hwnd == dialog->edit || msg.hwnd == dialog->results)) {
                 if (msg.wParam == VK_RETURN) {
@@ -479,7 +557,7 @@ void attachJumpToFile(HWND ml, HWND main, HINSTANCE instance, Store& store,
     locateTrack = position;
     readyMessage = RegisterWindowMessageW(L"Tangerine Stream Jump to File results");
     keyboardHook = SetWindowsHookExW(WH_GETMESSAGE, readLibraryKey, nullptr, GetWindowThreadProcessId(ml, nullptr));
-    if (!keyboardHook) throw Error("Could not attach the Media Library Jump to File shortcut.");
+    if (!keyboardHook) throw Error("Could not attach the Media Library Jump To Song shortcut.");
 }
 
 void detachJumpToFile() {
