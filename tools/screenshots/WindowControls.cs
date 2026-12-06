@@ -165,6 +165,9 @@ public sealed partial class CaptureWindows
                 item=Send(tree,0x110a,4,item);
             }
             return false;
+        } catch (ArgumentException) {
+            // A server update can replace a tree item between TVM_MAPHTREEITEMTOACCID and get_accName.
+            return false;
         } finally {Marshal.ReleaseComObject(acc);}
     }
     public bool SelectListItem(IntPtr list,string title) {

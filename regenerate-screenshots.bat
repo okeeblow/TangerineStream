@@ -30,13 +30,15 @@ foreach ($argument in ($env:TS_SHOT_ARGS -split '\s+' | Where-Object { $_ })) {
         'vs' {$compiler = 'vs'}
         'refresh-db' {$action = 'refresh'}
         'rebuild-db' {$action = 'refresh'}
+        'libraries' {$action = 'libraries'}
         'recovery' {$action = 'recovery'}
         'playback-test' {$action = 'playback'}
         '--no-pause' {}
-        default { Write-Error 'Usage: regenerate-screenshots.bat [WACUP] [msys2|vs] [rebuild-db|recovery] [--no-pause]' }
+        default { Write-Error 'Usage: regenerate-screenshots.bat [WACUP] [msys2|vs] [rebuild-db|recovery|libraries] [--no-pause]' }
     }
 }
-$build = Join-Path $root $(if ($compiler -eq 'vs') {'build-screenshots-vs-v143'} else {'build-screenshots-mingw32'})
+$buildRoot = if ($env:TANGERINE_BUILD_ROOT) {$env:TANGERINE_BUILD_ROOT} else {$root}
+$build = Join-Path $buildRoot $(if ($compiler -eq 'vs') {'build-screenshots-vs-v143'} else {'build-screenshots-mingw32'})
 $imposter = Join-Path $build 'imposter-navidrome.exe'
 if ($action -eq 'playback' -and !(Get-Process -Id $PID).Modules.Where({$_.ModuleName -eq 'SbieDll.dll'})) {
     throw 'Start the sandboxed WACUP playback test with test-players.bat.'
@@ -72,13 +74,35 @@ function Connect-DemoServer {
             $ui.ControlText($ui.Item($settings,1020)) -eq 'Demo Server' -and $ui.SelectListItem($servers,'Demo Server')} 'Demo Server in both fields')
         Save-Shot 'add-server' $ui.Root($settings) $ui.Item($settings,1021)
     }
-    $ui.SetText($ui.Item($settings,1020),'Music Library')
+    $ui.SetText($ui.Item($settings,1020),$serverRow)
     $ui.SetText($ui.Item($settings,1021),$api)
     $ui.SetText($ui.Item($settings,1022),$demoUser)
     $ui.SetText($ui.Item($settings,1023),$demoPassword)
     $ok = $ui.Item($settings,1)
     if ($ok -eq [IntPtr]::Zero) { $ok=$ui.Item($ui.Root($settings),1) }
     $ui.Post($ok,0xf5,0,0)
+}
+function Save-MultipleLibraries {
+    Connect-DemoServer
+    $frame=$ui.Root($tree)
+    $ui.Place($frame,32,32,1100,648)
+    foreach ($name in 'Music','Audiobooks','Lectures','Standup') {
+        [void](Wait-For {$ui.SelectTree($tree,($serverRow+'/'+$name))} "the $name library")
+        $item=$ui.Send($tree,0x110a,9,0)
+        [void]$ui.Send($tree,0x1102,1,$item) # TVM_EXPAND, TVE_COLLAPSE
+    }
+    Select-View 'Music/Albums'
+    $form=Wait-Library
+    Command $form 1101
+    Command $form 1602
+    Command $form 1504
+    $list=$ui.Item($form,1006)
+    [void](Wait-For {$ui.ControlText($ui.Item($form,1002)) -eq 'Music' -and
+        $ui.Send($list,0x1004,0,0) -eq $pose.albums} 'the Music album grid')
+    $covers=[string[]]$pose.albumWindows.playCount.titles
+    [void](Wait-For {$ui.CoversPainted($list,$covers,0,$false) -and $ui.FullCovers -eq $pose.albums} 'two complete rows of Music albums' 45)
+    $ui.EnqueueFile($main,(New-Intro 0))
+    Save-Shot 'classic-modern-multiple-libraries' $frame $tree
 }
 function Save-ClassicModernGallery {
     Save-Shot 'classic-modern-albums'
@@ -911,7 +935,7 @@ function Pose-Player($skin,$theme='') {
     $winamp3 = $theme -eq '+ Winamp 3.0'
     $visualizer=[IntPtr]::Zero
     $placements=@{}
-    $profile = Join-Path $run 'profile'
+    $profile = Join-Path $run $(if ($action -eq 'libraries') {'profile-libraries'} else {'profile'})
     [void][IO.Directory]::CreateDirectory((Join-Path $profile 'Plugins'))
     [IO.File]::WriteAllText((Join-Path $profile 'Plugins\gen_ml.ini'),"[gen_ml_config]"+$nl+'ldivpos=190'+$nl)
     $app = Join-Path $run 'WACUP'
@@ -939,7 +963,7 @@ show_art=0
     $main = [IntPtr]::Zero
     try {
         $main = Wait-For { Get-Top 'Winamp v1.x' } 'player window' 60
-        $serverRow = if ($expectCatalog) { 'Recovered music server' } else { 'Music Library' }
+        $serverRow = if ($action -eq 'libraries') {'Navidrome'} elseif ($expectCatalog) { 'Recovered music server' } else { 'Music Library' }
         $tree = Wait-For {
             foreach ($h in $ui.Windows([IntPtr]::Zero)) {
                 foreach ($child in $ui.Windows($h)) {
@@ -954,6 +978,7 @@ show_art=0
         } 'the player to initialize its volume' 45)
         if (![CaptureWindows]::IsWindowVisible($tree)) { $ui.Post($main,0x111,40379,0) }
         [void](Wait-For { [CaptureWindows]::IsWindowVisible($tree) } 'visible Media Library')
+        if ($action -eq 'libraries') {Save-MultipleLibraries; return}
         if ($action -eq 'playback') {
             Connect-DemoServer
             Set-DemoQueue 1 -queueOnly
@@ -1048,6 +1073,21 @@ show_art=0
         }
     }
 }
+function Invoke-LibraryExample {
+    $action='libraries'
+    Invoke-DemoServer $imposter $demo $run -MultipleLibraries -runScenario {
+        param($api,$token,$demoUser,$demoPassword)
+        $headers=@{'x-nd-authorization'='Bearer '+$token}
+        $pose=Invoke-RestMethod ($api+'/api/pose') -Headers $headers
+        $songs=Invoke-RestMethod ($api+'/api/song?_end=500') -Headers $headers
+        $song=$songs | Where-Object {$_.id -notin $pose.queue.id -and $_.duration -gt 120} | Select-Object -First 1
+        if (!$song) {throw 'The example needs its own playback track.'}
+        $pose.queue=@($song)
+        $shotOrder=@('classic-modern-multiple-libraries')
+        $seekPositions=@(73)
+        Pose-Player 'Winamp Classic Modern'
+    }
+}
 function Invoke-Capture {
     [void][CaptureWindows]::SetProcessDPIAware()
     if ($action -eq 'playback') { [void][CaptureWindows]::new(0,$env:TS_SHOT_WORKER) }
@@ -1117,6 +1157,7 @@ function Invoke-Capture {
     $env:APPDATA=Join-Path $run 'Roaming'
     $env:LOCALAPPDATA=Join-Path $run 'Local'
     $env:TEMP=$env:TMP=Join-Path $run 'Temp'
+    if ($action -eq 'libraries') {Invoke-LibraryExample; return}
     Invoke-DemoServer $imposter $demo $run {
         param($api,$token,$demoUser,$demoPassword)
         $pose = Invoke-RestMethod ($api+'/api/pose') -Headers @{'x-nd-authorization'='Bearer '+$token}
@@ -1150,6 +1191,7 @@ function Invoke-Capture {
         $expected=@('classic-modern-welcome')+$shotOrder
         if (Compare-Object $expected $captured) {throw 'The captured PNGs do not match the requested gallery.'}
     }
+    if ($action -eq 'capture') {Invoke-LibraryExample}
 }
 try {
     if ($action -eq 'refresh') {Invoke-Refresh} else {Invoke-Capture}

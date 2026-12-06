@@ -19,8 +19,9 @@ function Write-Login($process,$username,$password,[string[]]$fields=@()) {
     try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush() }
     finally { [Array]::Clear($bytes,0,$bytes.Length); $process.StandardInput.Close() }
 }
-function Invoke-DemoServer($imposter,$demo,$directory,[scriptblock]$runScenario,[switch]$IPv6) {
+function Invoke-DemoServer($imposter,$demo,$directory,[scriptblock]$runScenario,[switch]$IPv6,[switch]$MultipleLibraries) {
     $arguments='serve "'+$demo+'"'
+    if ($MultipleLibraries) {$arguments='serve-libraries "'+$demo+'"'}
     if ($IPv6) {$arguments+=' --ipv6'}
     $server = Start-PrivateProcess $imposter $arguments $directory $true $true
     try {
