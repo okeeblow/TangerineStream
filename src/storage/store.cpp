@@ -843,7 +843,9 @@ std::string Store::albumCover(Id server, const std::string& albumId) {
 }
 
 std::string artworkKey(const LibraryItem& item) {
-    if (!item.coverId.empty() && item.target.kind != BrowseKind::artistAlbums) return "cover:" + item.coverId;
+    // Older artist entries contain a representative album, even when a portrait was available.
+    if (item.target.kind == BrowseKind::artistAlbums) return "artist-photo:" + item.target.id + ":" + item.coverId;
+    if (!item.coverId.empty()) return "cover:" + item.coverId;
     return std::to_string(static_cast<int>(item.target.kind)) + ":" + item.target.id;
 }
 

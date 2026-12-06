@@ -91,7 +91,7 @@ std::string loadArtwork(Store& store, HttpClient& http, IWICImagingFactory* fact
         if (cached.cachedLongestEdgePx)
             store.recordCachedCoverEdge(server, item, cached.requestedMaxEdgePx, cached.cachedLongestEdgePx);
     }
-    if (!cached.canReuseFor(targetEdgePx) && !localLocation(item.target) && store.networkAvailable(server)) {
+    if (!cached.canReuseFor(targetEdgePx) && (!localLocation(item.target) || !item.coverId.empty()) && store.networkAvailable(server)) {
         try {
             auto data = http.connect(store.server(server))->cover(item, targetEdgePx);
             if (artworkExtension(data)) {
@@ -335,7 +335,7 @@ void ArtworkLoader::loadTrack(Id key, bool requested, IWICImagingFactory* factor
 void ArtworkLoader::refreshCover(const Request& request, IWICImagingFactory* factory) {
     const auto& item = request.item;
     const auto server = item.target.server;
-    if (localLocation(item.target) || !store_.networkAvailable(server)) return;
+    if ((localLocation(item.target) && item.coverId.empty()) || !store_.networkAvailable(server)) return;
     auto account = store_.server(server);
     auto claim = store_.claimCoverRecheck(account, item);
     if (!claim) return;
@@ -355,6 +355,7 @@ void ArtworkLoader::refreshCover(const Request& request, IWICImagingFactory* fac
         if (view_ && !stopping_) {
             ++coverRevision_;
             changedCovers_.emplace(server, key);
+            if (!request.artistTile.empty()) changedCovers_.emplace(server, request.artistTile);
             PostMessageW(view_, readyMessage, 0, 0);
         }
     }
@@ -366,6 +367,70 @@ void ArtworkLoader::refreshCover(const Request& request, IWICImagingFactory* fac
     if (active.key && active.key != request.track && active.server == server &&
         (artworkKey(songArtwork(active)) == key || artworkKey(albumArtwork(store_, active)) == key))
         stageCover(active, true);
+}
+
+void ArtworkLoader::loadArtist(const Request& request, IWICImagingFactory* factory, Thumbnail& thumbnail,
+                               std::vector<Request>& rechecks) {
+    const auto& artist = request.item;
+    const auto server = artist.target.server;
+    auto albums = store_.browseList(server, artist.target, {}).items;
+    auto bytesFor = [&](LibraryItem item) -> std::string {
+        item.target.server = server;
+        std::int64_t due = 0;
+        try {
+            auto bytes = loadArtwork(store_, http_, factory, services_, server, item, request.size, due);
+            if (!bytes.empty()) {
+                if (metadataCheckDue(due, nowMs())) {
+                    rechecks.push_back({request.generation, request.row, request.size, item, 0, thumbnail.cover.second});
+                    due = nowMs() + metadataRetryInterval.count();
+                }
+                thumbnail.nextCheckMs = std::min(thumbnail.nextCheckMs, due);
+            }
+            return bytes;
+        } catch (const Error&) { return {}; }
+    };
+    thumbnail.nextCheckMs = nowMs() + metadataRecheckInterval.count();
+    if (!artist.coverId.empty() && std::none_of(albums.begin(), albums.end(), [&](const LibraryItem& album) {
+            return album.coverId == artist.coverId;
+        })) {
+        auto bytes = bytesFor(artist);
+        thumbnail.pixels = decode(factory, bytes, request.size);
+        if (!thumbnail.pixels.empty()) return;
+    }
+    if (albums.empty() && !localLocation(artist.target) && store_.networkAvailable(server))
+        albums = http_.connect(store_.server(server))->browse(artist.target, {}, 0).items;
+    const int edge = request.size;
+    const int gutter = std::max(2, edge / 40);
+    const int sleeve = std::max(1, (edge - 3 * gutter) / 2);
+    std::set<std::string> seen;
+    std::vector<std::vector<std::uint32_t>> covers;
+    std::string firstCover;
+    for (const auto& album : albums) {
+        if (album.target.kind != BrowseKind::albumTracks || !seen.insert(artworkKey(album)).second) continue;
+        auto bytes = bytesFor(album);
+        auto pixels = decode(factory, bytes, sleeve);
+        if (pixels.empty() || std::find(covers.begin(), covers.end(), pixels) != covers.end()) continue;
+        if (covers.empty()) firstCover = std::move(bytes);
+        covers.push_back(std::move(pixels));
+        if (covers.size() == 4) break;
+    }
+    if (covers.empty()) return;
+    if (covers.size() == 1) {
+        thumbnail.pixels = decode(factory, firstCover, edge);
+        return;
+    }
+    thumbnail.pixels.resize(edge * edge);
+    const int rows = covers.size() == 2 ? 1 : 2;
+    const int top = (edge - rows * sleeve - (rows - 1) * gutter) / 2;
+    for (int i = 0; i < static_cast<int>(covers.size()); ++i) {
+        const bool centered = i == 2 && covers.size() == 3;
+        const int left = centered ? (edge - sleeve) / 2 :
+            (edge - 2 * sleeve - gutter) / 2 + (i % 2) * (sleeve + gutter);
+        const int y = top + (i / 2) * (sleeve + gutter);
+        for (int row = 0; row < sleeve; ++row)
+            std::copy_n(covers[i].data() + row * sleeve, sleeve,
+                        thumbnail.pixels.data() + (y + row) * edge + left);
+    }
 }
 
 bool ArtworkLoader::workAvailable() const {
@@ -426,8 +491,11 @@ void ArtworkLoader::load() {
             const Id server = request.item.target.server;
             Thumbnail thumbnail{request.row, {}, {server, artworkKey(request.item)}};
             bool hasData = false;
+            std::vector<Request> artistRechecks;
             try {
-                if (factory) {
+                if (factory && request.item.target.kind == BrowseKind::artistAlbums)
+                    loadArtist(request, factory.Get(), thumbnail, artistRechecks);
+                else if (factory) {
                     auto bytes = loadArtwork(store_, http_, factory.Get(), services_, server, request.item, request.size, thumbnail.nextCheckMs);
                     hasData = !bytes.empty();
                     thumbnail.pixels = decode(factory.Get(), bytes, request.size);
@@ -444,6 +512,8 @@ void ArtworkLoader::load() {
                     else requests_.push_back(std::move(request));
                     ready_.notify_one();
                 } else {
+                    if (visibleRows_.count(request.row))
+                        for (auto& check : artistRechecks) rechecks_.push_back(std::move(check));
                     const auto now = nowMs();
                     if (hasData && visibleRows_.count(request.row) && metadataCheckDue(thumbnail.nextCheckMs, now)) {
                         rechecks_.push_back(std::move(request));

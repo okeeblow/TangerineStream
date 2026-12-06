@@ -50,6 +50,7 @@ private:
         int size;
         LibraryItem item;
         Id track = 0;
+        std::string artistTile{};
     };
 
     Store& store_;
@@ -78,6 +79,8 @@ private:
 
     void load();
     bool workAvailable() const;
+    void loadArtist(const Request& request, IWICImagingFactory* factory, Thumbnail& thumbnail,
+                    std::vector<Request>& rechecks);
     void loadTrack(Id key, bool requested, IWICImagingFactory* factory);
     void refreshCover(const Request& request, IWICImagingFactory* factory);
     void notifyPlayer(UINT message, Id key);

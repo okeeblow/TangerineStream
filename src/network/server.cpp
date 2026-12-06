@@ -614,7 +614,7 @@ public:
 
     std::string cover(const LibraryItem& item, int size) override {
         auto id = item.coverId;
-        if (!usableId(id) || item.target.kind == BrowseKind::artistAlbums) {
+        if (!usableId(id)) {
             auto representative = representativeCover(item.target);
             if (!representative.empty()) id = std::move(representative);
         }
@@ -624,7 +624,11 @@ public:
         auto mime = response.header(WINHTTP_QUERY_CONTENT_TYPE);
         if (!mime.empty() && mime.compare(0, 6, "image/") != 0 &&
             mime.compare(0, 24, "application/octet-stream") != 0) return {};
-        return response.text(8 * MiB);
+        auto data = response.text(8 * MiB);
+        // Navidrome serves its bundled placeholder with HTTP 200 at every requested size.
+        if (item.target.kind == BrowseKind::artistAlbums && data.size() == 546 &&
+            md5(data) == "fcec14e686ad5159a8ed7c51936116d7") return {};
+        return data;
     }
 
     Lyrics lyrics(const Track& track) override {
@@ -863,10 +867,6 @@ private:
         case BrowseKind::genreAlbums:
             response = api("getAlbumList2", {{"type", "byGenre"}, {"genre", location.id}, {"size", "5"}});
             entries = response.at("albumList2").at("album");
-            break;
-        case BrowseKind::artistAlbums:
-            response = api("getArtist", {{"id", location.id}});
-            entries = response.at("artist").at("album");
             break;
         case BrowseKind::playlistTracks:
             response = api("getPlaylist", {{"id", location.id}});
