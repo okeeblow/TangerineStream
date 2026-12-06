@@ -9,7 +9,7 @@ using namespace tangerine;
 const char metadataSongs[] = R"json([
     {"albumId":"metadata","id":"early","year":"2000\\\\2000-05-09","title":"  ","path":"Music/CD2/07 - Blue Monday.flac","artist":"New Order","album":"Singles"},
     {"albumId":"metadata","album":"Singles","artists":[{"name":"AC/DC"}],"id":"later","year":2000,"tags":{"year":["2000","2000-10-03"]},"title":"Tagged title","path":"Music\\Disc 02\\Different name.flac","discNumber":"1/3"},
-    {"albumId":"metadata","album":"Singles","id":"reissue","title":"Remix (feat. Guest Singer)","artist":"Earth, Wind & Fire","artists":[{"name":"Different spelling"}],"year":"1998\\\\2021","path":"Music\\disc 03\\Bizarre.Love.Triangle.flac","track":"2-6"},
+    {"albumId":"metadata","album":"Singles","id":"reissue","title":"Remix (feat. Guest Singer)","artist":"Earth, Wind & Fire","artists":[{"name":"Different spelling"}],"year":2021,"tags":{"year":["1998\\\\2021"]},"date":"2021-04-08","path":"Music\\disc 03\\Bizarre.Love.Triangle.flac","track":"2-6"},
     {"albumId":"metadata","album":"Singles","id":"unknown","displayArtist":"AC/DC feat. Guest Singer","artist":"AC/DC","artists":[{"name":"AC/DC"},{"name":"Guest Singer"}],"year":"spring","track":106,"path":"Music/CD2 Mix/106.flac"}
 ])json";
 
@@ -107,7 +107,8 @@ void checkMusicTags(HttpClient& http, Server account) {
                 "Title or disc fallback overwrote a tag or misread a path");
         require(page.tracks.size()==4 && browseField(page.tracks[0],"year")=="2000-05-09" &&
                 page.tracks[1].year==2000 && browseField(page.tracks[1],"year")=="2000-10-03" &&
-                browseField(page.tracks[2],"year")=="1998 / 2021","Server Year tags lost precision");
+                browseField(page.tracks[2],"year")=="1998 / 2021-04-08" && browseField(page.tracks[3],"year")=="spring",
+                "Server Year tags lost precision");
         cache.rememberPage(account.id,album,true,0,page);
     }
     Store cache(directory);
