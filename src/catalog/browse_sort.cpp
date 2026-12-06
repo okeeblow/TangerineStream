@@ -1,4 +1,5 @@
 #include "catalog/browse_sort.hpp"
+#include "catalog/year_tag.hpp"
 #include <windows.h>
 #include <date/date.h>
 #include <sstream>
@@ -64,7 +65,7 @@ std::string field(const Track& t, std::string_view key) {
     }
     if (key == "genre") return t.genre;
     if (key == "year") return tag(t.metadata.tags, key, number(t.year));
-    if (key == "releaseYear") return tag(t.metadata.tags, key, number(t.year));
+    if (key == "releaseYear") return tag(t.metadata.tags, key, tag(t.metadata.tags, "year", number(t.year)));
     if (key == "duration_seconds") return number(t.duration);
     if (key == "sortName") return tag(t.metadata.tags, key, t.title);
     return tag(t.metadata.tags, key);
@@ -106,6 +107,7 @@ std::vector<size_t> indicesFor(const std::vector<T>& rows, const SortChoice& cho
         std::vector<Entry> entries;
         entries.reserve(count);
         const bool date = key == "created" || key == "played" || key == "starred" || key == "updated";
+        const bool yearTag = key == "year" || key == "releaseYear";
         for (size_t i = 0; i < count; ++i) {
             const auto& row = rowAt(i);
             auto value = field(row, key);
@@ -116,7 +118,11 @@ std::vector<size_t> indicesFor(const std::vector<T>& rows, const SortChoice& cho
             double decimal = 0;
             if (key == "rating_fraction") decimal = row.metadata.ratingFraction.value_or(0);
             else if (key == "bpm") std::from_chars(value.data(), value.data() + value.size(), decimal);
-            else if (choice.numeric) std::from_chars(value.data(), value.data() + value.size(), n);
+            else if (yearTag) {
+                const auto dates = yearTagDates(value);
+                value.clear();
+                for (const auto& part : dates) { value += part; value += '\x1f'; }
+            } else if (choice.numeric) std::from_chars(value.data(), value.data() + value.size(), n);
             if (date) {
                 if (auto parsed = catalogTimestamp(value)) n = *parsed;
                 else value.clear();
@@ -128,7 +134,8 @@ std::vector<size_t> indicesFor(const std::vector<T>& rows, const SortChoice& cho
             const auto& b = entries[right];
             if (a.value.empty() != b.value.empty()) return b.value.empty();
             if (a.decimal != b.decimal) return descending ? a.decimal > b.decimal : a.decimal < b.decimal;
-            int order = choice.numeric || date ? (a.number > b.number) - (a.number < b.number)
+            int order = yearTag ? a.value.compare(b.value) :
+                        choice.numeric || date ? (a.number > b.number) - (a.number < b.number)
                                                : collate(a.value, b.value);
             if (order) return descending ? order > 0 : order < 0;
             if constexpr (std::is_same_v<T, Track>) {

@@ -1,4 +1,5 @@
 #include "library/library_view.hpp"
+#include "catalog/year_tag.hpp"
 #include <windows.h>
 #include <algorithm>
 #include <charconv>
@@ -60,8 +61,16 @@ struct PresetFilter {
     }
     bool includes(const Track& t) const {
         if (key.empty()) return true;
-        if (decade) return t.year >= decade && t.year < decade + 10;
-        if (key == "thisYear") return t.year == year;
+        if (decade || key == "thisYear") {
+            const int first = decade ? decade : year;
+            const int last = decade ? first + 9 : first;
+            for (const auto& date : yearTagDates(browseField(t, "year"))) {
+                int value = 0;
+                std::from_chars(date.data(), date.data() + 4, value);
+                if (value >= first && value <= last) return true;
+            }
+            return false;
+        }
         if (key == "missing") return t.title.empty() || t.album.empty() || t.artist.empty();
         if (key == "rock" || key == "classical") return matches(t.genre, key == "rock" ? L"rock" : L"classical");
         if (!cutoff.empty()) {
@@ -284,6 +293,7 @@ ViewProjection projectRows(const BrowsePage& source, bool songs, const ViewOptio
     PresetFilter preset(options.musicPreset);
     if (options.mode == ViewMode::list) out.matches.reserve(size);
     std::array<std::map<std::wstring, FilterSummary, NaturalOrder>, 3> groups;
+    std::array<FilterSummary, 3> totals;
     using AlbumKey = std::tuple<Id, std::string, std::string, std::string>;
     std::map<AlbumKey, size_t> albums;
     for (size_t pos = 0; pos < size; ++pos) {
@@ -316,17 +326,29 @@ ViewProjection projectRows(const BrowsePage& source, bool songs, const ViewOptio
         bool match = true;
         for (size_t i = 0; match && i < options.filters.size(); ++i) {
             const auto& key = options.filters[i];
-            auto value = formatCell(key, field(key));
-            auto [it, fresh] = groups[i].try_emplace(std::move(value));
-            auto& g = it->second;
-            auto y = field("year");
-            if (fresh) { g.value = it->first; g.year = std::move(y); }
-            else if (y != g.year) g.year.clear();
-            ++g.items;
-            int count = songs ? 1 : source.items[row].songCount;
-            g.songs = count < 0 || g.songs < 0 ? -1 : g.songs + count;
-            g.seconds += songs ? source.tracks[row].duration : source.items[row].duration;
-            match = selection[i].empty() || selection[i].count(it->first);
+            const auto years = field("year");
+            auto countRow = [&](FilterSummary& group) {
+                ++group.items;
+                const int count = songs ? 1 : source.items[row].songCount;
+                group.songs = count < 0 || group.songs < 0 ? -1 : group.songs + count;
+                group.seconds += songs ? source.tracks[row].duration : source.items[row].duration;
+            };
+            countRow(totals[i]);
+            match = selection[i].empty();
+            auto addValue = [&](std::wstring value) {
+                auto [it, fresh] = groups[i].try_emplace(std::move(value));
+                auto& group = it->second;
+                if (fresh) { group.value = it->first; group.year = years; }
+                else if (years != group.year) group.year.clear();
+                countRow(group);
+                if (selection[i].count(it->first)) match = true;
+            };
+            if (key == "year") {
+                std::set<std::string> distinct;
+                for (const auto& date : yearTagDates(years)) distinct.insert(date.substr(0, 4));
+                if (distinct.empty()) addValue(wide(years));
+                for (const auto& year : distinct) addValue(wide(year));
+            } else addValue(formatCell(key, field(key)));
         }
         if (match) out.matches.push_back(row);
     }
@@ -338,13 +360,8 @@ ViewProjection projectRows(const BrowsePage& source, bool songs, const ViewOptio
     }
     for (size_t i = 0; i < groups.size(); ++i) {
         auto& list = out.groups[i];
-        FilterSummary all;
+        auto& all = totals[i];
         all.value = L"All (" + std::to_wstring(groups[i].size()) + L")";
-        for (auto& entry : groups[i]) {
-            all.items += entry.second.items;
-            all.songs = all.songs < 0 || entry.second.songs < 0 ? -1 : all.songs + entry.second.songs;
-            all.seconds += entry.second.seconds;
-        }
         list.push_back(std::move(all));
         for (auto& entry : groups[i]) list.push_back(std::move(entry.second));
     }

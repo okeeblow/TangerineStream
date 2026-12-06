@@ -1,4 +1,5 @@
 #include "network/server.hpp"
+#include "catalog/year_tag.hpp"
 #include "network/event_stream.hpp"
 #include "tangerine_product.h"
 
@@ -263,8 +264,31 @@ MediaMetadata mediaMetadata(const Json& node) {
     field("artist", {"artist"});
     field("albumArtist", {"albumArtist"});
     field("genre", {"genre"});
-    field("year", {"year", "maxYear"});
+    // Prefer the date text the server retained. Native Navidrome can also send a
+    // numeric year alongside a full date or mapped multi-value Date/Year tag.
+    auto dateText = [&](const Json& field) {
+        std::string result = value(field);
+        for (Json entry : field.array()) {
+            auto part = value(entry);
+            if (part.empty()) continue;
+            if (!result.empty()) result += " / ";
+            result += part;
+        }
+        return result;
+    };
+    auto year = dateText(node.at("year"));
+    const auto mapped = node.at("tags");
+    for (const Json source : {mapped.at("year"), mapped.at("date"), node.at("date")}) {
+        auto date = dateText(source);
+        if (date.empty() || date == year || yearTagDates(date).empty()) continue;
+        if (year.empty() || year == "0" || (year.size() == 4 && firstTagYear(date) == firstTagYear(year))) {
+            year = std::move(date);
+        }
+    }
+    if (year.empty() || year == "0") year = dateText(node.at("maxYear"));
+    if (!year.empty() && year != "0") tags.emplace("year", displayYearTag(year));
     field("releaseYear", {"releaseYear"});
+    if (auto it = tags.find("releaseYear"); it != tags.end()) it->second = displayYearTag(it->second);
     if (!tags.count("releaseYear")) {
         auto year = value(node.at("releaseDate").at("year"));
         if (!year.empty()) tags.emplace("releaseYear", year);
@@ -364,8 +388,8 @@ void appendTrack(std::vector<Track>& result, Id server, const Json& item) {
     }
     track.genre = item.at("genre").string();
     readTrackPosition(track, item);
-    track.year = item.at("year").seconds();
     track.metadata = mediaMetadata(item);
+    if (auto it = track.metadata.tags.find("year"); it != track.metadata.tags.end()) track.year = firstTagYear(it->second);
     result.push_back(std::move(track));
 }
 
@@ -1263,6 +1287,8 @@ static SortTags decodeTags(const std::string& text, std::optional<double>* ratin
                 if (fraction && *fraction >= 0 && *fraction <= 1) *rating = fraction;
             } else if (rating && field.key == "bpm") {
                 readTempo(tags, value);
+            } else if (rating && (field.key == "year" || field.key == "releaseYear")) {
+                tags.insert_or_assign(std::string(field.key), displayYearTag(value.string()));
             } else tags.insert_or_assign(std::string(field.key), value.string());
         }
     return tags;
