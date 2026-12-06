@@ -704,7 +704,9 @@ BrowsePage readPage(Prepare prepare, Id server, const BrowseLocation& location, 
                                    " OR ts_contains(album,:needle))";
         if (playlist) sql += " ORDER BY slot";
         else if (kind == BrowseKind::albumTracks)
-            sql += " ORDER BY max(1,disc_number),(track_number<=0),track_number,title COLLATE NOCASE,key";
+            sql += " ORDER BY max(1,disc_number),(track_number<=0),"
+                   "coalesce(substr(json_extract(nullif(sort_tags,''),'$.vinylPosition'),1,1),'') COLLATE NOCASE,"
+                   "track_number,title COLLATE NOCASE,key";
         else sql += " ORDER BY artist COLLATE NOCASE,album COLLATE NOCASE,title COLLATE NOCASE,key";
         sql += " LIMIT ? OFFSET ?";
         auto entries = prepare(sql.c_str());

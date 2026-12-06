@@ -33,7 +33,7 @@ std::optional<std::string> trackMetadata(Store& store, ArtworkLoader& artwork,
         auto year = browseField(track, "year");
         if (!year.empty()) return year;
     }
-    if (is(L"track") && track.trackNumber) return std::to_string(track.trackNumber);
+    if (is(L"track") && track.trackNumber) return browseField(track, "track");
     if ((is(L"disc") || is(L"discnumber")) && track.discNumber) return std::to_string(track.discNumber);
     if (is(L"length") && track.duration) return std::to_string(Id(track.duration) * 1000);
     if (is(L"length_seconds") && track.duration) return std::to_string(track.duration);
