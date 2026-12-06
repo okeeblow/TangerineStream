@@ -93,12 +93,12 @@ void ReportColumns::measure(HWND list, const Columns& fields, int rowCount, cons
     }
 }
 
-ReportColumns::Order ReportColumns::columnOrder(const ReportContext& context) const {
+ReportColumns::Order ReportColumns::columnOrder(const ReportContext& context, bool allFields) const {
     Order order;
     if (!context.summaryField.empty()) {
         if (context.summaryField == "album") order.metadata.push_back("year");
         order.metadata.push_back("songCount");
-        if (distinctCounts) order.metadata.push_back("items");
+        if (allFields || distinctCounts) order.metadata.push_back("items");
         order.metadata.push_back("duration_seconds");
         return order;
     }
@@ -107,6 +107,7 @@ ReportColumns::Order ReportColumns::columnOrder(const ReportContext& context) co
     order.albumSequence = context.kind == BrowseKind::albumTracks && !varying.count("album");
     const bool duplicateCredits = !distinctCredits && contentWidth.count("artist") && contentWidth.count("albumArtist");
     auto useful = [&](const std::string& key) {
+        if (allFields) return true;
         if (key == "disc") return includeDisc;
         if (!contentWidth.count(key)) return false;
         if (key == "album" && order.albumSequence) return false;
@@ -126,7 +127,7 @@ ReportColumns::Order ReportColumns::columnOrder(const ReportContext& context) co
         if (useful(key)) keys.push_back(key);
     };
     if (songs) {
-        add(order.identity, contentWidth.count("artist") ? "artist" : "albumArtist");
+        add(order.identity, allFields || contentWidth.count("artist") ? "artist" : "albumArtist");
         add(order.identity, order.albumSequence ? "track" : "album");
         add(order.identity, "disc");
     } else {
@@ -148,6 +149,21 @@ ReportColumns::Order ReportColumns::columnOrder(const ReportContext& context) co
     return order;
 }
 
+std::vector<std::string> ReportColumns::defaultPriority(const Columns& fields, const ReportContext& context) const {
+    const auto order = columnOrder(context, true);
+    std::vector<std::string> keys{fields.front().key};
+    for (const auto* group : {&order.identity, &order.metadata})
+        for (const auto& key : *group)
+            if (findColumn(fields, key) && std::find(keys.begin(), keys.end(), key) == keys.end()) keys.push_back(key);
+    for (const auto& field : fields)
+        if (std::find(keys.begin(), keys.end(), field.key) == keys.end()) keys.emplace_back(field.key);
+    return keys;
+}
+
+std::vector<std::string> ReportColumns::defaultVisible(const Columns& fields, const ReportContext& context) const {
+    return headerWidth.empty() ? std::vector<std::string>{fields.front().key} : layout(fields, {}, {}, context).keys;
+}
+
 void ReportColumns::fit(HWND list, const Columns& fields, const std::vector<std::string>& configured,
                         const ColumnPolicy& policy, int rowCount, const ReportContext& context, const Cell& cell) {
     if (fields.empty()) return;
@@ -156,13 +172,6 @@ void ReportColumns::fit(HWND list, const Columns& fields, const std::vector<std:
     GetWindowRect(list, &outer);
     // Reserve the scrollbar before the native control updates its scroll range.
     const int width = std::max(0L, outer.right - outer.left - systemMetricForDpi(SM_CXVSCROLL, dpi) - 2);
-    const std::string title = fields.front().key;
-    auto preferred = [&](const std::string& key) {
-        if (auto custom = manualWidth.find(key); custom != manualWidth.end()) return custom->second;
-        auto value = contentWidth.find(key);
-        const int fallback = key == title ? MulDiv(140, dpi, 96) : 0;
-        return std::max(headerWidth.at(key), value == contentWidth.end() ? fallback : value->second);
-    };
     // Keep widths set by dragging a native header divider for the life of the table.
     for (int i = 0; i < static_cast<int>(visible.size()); ++i) {
         auto previous = appliedWidth.find(visible[i]);
@@ -170,11 +179,36 @@ void ReportColumns::fit(HWND list, const Columns& fields, const std::vector<std:
         if (previous != appliedWidth.end() && previous->second != actual && actual > 0)
             manualWidth[visible[i]] = actual;
     }
+    viewportWidth = width;
+    auto plan = layout(fields, configured, policy, context);
+    if (plan.keys != visible) {
+        visible = std::move(plan.keys);
+        setListHeader(list, fields, visible);
+    }
+    for (int i = 0; i < static_cast<int>(visible.size()); ++i) {
+        const auto& key = visible[i];
+        const int pixels = plan.widths.at(key);
+        if (ListView_GetColumnWidth(list, i) != pixels) ListView_SetColumnWidth(list, i, pixels);
+        appliedWidth[key] = pixels;
+    }
+}
+
+ReportColumns::Layout ReportColumns::layout(const Columns& fields, const std::vector<std::string>& configured,
+                                            const ColumnPolicy& policy, const ReportContext& context) const {
+    const int width = viewportWidth;
+    const std::string title = fields.front().key;
+    auto preferred = [&](const std::string& key) {
+        if (auto custom = manualWidth.find(key); custom != manualWidth.end()) return custom->second;
+        auto value = contentWidth.find(key);
+        const int fallback = key == title ? MulDiv(140, dpi, 96) : 0;
+        return std::max(headerWidth.at(key), value == contentWidth.end() ? fallback : value->second);
+    };
     auto contains = [](const auto& keys, const auto& key) {
         return std::find(keys.begin(), keys.end(), key) != keys.end();
     };
-    std::vector<std::string> next;
-    std::map<std::string, int> widths;
+    Layout plan;
+    auto& next = plan.keys;
+    auto& widths = plan.widths;
     if (!policy.automatic) {
         next = configured.empty() ? std::vector<std::string>{title} : configured;
         int others = 0;
@@ -206,7 +240,14 @@ void ReportColumns::fit(HWND list, const Columns& fields, const std::vector<std:
         reserve(title, true, true);
         for (const auto& key : policy.pinned) reserve(key, false, true);
 
-        const auto order = columnOrder(context);
+        auto order = columnOrder(context);
+        if (!policy.priority.empty()) {
+            std::vector<std::string> ranked;
+            for (const auto& key : policy.priority)
+                if (key == title || contains(order.identity, key) || contains(order.metadata, key)) ranked.push_back(key);
+            order.identity.clear();
+            order.metadata = std::move(ranked);
+        }
         bool fits = true;
         for (const auto& key : order.identity) {
             fits = reserve(key, key != "track" && key != "disc");
@@ -236,7 +277,7 @@ void ReportColumns::fit(HWND list, const Columns& fields, const std::vector<std:
             return true;
         };
         if (fits) fits = reserve(order.sortField, true);
-        growText();
+        if (policy.priority.empty()) growText();
         if (fits) for (const auto& key : order.metadata) {
             if (key == title) growText();
             else if (!admit(key)) break;
@@ -247,25 +288,18 @@ void ReportColumns::fit(HWND list, const Columns& fields, const std::vector<std:
         auto append = [&](const std::string& key) {
             if (widths.count(key) && !contains(next, key)) next.push_back(key);
         };
-        if (order.albumSequence) {
+        if (order.albumSequence && policy.priority.empty()) {
             append("disc");
             append("track");
         }
-        append(title);
+        if (policy.priority.empty()) append(title);
+        for (const auto& key : policy.priority) append(key);
         for (const auto& key : policy.pinned) append(key);
         for (const auto& key : order.identity) append(key);
         for (const auto& key : order.metadata) append(key);
         append(order.sortField);
+        append(title);
     }
-    if (next != visible) {
-        visible = next;
-        setListHeader(list, fields, visible);
-    }
-    for (int i = 0; i < static_cast<int>(visible.size()); ++i) {
-        const auto& key = visible[i];
-        const int pixels = widths.at(key);
-        if (ListView_GetColumnWidth(list, i) != pixels) ListView_SetColumnWidth(list, i, pixels);
-        appliedWidth[key] = pixels;
-    }
+    return plan;
 }
 }

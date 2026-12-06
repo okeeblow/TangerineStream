@@ -1764,6 +1764,7 @@ private:
     std::array<ReportColumns, 5> reports;
     bool serverHasDiscNumbers = false;
     std::string reportKey(int pane) const;
+    ReportContext reportContext(int pane) const;
     std::vector<std::string>& configuredColumns(int pane);
     Columns reportFields(int pane) const;
     void chooseColumns(int pane, POINT point);
@@ -3353,6 +3354,18 @@ void View::setCoverSize(int size) {
 void View::configureView(int id) {
     ViewEditorHost host{plugin.hDllInstance, skinWindow};
     auto next = options;
+    auto editColumns = [&](int pane, const std::wstring& caption, const Columns& fields,
+                           const std::vector<std::string>& defaults, std::vector<std::string>& stored) {
+        auto& policy = next.columnPolicies[reportKey(pane)];
+        if (!policy.automatic || (id == IDC_COVER_COLUMNS && showTiles()))
+            return editLibraryColumns(host, hwnd, caption, fields, defaults, stored);
+
+        const auto context = reportContext(pane);
+        auto priority = reports[pane].defaultPriority(fields, context);
+        auto visible = reports[pane].visible;
+        auto defaultChecks = reports[pane].defaultVisible(fields, context);
+        return editLibraryColumns(host, hwnd, caption, fields, priority, visible, &policy, defaultChecks);
+    };
     int size = preferredCoverSize;
     if (id >= IDC_ALBUM_AUTO && id <= IDC_ALBUM_UNDO) {
         if (location.kind != BrowseKind::albums) return;
@@ -3383,20 +3396,19 @@ void View::configureView(int id) {
     } else if (id == IDC_EDIT_COLUMNS || id == IDC_COVER_COLUMNS) {
         bool songs = showTracks() || (hasPreview() && id == IDC_EDIT_COLUMNS);
         auto kind = songs ? BrowseKind::tracks : groupedAlbums() ? BrowseKind::albums : location.kind;
-        if (!editLibraryColumns(host, hwnd, id == IDC_COVER_COLUMNS ? L"Edit Album Art Columns" :
+        const int pane = hasPreview() && id == IDC_EDIT_COLUMNS ? 1 : 0;
+        if (!editColumns(pane, id == IDC_COVER_COLUMNS ? L"Edit Album Art Columns" :
             hasPreview() || filtered() ? L"Edit Results Columns" : L"Edit View Columns",
             viewFields(kind), songs ? defaultTrackColumns(location.kind, options.mode) : defaultColumns(kind),
             songs ? next.trackColumns : next.itemColumns)) return;
-        next.columnPolicies[songs ? "tracks" : "items"].automatic = false;
     } else if (id >= IDC_EDIT_FILTER_FIRST && id < IDC_EDIT_FILTER_FIRST + 3) {
         size_t pane = id - IDC_EDIT_FILTER_FIRST;
         if (pane >= next.filters.size()) return;
         auto fields = filterFields(location.kind);
         const auto& key = next.filters[pane];
         auto label = findColumn(fields, key)->label;
-        if (!editLibraryColumns(host, hwnd, std::wstring(L"Edit ") + label + L" Filter Columns",
+        if (!editColumns(2 + pane, std::wstring(L"Edit ") + label + L" Filter Columns",
                 summaryFields(label), defaultSummaryColumns(key), next.filterColumns[key])) return;
-        next.columnPolicies["filter." + key].automatic = false;
     } else switch (id) {
     case IDC_SIMPLE: next.mode = ViewMode::list; break;
     case IDC_COVERS: next.mode = ViewMode::covers; next.albumArt = true; break;
@@ -3897,6 +3909,24 @@ void View::layoutPanes(int dividerPosition, bool dragging) {
     scheduleArtwork();
 }
 
+ReportContext View::reportContext(int pane) const {
+    ReportContext context{};
+    context.serverHasDiscNumbers = serverHasDiscNumbers;
+    context.kind = groupedAlbums() ? BrowseKind::albums : sourceKind();
+    if (pane >= 2) context.summaryField = options.filters[pane - 2];
+    else {
+        if (pane == 1) {
+            const bool mixed = location.kind == BrowseKind::playlists || location.kind == BrowseKind::favorites;
+            context.kind = mixed ? BrowseKind::tracks : BrowseKind::albumTracks;
+        }
+        if (pane == 0 && filtered()) context.groupFields = options.filters;
+        if (location.kind == BrowseKind::artistAlbums) context.artist = wide(location.title);
+        if (location.kind == BrowseKind::genreAlbums) context.genre = wide(location.title);
+        context.sortField = pane == 1 ? previewSort().key : order.key;
+    }
+    return context;
+}
+
 std::string View::reportKey(int pane) const {
     if (pane >= 2) return "filter." + options.filters.at(pane - 2);
     return pane == 1 || showTracks() ? "tracks" : "items";
@@ -3927,6 +3957,67 @@ bool View::headerMenu(HWND target, POINT point) {
     }
     return false;
 }
+
+HBITMAP automaticColumnCheck(HWND window) {
+    const auto dpi = windowDpi(window);
+    const int width = systemMetricForDpi(SM_CXMENUCHECK, dpi), height = systemMetricForDpi(SM_CYMENUCHECK, dpi);
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    auto bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!bitmap) return nullptr;
+    auto dc = CreateCompatibleDC(nullptr);
+    const auto prior = SelectObject(dc, bitmap);
+    RECT bounds{0, 0, width, height};
+    DrawFrameControl(dc, &bounds, DFC_MENU, DFCS_MENUCHECK);
+    GdiFlush();
+    auto pixels = static_cast<DWORD*>(bits);
+    for (int i = 0; i < width * height; ++i)
+        pixels[i] = (pixels[i] & 0xffffff) == 0 ? 0xff909090 : 0;
+    SelectObject(dc, prior);
+    DeleteDC(dc);
+    return bitmap;
+}
+
+thread_local HMENU columnMenuBeingDrawn = nullptr;
+
+// WACUP paints its own checkmark even when the menu item supplies a bitmap.
+// Dim its finished glyph so the skin retains its shape and selection colors.
+LRESULT CALLBACK muteAutomaticCheck(int code, WPARAM w, LPARAM l) {
+    if (code == HC_ACTION) {
+        const auto& message = *reinterpret_cast<const CWPRETSTRUCT*>(l);
+        if (message.message == WM_DRAWITEM) {
+            const auto& item = *reinterpret_cast<const DRAWITEMSTRUCT*>(message.lParam);
+            MENUITEMINFOW field{};
+            field.cbSize = sizeof(field);
+            field.fMask = MIIM_CHECKMARKS;
+            if (item.CtlType == ODT_MENU && reinterpret_cast<HMENU>(item.hwndItem) == columnMenuBeingDrawn &&
+                !(item.itemState & ODS_DISABLED) && GetMenuItemInfoW(columnMenuBeingDrawn, item.itemID, FALSE, &field) &&
+                field.hbmpChecked) {
+                const auto& row = item.rcItem;
+                const int height = row.bottom - row.top;
+                const COLORREF background = GetPixel(item.hDC, row.left + 3, row.top + height / 2);
+                if (background != CLR_INVALID) {
+                    const auto source = CreateCompatibleDC(item.hDC);
+                    const auto pixel = CreateCompatibleBitmap(item.hDC, 1, 1);
+                    const auto prior = SelectObject(source, pixel);
+                    SetPixelV(source, 0, 0, background);
+                    GdiAlphaBlend(item.hDC, row.left + height / 4, row.top + height / 5,
+                        height, height - 2 * (height / 5), source, 0, 0, 1, 1, {AC_SRC_OVER, 0, 115, 0});
+                    SelectObject(source, prior);
+                    DeleteObject(pixel);
+                    DeleteDC(source);
+                }
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, code, w, l);
+}
+
 void View::chooseColumns(int pane, POINT point) {
     if (!IsWindowVisible(GetDlgItem(hwnd, IDC_CHOOSE_COLUMNS + pane))) return;
     HMENU menu = CreatePopupMenu();
@@ -3937,10 +4028,13 @@ void View::chooseColumns(int pane, POINT point) {
     const auto visible = reports[pane].visible;
     AppendMenuW(menu, MF_STRING | (policy.automatic ? MF_CHECKED : 0), 1, L"Automatically show and hide columns");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    const auto autoCheck = policy.automatic ? automaticColumnCheck(hwnd) : nullptr;
     for (size_t i = 0; i < fields.size(); ++i) {
         const bool on = std::find(visible.begin(), visible.end(), fields[i].key) != visible.end();
         const bool last = on && (visible.size() == 1 || (policy.automatic && i == 0));
         AppendMenuW(menu, MF_STRING | (on ? MF_CHECKED : 0) | (last ? MF_GRAYED : 0), 2 + i, fields[i].label);
+        if (autoCheck && on && std::find(policy.pinned.begin(), policy.pinned.end(), fields[i].key) == policy.pinned.end())
+            SetMenuItemBitmaps(menu, 2 + i, MF_BYCOMMAND, nullptr, autoCheck);
     }
     MLSKINNEDPOPUP popup{};
     popup.cbSize = sizeof(popup);
@@ -3950,8 +4044,15 @@ void View::chooseColumns(int pane, POINT point) {
     popup.x = point.x;
     popup.y = point.y;
     popup.skinStyle = SMS_USESKINFONT;
+    const auto previousMenu = columnMenuBeingDrawn;
+    columnMenuBeingDrawn = menu;
+    const auto paintHook = autoCheck && hostLibrary.nativeControls() ?
+        SetWindowsHookExW(WH_CALLWNDPROCRET, muteAutomaticCheck, nullptr, GetCurrentThreadId()) : nullptr;
     const UINT chosen = hostLibrary.popup(popup);
+    if (paintHook) UnhookWindowsHookEx(paintHook);
+    columnMenuBeingDrawn = previousMenu;
     DestroyMenu(menu);
+    if (autoCheck) DeleteObject(autoCheck);
     if (!chosen || chosen > fields.size() + 1) return;
     if (chosen == 1) {
         if (policy.automatic) stored = visible;
@@ -4085,20 +4186,7 @@ void View::resizeColumns() {
             return formatCell(key,browseField(itemAt(index),key));
         };
         const auto sort = pane == 1 ? previewSort() : order;
-        ReportContext context{};
-        context.serverHasDiscNumbers = serverHasDiscNumbers;
-        context.kind = groupedAlbums() ? BrowseKind::albums : sourceKind();
-        if (pane >= 2) context.summaryField = options.filters[pane - 2];
-        else {
-            if (pane == 1) {
-                const bool mixed = location.kind == BrowseKind::playlists || location.kind == BrowseKind::favorites;
-                context.kind = mixed ? BrowseKind::tracks : BrowseKind::albumTracks;
-            }
-            if (pane == 0 && filtered()) context.groupFields = options.filters;
-            if (location.kind == BrowseKind::artistAlbums) context.artist = wide(location.title);
-            if (location.kind == BrowseKind::genreAlbums) context.genre = wide(location.title);
-            context.sortField = sort.key;
-        }
+        const auto context = reportContext(pane);
         auto& report = reports[pane];
         report.fit(control,reportFields(pane),configuredColumns(pane),options.columnPolicies[reportKey(pane)],
             count,context,cell);

@@ -10,7 +10,7 @@ namespace tangerine {
 enum class ViewMode { list, covers, filtered };
 struct ColumnPolicy {
     bool automatic = true;
-    std::vector<std::string> pinned, hidden;
+    std::vector<std::string> pinned, hidden, priority;
 };
 struct ViewOptions {
     ViewMode mode = ViewMode::covers;

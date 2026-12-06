@@ -3,6 +3,8 @@
 #include "host/ml_sdk.hpp"
 #include "resources/resources.h"
 #include <commctrl.h>
+#include <uxtheme.h>
+#include <vsstyle.h>
 #include <algorithm>
 #include <cwchar>
 
@@ -172,9 +174,46 @@ struct ColumnEditor : Editor {
     const Columns& fields;
     const std::vector<std::string>& defaults;
     std::vector<std::string> enabled, ordered;
+    ColumnPolicy* automatic;
+    const std::vector<std::string>& defaultVisible;
+    int automaticCheck = 2;
+    bool arranging = false;
+
+    void addAutomaticCheck(HWND list) {
+        const auto images = ListView_GetImageList(list, LVSIL_STATE);
+        int width, height;
+        if (!images || !ImageList_GetIconSize(images, &width, &height)) return;
+        const auto screen = GetDC(list);
+        const auto dc = CreateCompatibleDC(screen);
+        const auto bitmap = CreateCompatibleBitmap(screen, width, height);
+        const auto prior = SelectObject(dc, bitmap);
+        RECT box{0, 0, width, height};
+        const COLORREF mask = RGB(255, 0, 255);
+        const auto brush = CreateSolidBrush(mask);
+        FillRect(dc, &box, brush);
+        DeleteObject(brush);
+        const auto theme = OpenThemeData(list, L"Button");
+        if (theme) {
+            DrawThemeBackground(theme, dc, BP_CHECKBOX, CBS_CHECKEDDISABLED, &box, nullptr);
+            CloseThemeData(theme);
+        } else DrawFrameControl(dc, &box, DFC_BUTTON, DFCS_BUTTONCHECK | DFCS_CHECKED | DFCS_INACTIVE);
+        SelectObject(dc, prior);
+        const int image = ImageList_AddMasked(images, bitmap, mask);
+        if (image >= 0) automaticCheck = image + 1;
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+        ReleaseDC(list, screen);
+    }
+
+    void setOverride(const std::string& key, bool checked) {
+        for (auto* keys : {&automatic->pinned, &automatic->hidden})
+            keys->erase(std::remove(keys->begin(), keys->end(), key), keys->end());
+        (checked ? automatic->pinned : automatic->hidden).push_back(key);
+    }
     void populate(HWND list, const std::vector<std::string>& selection) {
+        arranging = true;
         ListView_DeleteAllItems(list);
-        ordered = selection;
+        ordered = automatic ? (automatic->priority.empty() ? defaults : automatic->priority) : selection;
         for (auto& f : fields)
             if (std::find(ordered.begin(), ordered.end(), f.key) == ordered.end()) ordered.emplace_back(f.key);
         for (size_t i = 0; i < ordered.size(); ++i) {
@@ -183,10 +222,15 @@ struct ColumnEditor : Editor {
             item.iItem = static_cast<int>(i);
             item.pszText = const_cast<wchar_t*>(findColumn(fields, ordered[i])->label);
             ListView_InsertItem(list, &item);
-            ListView_SetCheckState(list, i, i < selection.size());
+            const bool checked = std::find(selection.begin(), selection.end(), ordered[i]) != selection.end();
+            const bool implicit = automatic && checked &&
+                std::find(automatic->pinned.begin(), automatic->pinned.end(), ordered[i]) == automatic->pinned.end();
+            const int state = implicit ? automaticCheck : checked ? 2 : 1;
+            ListView_SetItemState(list, i, INDEXTOSTATEIMAGEMASK(state), LVIS_STATEIMAGEMASK);
         }
         ListView_SetItemState(list, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
         ListView_SetColumnWidth(list, 0, listViewportWidth(list));
+        arranging = false;
     }
     void buttons(HWND hwnd, HWND list) const {
         int sel = ListView_GetNextItem(list, -1, LVNI_SELECTED), count = ListView_GetItemCount(list);
@@ -207,33 +251,55 @@ INT_PTR CALLBACK columnsProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         ListView_SetExtendedListViewStyleEx(list, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT);
         LVCOLUMNW column{};
         ListView_InsertColumn(list, 0, &column);
+        if (editor->automatic) editor->addAutomaticCheck(list);
         editor->populate(list, editor->enabled);
         editor->buttons(hwnd, list);
         return TRUE;
     }
     if (!editor) return FALSE;
-    if (msg == WM_NOTIFY && reinterpret_cast<NMHDR*>(l)->code == LVN_ITEMCHANGED) editor->buttons(hwnd, list);
+    if (msg == WM_NOTIFY && !editor->arranging && reinterpret_cast<NMHDR*>(l)->hwndFrom == list) {
+        const auto& change = *reinterpret_cast<NMLISTVIEW*>(l);
+        if (editor->automatic && (change.hdr.code == LVN_ITEMCHANGING || change.hdr.code == LVN_ITEMCHANGED) &&
+            change.iItem >= 0 && static_cast<size_t>(change.iItem) < editor->ordered.size() &&
+            ((change.uOldState ^ change.uNewState) & LVIS_STATEIMAGEMASK)) {
+            const auto& key = editor->ordered[change.iItem];
+            const bool checked = (change.uNewState & LVIS_STATEIMAGEMASK) > INDEXTOSTATEIMAGEMASK(1);
+            if (change.hdr.code == LVN_ITEMCHANGING && key == editor->fields.front().key && !checked) {
+                SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, TRUE);
+                return TRUE;
+            }
+            if (change.hdr.code == LVN_ITEMCHANGED) editor->setOverride(key, checked);
+        }
+        if (change.hdr.code == LVN_ITEMCHANGED) editor->buttons(hwnd, list);
+    }
     if (msg != WM_COMMAND) return FALSE;
     int id = LOWORD(w), count = ListView_GetItemCount(list);
     if (id == IDOK) {
         editor->enabled.clear();
         for (int i = 0; i < count; ++i) if (ListView_GetCheckState(list, i)) editor->enabled.push_back(editor->ordered[i]);
         if (editor->enabled.empty()) return TRUE;
+        if (editor->automatic) editor->automatic->priority = editor->ordered == editor->defaults ?
+            std::vector<std::string>{} : editor->ordered;
     }
     if (id == IDOK || id == IDCANCEL) { EndDialog(GetParent(hwnd), id); return TRUE; }
-    if (id == IDC_DEFAULTS) editor->populate(list, editor->defaults);
+    if (id == IDC_DEFAULTS) {
+        if (editor->automatic) *editor->automatic = {};
+        editor->populate(list, editor->automatic ? editor->defaultVisible : editor->defaults);
+    }
     if (id == IDC_ENABLE_ALL || id == IDC_DISABLE_ALL)
         for (int i = 0; i < count; ++i) ListView_SetCheckState(list, i, id == IDC_ENABLE_ALL);
     if (id == IDC_MOVE_UP || id == IDC_MOVE_DOWN) {
         int a = ListView_GetNextItem(list, -1, LVNI_SELECTED), b = a + (id == IDC_MOVE_UP ? -1 : 1);
         if (a >= 0 && b >= 0 && b < count) {
-            bool checked = ListView_GetCheckState(list, a);
-            ListView_SetCheckState(list, a, ListView_GetCheckState(list, b));
-            ListView_SetCheckState(list, b, checked);
+            editor->arranging = true;
+            const UINT state = ListView_GetItemState(list, a, LVIS_STATEIMAGEMASK);
+            ListView_SetItemState(list, a, ListView_GetItemState(list, b, LVIS_STATEIMAGEMASK), LVIS_STATEIMAGEMASK);
+            ListView_SetItemState(list, b, state, LVIS_STATEIMAGEMASK);
             std::swap(editor->ordered[a], editor->ordered[b]);
             for (auto i : {a,b}) ListView_SetItemText(list, i, 0, const_cast<wchar_t*>(findColumn(editor->fields, editor->ordered[i])->label));
             ListView_SetItemState(list, b, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
             ListView_EnsureVisible(list, b, FALSE);
+            editor->arranging = false;
         }
     }
     editor->buttons(hwnd, list);
@@ -250,8 +316,9 @@ bool editLibraryView(ViewEditorHost host, HWND owner, BrowseKind kind, bool supp
     return true;
 }
 bool editLibraryColumns(ViewEditorHost host, HWND owner, const std::wstring& caption, const Columns& fields,
-                        const std::vector<std::string>& defaults, std::vector<std::string>& selected) {
-    ColumnEditor editor{{host, columnsProc, IDD_COLUMNS_FORM, caption}, fields, defaults, selected, {}};
+                        const std::vector<std::string>& defaults, std::vector<std::string>& selected,
+                        ColumnPolicy* automatic, const std::vector<std::string>& defaultVisible) {
+    ColumnEditor editor{{host, columnsProc, IDD_COLUMNS_FORM, caption}, fields, defaults, selected, {}, automatic, defaultVisible};
     if (DialogBoxParamW(host.instance, MAKEINTRESOURCEW(IDD_COLUMNS_EDITOR), owner, frameProc,
                         reinterpret_cast<LPARAM>(static_cast<Editor*>(&editor))) != IDOK) return false;
     selected = std::move(editor.enabled);
