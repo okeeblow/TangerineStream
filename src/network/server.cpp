@@ -457,6 +457,8 @@ void appendItem(std::vector<LibraryItem>& result, const Json& node, BrowseKind k
         subtitle = itemCount(node.at("albumCount").seconds(), "album", "albums");
         break;
     case BrowseKind::playlistTracks: {
+        if (auto visible = node.at("public").boolean())
+            metadata.tags["playlistPublic"] = *visible ? "1" : "0";
         const auto rules = node.at("rules");
         const bool smart = rules.value.is_object() || !node.at("validUntil").string().empty();
         if (smart)
@@ -565,6 +567,10 @@ public:
     Subsonic(HttpClient& http, Server server, const HttpClient::SoftwareObserver& observer)
         : http_(http), server_(std::move(server)), softwareObserver_(observer) {}
     void ping() override { api("ping"); }
+    void setPlaylistPublic(const std::string& id, bool visible) override {
+        if (!usableId(id)) throw Error("Select a playlist to change its visibility.");
+        api("updatePlaylist", {{"playlistId", id}, {"public", visible ? "true" : "false"}});
+    }
     std::string querySoftwareType() override {
         // Some adapters expose a public ping. Confirm the account with a library read first.
         std::string type;
