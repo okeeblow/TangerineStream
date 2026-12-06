@@ -3053,14 +3053,29 @@ std::vector<Track> View::selection() {
 void View::beginDrag(const NMLISTVIEW& notification) {
     const bool preview = notification.hdr.idFrom == IDC_RESULTS;
     const int row = notification.iItem;
-    if (row < 0 || row >= (preview ? previewCount() : rowCount())) return;
-    previewFocus = preview;
-    if (preview || showTracks() || groupedAlbums()) {
+    if (row < 0) return;
+    const auto control = notification.hdr.hwndFrom;
+    const int pane = GetDlgCtrlID(control) - IDC_FILTER_FIRST;
+    const bool filter = pane >= 0 && pane < 3;
+    if (filter) {
+        if (!filtered() || !projectionSource || row == 0 || static_cast<size_t>(row) >= projection.groups[pane].size() ||
+            projection.groups[pane][row].albumRows.empty()) return;
+        const bool selected = ListView_GetItemState(control, row, LVIS_SELECTED) != 0;
+        std::set<std::pair<Id, std::string>> albums;
+        for (int i = selected ? ListView_GetNextItem(control, 0, LVNI_SELECTED) : row;
+             i >= 0; i = selected ? ListView_GetNextItem(control, i, LVNI_SELECTED) : -1) {
+            for (int index : projection.groups[pane][i].albumRows) {
+                auto target = trackView(sourceKind()) ? trackAlbum(projectionSource->tracks[index]) :
+                    projectionSource->items[index].target;
+                if (albums.emplace(target.server, target.id).second) draggedTargets.push_back(std::move(target));
+            }
+        }
+    } else if (row >= (preview ? previewCount() : rowCount())) return;
+    else if (preview || showTracks()) {
+        previewFocus = preview;
         if (ListView_GetItemState(notification.hdr.hwndFrom, row, LVIS_SELECTED)) draggedTracks = selection();
         else if (preview) draggedTracks.push_back(previewAt(row));
-        else if (groupedAlbums()) {
-            for (int i : projection.albums[row].rows) draggedTracks.push_back(projectionSource->tracks[i]);
-        } else draggedTracks.push_back(trackAt(row));
+        else draggedTracks.push_back(trackAt(row));
     } else if (const auto* target = targetAt(row)) {
         draggedTargets = ListView_GetItemState(list, row, LVIS_SELECTED) ?
             selectedTargets() : std::vector<BrowseLocation>{*target};
@@ -4360,7 +4375,6 @@ INT_PTR CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                 if (notification->code == LVN_GETDISPINFOW) { view->displayOther(*reinterpret_cast<NMLVDISPINFOW*>(l)); return TRUE; }
                 if (notification->idFrom == IDC_RESULTS) {
                     if (notification->code == LVN_COLUMNCLICK) { view->sortColumn(reinterpret_cast<NMLISTVIEW*>(l)->iSubItem, true); return TRUE; }
-                    if (notification->code == LVN_BEGINDRAG) { view->beginDrag(*reinterpret_cast<NMLISTVIEW*>(l)); return TRUE; }
                     if (notification->code == NM_SETFOCUS) view->focusResults(true);
                     if (notification->code == LVN_ITEMCHANGED || notification->code == LVN_ODSTATECHANGED) view->queueSelectionUpdate();
                     if (notification->code == NM_DBLCLK || (notification->code == LVN_KEYDOWN &&
@@ -4368,6 +4382,7 @@ INT_PTR CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                 } else if (notification->code == LVN_ITEMCHANGED || notification->code == LVN_ODSTATECHANGED) {
                     view->filterEvent(static_cast<int>(notification->idFrom) - IDC_FILTER_FIRST);
                 }
+                if (notification->code == LVN_BEGINDRAG) { view->beginDrag(*reinterpret_cast<NMLISTVIEW*>(l)); return TRUE; }
                 break;
             }
             if (notification->hwndFrom != view->list) break;

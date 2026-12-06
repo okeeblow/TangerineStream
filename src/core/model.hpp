@@ -102,6 +102,15 @@ struct BrowseLocation {
     Id server = 0;
 };
 
+inline std::string albumLocationId(const std::string& id, const std::string& title, const std::string& credit) {
+    return id.empty() ? '\x1f' + title + '\x1f' + credit : id;
+}
+
+inline BrowseLocation trackAlbum(const Track& song) {
+    return {BrowseKind::albumTracks, albumLocationId(song.albumId, song.album,
+        song.albumArtist.empty() ? song.artist : song.albumArtist), song.album, song.server};
+}
+
 inline bool localLocation(const BrowseLocation& location) {
     return !location.id.empty() && location.id.front() == '\x1f';
 }

@@ -1,4 +1,5 @@
 Tangerine Stream 0.75 (December 6th, 2026):
+* dragging an album cover or album row to the Playlist enqueues its tracks in disc and track order
 * filenames split into automatic columns when every track in the list is untagged and has a spaced dash in its name
 * filename columns follow the order in the column editor and leave their headings blank
 

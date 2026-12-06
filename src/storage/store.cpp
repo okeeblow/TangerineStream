@@ -818,7 +818,7 @@ BrowsePage readPage(Prepare prepare, Id server, const BrowseLocation& location, 
                 auto albumId = albums.text(0);
                 if (albumId.empty() && names.count({album, albumArtist})) continue;
                 names.emplace(album, albumArtist);
-                if (albumId.empty()) albumId = '\x1f' + album + '\x1f' + albumArtist;
+                albumId = albumLocationId(albumId, album, albumArtist);
                 addItem({{BrowseKind::albumTracks, std::move(albumId), std::move(album)},
                     std::move(albumArtist), albums.text(3), static_cast<int>(albums.integer(4)),
                     albums.integer(5)});

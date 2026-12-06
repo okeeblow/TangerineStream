@@ -309,8 +309,11 @@ ViewProjection projectRows(const BrowsePage& source, bool songs, const ViewOptio
             AlbumKey key{t.server, t.albumId, t.albumId.empty() ? t.albumArtist.empty() ? t.artist : t.albumArtist : "",
                          t.albumId.empty() ? t.album : ""};
             auto [it, fresh] = albums.emplace(std::move(key), out.albums.size());
-            if (fresh) out.albums.push_back({{{BrowseKind::albumTracks, t.albumId, t.album.empty() ? "(no album)" : t.album,
-                t.server}, {}, t.coverId, 0, 0, t.metadata}, {}});
+            if (fresh) {
+                auto album = trackAlbum(t);
+                if (album.title.empty()) album.title = "(no album)";
+                out.albums.push_back({{std::move(album), {}, t.coverId, 0, 0, t.metadata}, {}});
+            }
             auto& group = out.albums[it->second];
             if (group.item.coverId.empty()) group.item.coverId = t.coverId;
             ++group.item.songCount;
@@ -340,6 +343,8 @@ ViewProjection projectRows(const BrowsePage& source, bool songs, const ViewOptio
             auto addValue = [&](std::wstring value) {
                 auto [it, fresh] = groups[i].try_emplace(std::move(value));
                 auto& group = it->second;
+                if (key == "album" || (!songs && key == "name" && source.items[row].target.kind == BrowseKind::albumTracks))
+                    group.albumRows.push_back(row);
                 if (fresh) { group.value = it->first; group.year = years; }
                 else if (years != group.year) group.year.clear();
                 countRow(group);
