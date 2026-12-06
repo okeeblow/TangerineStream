@@ -135,6 +135,10 @@ void seedJump(const fs::path& directory) {
         song.title="Test song "+account.user;
         BrowsePage page;
         page.tracks.push_back(song);
+        song.id="guest-"+account.user;
+        song.title=account.user=="0" ? "Night (feat. Guest Singer)" : "Live set";
+        song.artist=account.user=="0" ? "Earth, Wind & Fire" : "AC/DC feat. Guest Singer";
+        page.tracks.push_back(song);
         store.rememberPage(song.server,{BrowseKind::tracks,{},{}},true,0,page);
     }
 }
@@ -178,8 +182,12 @@ void checkJump(HWND player,HWND library,HINSTANCE module) {
     };
     serverMode();
     int before=nativeQueries;
+    SetWindowTextW(edit,L"Guest Singer");
+    pumpUntil("Jump To Song missed a guest credit",[&] {return matches(2);});
+    require(resultTitle(0)==L"Earth, Wind & Fire - Night (feat. Guest Singer)" &&
+            resultTitle(1)==L"AC/DC feat. Guest Singer - Live set","Jump To Song changed a guest credit");
     SetWindowTextW(edit,L"Test song");
-    pumpUntil("Missing matches across the two servers",[&] {return matches(2);});
+    pumpUntil("Missing matches across the two servers",[&] {return matches(2) && resultTitle(0)==L"Test song 0";});
     wchar_t heading[128]{};
     LVCOLUMNW column{};column.mask=LVCF_TEXT;column.pszText=heading;column.cchTextMax=128;
     require(ListView_GetColumn(results(),0,&column) && std::wstring(heading)==L"2 matching tracks" &&

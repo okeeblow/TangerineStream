@@ -262,8 +262,8 @@ MediaMetadata mediaMetadata(const Json& node) {
     field("updated", {"changed", "updatedAt"});
     field("sortName", {"sortName", "sortTitle", "orderTitle"});
     field("album", {"album"});
-    field("artist", {"artist"});
-    field("albumArtist", {"albumArtist"});
+    field("artist", {"displayArtist", "artist"});
+    field("albumArtist", {"displayAlbumArtist", "albumArtist"});
     field("genre", {"genre"});
     // Prefer the date text the server retained. Native Navidrome can also send a
     // numeric year alongside a full date or mapped multi-value Date/Year tag.
@@ -295,6 +295,7 @@ MediaMetadata mediaMetadata(const Json& node) {
         if (!year.empty()) tags.emplace("releaseYear", year);
     }
     for (const auto& credit : {std::pair{"artist", "artists"}, std::pair{"albumArtist", "albumArtists"}}) {
+        if (tags.count(credit.first)) continue;
         std::string names;
         for (Json artist : node.at(credit.second).array()) {
             const auto name = artist.at("name").string();
@@ -302,7 +303,7 @@ MediaMetadata mediaMetadata(const Json& node) {
             if (!names.empty()) names += ", ";
             names += name;
         }
-        if (!names.empty()) tags.insert_or_assign(credit.first, std::move(names));
+        if (!names.empty()) tags.emplace(credit.first, std::move(names));
     }
     return metadata;
 }
@@ -321,7 +322,7 @@ int positiveInteger(std::string_view text) {
 struct NumberTag {
     int number = 0;
     int discPrefix = 0;
-    std::string vinyl;
+    std::string vinyl{};
 };
 
 NumberTag readNumberTag(const Json& field, bool allowDiscPrefix) {
@@ -387,7 +388,6 @@ void appendTrack(std::vector<Track>& result, Id server, const Json& item) {
     track.id = std::move(id);
     track.title = item.at("title").string();
     if (blankTitle(track.title)) track.title.clear();
-    track.artist = item.at("artist").string();
     track.album = item.at("album").string();
     track.suffix = trackSuffix(item);
     track.mime = item.at("contentType").string();
@@ -395,17 +395,17 @@ void appendTrack(std::vector<Track>& result, Id server, const Json& item) {
     track.coverId = item.at("coverArt").string();
     track.albumId = item.at("albumId").string();
     track.artistId = item.at("artistId").string();
-    track.albumArtist = item.at("albumArtist").string();
+    track.metadata = mediaMetadata(item);
+    const auto& tags = track.metadata.tags;
+    if (auto it = tags.find("artist"); it != tags.end()) track.artist = it->second;
+    if (auto it = tags.find("albumArtist"); it != tags.end()) track.albumArtist = it->second;
     track.albumArtistId = item.at("albumArtistId").string();
     const auto& albumArtists = item.at("albumArtists").array();
-    if (albumArtists.size()) {
+    if (track.albumArtistId.empty() && albumArtists.size() == 1) {
         const Json first = *albumArtists.begin();
-        if (track.albumArtist.empty()) track.albumArtist = first.at("name").string();
-        if (track.albumArtistId.empty() && albumArtists.size() == 1)
-            track.albumArtistId = first.at("id").string();
+        track.albumArtistId = first.at("id").string();
     }
     track.genre = item.at("genre").string();
-    track.metadata = mediaMetadata(item);
     readTrackPosition(track, item);
     if (auto path = track.metadata.tags.find("path"); path != track.metadata.tags.end()) {
         if (blankTitle(track.title)) {
@@ -434,7 +434,9 @@ void appendItem(std::vector<LibraryItem>& result, const Json& node, BrowseKind k
     auto id = kind == BrowseKind::genreAlbums ? name : node.at("id").string();
     if (!usableId(id)) throw Error("The server returned a library entry without a usable ID.");
     if (name.empty()) name = id;
-    auto artist = node.at("artist").string();
+    auto metadata = mediaMetadata(node);
+    auto credit = metadata.tags.find("artist");
+    auto artist = credit == metadata.tags.end() ? std::string{} : credit->second;
     if (!matches(name, query) && !matches(artist, query)) return;
     std::string subtitle = std::move(artist);
     switch (kind) {
@@ -451,7 +453,7 @@ void appendItem(std::vector<LibraryItem>& result, const Json& node, BrowseKind k
     result.push_back({{kind, std::move(id), std::move(name)}, std::move(subtitle),
                       node.at("coverArt").string(), kind == BrowseKind::song ? 1 :
                       (count.value.is_number() ? count.seconds() : -1),
-                      node.at("duration").seconds(), mediaMetadata(node)});
+                      node.at("duration").seconds(), std::move(metadata)});
 }
 
 void appendItems(std::vector<LibraryItem>& result, const Json& items, BrowseKind kind,
@@ -937,7 +939,9 @@ private:
         for (Json node : items.entries()) {
             auto id = node.at("id").string();
             auto title = node.at("title").string();
-            auto artist = node.at("artist").string();
+            auto metadata = mediaMetadata(node);
+            auto credit = metadata.tags.find("artist");
+            auto artist = credit == metadata.tags.end() ? std::string{} : credit->second;
             if (!usableId(id)) throw Error("The server returned a directory entry without a usable ID.");
             auto kind = node.at("isDir").boolean().value_or(false) ? BrowseKind::directory : BrowseKind::song;
             if (kind == BrowseKind::song && blankTitle(title)) title = filenameStem(node.at("path").string());
@@ -945,7 +949,7 @@ private:
             if (!matches(title, query) && !matches(artist, query)) continue;
             result.push_back({{kind, std::move(id), std::move(title)}, std::move(artist),
                               node.at("coverArt").string(), kind == BrowseKind::song ? 1 : -1,
-                              node.at("duration").seconds(), mediaMetadata(node)});
+                              node.at("duration").seconds(), std::move(metadata)});
         }
     }
 
