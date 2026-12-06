@@ -52,8 +52,8 @@ std::string field(const Track& t, std::string_view key) {
     if (key == "rating_fraction") return t.metadata.ratingFraction ? decimalText(*t.metadata.ratingFraction) : std::string{};
     if (key == "name") return t.title.empty() ? t.id : t.title;
     if (key == "id") return t.id;
-    if (key == "artist") return tag(t.metadata.tags, key, t.artist);
-    if (key == "albumArtist") return tag(t.metadata.tags, key, t.albumArtist.empty() ? t.artist : t.albumArtist);
+    if (key == "artist") return t.artist.empty() ? tag(t.metadata.tags, key) : t.artist;
+    if (key == "albumArtist") return t.albumArtist.empty() ? tag(t.metadata.tags, key, t.artist) : t.albumArtist;
     if (key == "album") return t.album;
     if (key == "track") return tag(t.metadata.tags, "vinylPosition", number(t.trackNumber));
     if (key == "disc") return number(t.discNumber);

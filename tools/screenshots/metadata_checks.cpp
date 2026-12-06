@@ -6,12 +6,12 @@
 namespace demo {
 using namespace tangerine;
 
-const char metadataSongs[] = R"([
+const char metadataSongs[] = R"json([
     {"albumId":"metadata","id":"early","year":"2000\\\\2000-05-09","title":"  ","path":"Music/CD2/07 - Blue Monday.flac","artist":"New Order","album":"Singles"},
-    {"albumId":"metadata","album":"Singles","artist":"AC/DC","id":"later","year":2000,"tags":{"year":["2000","2000-10-03"]},"title":"Tagged title","path":"Music\\Disc 02\\Different name.flac","discNumber":"1/3"},
-    {"albumId":"metadata","album":"Singles","id":"reissue","year":"1998\\\\2021","path":"Music\\disc 03\\Bizarre.Love.Triangle.flac","track":"2-6"},
-    {"albumId":"metadata","album":"Singles","id":"unknown","year":"spring","track":106,"path":"Music/CD2 Mix/106.flac"}
-])";
+    {"albumId":"metadata","album":"Singles","artists":[{"name":"AC/DC"}],"id":"later","year":2000,"tags":{"year":["2000","2000-10-03"]},"title":"Tagged title","path":"Music\\Disc 02\\Different name.flac","discNumber":"1/3"},
+    {"albumId":"metadata","album":"Singles","id":"reissue","title":"Remix (feat. Guest Singer)","artist":"Earth, Wind & Fire","artists":[{"name":"Different spelling"}],"year":"1998\\\\2021","path":"Music\\disc 03\\Bizarre.Love.Triangle.flac","track":"2-6"},
+    {"albumId":"metadata","album":"Singles","id":"unknown","displayArtist":"AC/DC feat. Guest Singer","artist":"AC/DC","artists":[{"name":"AC/DC"},{"name":"Guest Singer"}],"year":"spring","track":106,"path":"Music/CD2 Mix/106.flac"}
+])json";
 
 namespace {
 void require(bool ok, const char* message) {
@@ -102,7 +102,7 @@ void checkMusicTags(HttpClient& http, Server account) {
         auto page=http.connect(account)->albumSongs(album.id,0);
         require(page.tracks.size()==4 && page.tracks[0].title=="07 - Blue Monday" && page.tracks[0].discNumber==2 &&
                 page.tracks[1].title=="Tagged title" && page.tracks[1].discNumber==1 &&
-                page.tracks[2].title=="Bizarre.Love.Triangle" && page.tracks[2].discNumber==2 &&
+                page.tracks[2].title=="Remix (feat. Guest Singer)" && page.tracks[2].discNumber==2 &&
                 page.tracks[3].trackNumber==106 && page.tracks[3].discNumber==0,
                 "Title or disc fallback overwrote a tag or misread a path");
         require(page.tracks.size()==4 && browseField(page.tracks[0],"year")=="2000-05-09" &&
@@ -121,6 +121,12 @@ void checkMusicTags(HttpClient& http, Server account) {
     require(projectRows(byFilename,true,options,{},defaultSort(BrowseKind::tracks),false,{},{},[]{return false;}).matches.size()==1,
             "A filename hid a missing Title tag from the music preset");
     checkYears(cache.browseList(account.id,album,{}));
+    const auto guest=cache.browseList(account.id,album,"Guest Singer");
+    require(guest.tracks.size()==2,"Search missed a guest credited in the Title or Artist tag");
+    for (const auto& song : guest.tracks)
+        require(browseField(song,"artist")==(song.id=="reissue" ? "Earth, Wind & Fire" : "AC/DC feat. Guest Singer"),
+                "The Artist column rewrote a formatted credit");
+    std::cout<<"PASS search by guest in Title or Artist, preserving artist punctuation and join phrases"<<std::endl;
     checkCompilations(cache,account.id);
     std::cout<<"PASS compilation credits, per-track performers, and same-titled releases on multiple servers"<<std::endl;
     std::cout<<"PASS filename titles, offline search, disc folders, and explicit tag precedence"<<std::endl;
