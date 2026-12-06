@@ -496,7 +496,7 @@ private:
             std::swap(lyrics[winamp3],lyrics[index]);
         }
         queue.resize(required);
-        // Jump to File plays a new song found by artist, with several matches on screen.
+        // Jump To Song plays a new song found by artist, with several matches on screen.
         titles.clear();
         for (const auto& song:queue) titles.insert(song.name);
         const auto& albumTracks=fixture_.collections.at("album/"+featuredAlbumId).members;
@@ -511,7 +511,7 @@ private:
             auto artist=field(track.root,"artist");
             if (!artist.empty() && artistCounts.at(artist)>=3 && choose(song)) break;
         }
-        if (queue.size()==required) throw Error("Jump to File needs a new song with multiple artist matches.");
+        if (queue.size()==required) throw Error("Jump To Song needs a new song with multiple artist matches.");
         for(size_t i=0;i<queue.size();++i) {
             const auto& song=queue[i];
             add("song",song);

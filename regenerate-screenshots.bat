@@ -143,8 +143,10 @@ function Open-JumpSearch {
     $ui.FocusFrame($ui.Root($tree),$tree)
     $ui.Post($tree,0x100,0x4a,1)
     $ui.Post($tree,0x101,0x4a,-1073741823)
-    $dialog=Wait-For {Find-Form 29013} 'Jump to File from the Media Library tree'
-    if ($ui.ControlText($ui.Item($dialog,4933)) -ne 'Search: All servers...') {throw 'Jump to File must search all servers.'}
+    $dialog=Wait-For {Find-Form 29013} 'Jump To Song from the Media Library tree'
+    [void](Wait-For {$ui.ControlText($dialog) -eq 'Jump To Song' -and
+        $ui.ControlText($ui.Item($dialog,4918)) -eq '&Jump To Song'} 'server search captions')
+    if ($ui.ControlText($ui.Item($dialog,4933)) -ne 'Search: All servers...') {throw 'Jump To Song must search all servers.'}
     return $dialog
 }
 function Select-JumpMatch($dialog,$song) {
@@ -154,15 +156,16 @@ function Select-JumpMatch($dialog,$song) {
     [void](Wait-For {
         $count=$ui.Send($results,0x1004,0,0)
         $heading=$header.FindFirst([Windows.Automation.TreeScope]::Children,[Windows.Automation.Condition]::TrueCondition)
-        $count -ge 3 -and $heading -and $heading.Current.Name -eq "$count matching tracks" -and
+        # Some WACUP skins expose the painted header as a pane with no automation children.
+        $count -ge 3 -and (!$heading -or $heading.Current.Name -eq "$count matching tracks") -and
             $ui.SelectListItem($results,($song.artist+' - '+$song.title))
     } 'multiple matching tracks including the featured song')
 }
-function Save-JumpToFile {
+function Save-JumpToSong {
     $song=$pose.queue[-1]
     $dialog=Open-JumpSearch
     $query=$ui.Item($dialog,1206)
-    if ($ui.ControlText($query) -or $ui.Send($ui.Item($dialog,29013),0x1004,0,0)) {throw 'Jump to File must open with an empty search.'}
+    if ($ui.ControlText($query) -or $ui.Send($ui.Item($dialog,29013),0x1004,0,0)) {throw 'Jump To Song must open with an empty search.'}
     Select-JumpMatch $dialog $song
     $ui.Post($query,0x100,13,1)
     $ui.Post($query,0x101,13,-1073741823)
@@ -170,15 +173,15 @@ function Save-JumpToFile {
         $ui.Send($main,0x400,0,124) -eq $pose.queue.Count -and
         $ui.Send($main,0x400,0,125) -eq $pose.queue.Count-1 -and $ui.Send($main,0x400,0,104) -eq 1 -and
         $ui.Text($main).IndexOf($song.title,[StringComparison]::OrdinalIgnoreCase) -ge 0
-    } 'Jump to File to play the selected song from outside the playlist')
+    } 'Jump To Song to play the selected song from outside the playlist')
     $dialog=Open-JumpSearch
     $frame=$ui.Root($dialog)
     $bounds=$ui.Rect($frame)
     # Give the native action buttons room for their full captions.
     $ui.Place($frame,$bounds.X,$bounds.Y,[Math]::Max($bounds.Width,620),$bounds.Height)
-    Save-Shot 'jump-to-file' $frame $ui.Item($dialog,1206) -beforeCapture {Select-JumpMatch $dialog $song}
+    Save-Shot 'jump-to-song' $frame $ui.Item($dialog,1206) -beforeCapture {Select-JumpMatch $dialog $song}
     Command $dialog 2
-    [void](Wait-For {!(Find-Form 29013)} 'closed Jump to File')
+    [void](Wait-For {!(Find-Form 29013)} 'closed Jump To Song')
 }
 
 function Set-ModernProfile($profile,$theme) {
@@ -461,6 +464,7 @@ public sealed partial class CaptureWindows {
 }
 '@
 Add-Type -ReferencedAssemblies $uiAssemblies -TypeDefinition ($controls+$nl+$capture)
+Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName System.Drawing
 
 # Window controls, playback and capture
@@ -1016,7 +1020,7 @@ show_art=0
             Save-ClassicModernGallery
         } elseif ($winamp3) {
             Save-Shot 'classic-modern-winamp3-albums'
-            Save-JumpToFile
+            Save-JumpToSong
         } elseif ($olive) {
             Select-View 'Favorites'
             [void](Wait-Library)
@@ -1120,7 +1124,7 @@ function Invoke-Capture {
         }
         $shotOrder+=@('classic-modern-favorites','classic-modern-filtered-tracks','edit-view-mode','edit-columns',
             'classic-modern-offline-cache','big-bento-modern-albums','wacup-classic-albums','classic-modern-olive-playback',
-            'classic-modern-winamp3-albums','jump-to-file')
+            'classic-modern-winamp3-albums','jump-to-song')
         if ($shotOrder.Count -ne $pose.queue.Count) {throw 'Refresh the demo database to match the current screenshot poses.'}
         $seekPositions=@()
         for ($i=0;$i -lt $pose.queue.Count;++$i) {
