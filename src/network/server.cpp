@@ -277,16 +277,19 @@ MediaMetadata mediaMetadata(const Json& node) {
         }
         return result;
     };
-    auto year = dateText(node.at("year"));
     const auto mapped = node.at("tags");
-    for (const Json source : {mapped.at("year"), mapped.at("date"), node.at("date")}) {
-        auto date = dateText(source);
-        if (date.empty() || date == year || yearTagDates(date).empty()) continue;
-        if (year.empty() || year == "0" || (year.size() == 4 && firstTagYear(date) == firstTagYear(year))) {
-            year = std::move(date);
+    std::string year, unrecognizedYear;
+    for (const Json source : {mapped.at("year"), mapped.at("date"), node.at("year"), node.at("date")}) {
+        const auto date = dateText(source);
+        if (date.empty() || date == "0" || date == year) continue;
+        if (yearTagDates(date).empty()) {
+            if (unrecognizedYear.empty()) unrecognizedYear = date;
+            continue;
         }
+        if (!year.empty()) year += " / ";
+        year += date;
     }
-    if (year.empty() || year == "0") year = dateText(node.at("maxYear"));
+    if (year.empty()) year = unrecognizedYear.empty() ? dateText(node.at("maxYear")) : unrecognizedYear;
     if (!year.empty() && year != "0") tags.emplace("year", displayYearTag(year));
     field("releaseYear", {"releaseYear"});
     if (auto it = tags.find("releaseYear"); it != tags.end()) it->second = displayYearTag(it->second);
