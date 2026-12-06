@@ -3,13 +3,30 @@
 #include <sstream>
 #include <memory>
 #include <algorithm>
+#include <array>
 
 namespace tangerine {
 namespace {
+constexpr std::wstring_view artistSeparator = L" - ";
+
 struct Entry {
     Id key, server;
-    std::wstring title, album;
+    std::wstring displayTitle, album;
+    size_t artistLength;
 };
+
+enum MatchRank { exactTitle, titlePhrase, metadataPhrase, scatteredTerms, rankCount };
+
+MatchRank matchRank(const Entry& entry, const std::wstring& phrase) {
+    const std::wstring_view label = entry.displayTitle;
+    const auto trackTitle = entry.artistLength ? label.substr(entry.artistLength + artistSeparator.size()) : label;
+    if (CompareStringEx(LOCALE_NAME_INVARIANT, NORM_IGNORECASE, trackTitle.data(), static_cast<int>(trackTitle.size()),
+                        phrase.data(), static_cast<int>(phrase.size()), nullptr, nullptr, 0) == CSTR_EQUAL)
+        return exactTitle;
+    if (matches(trackTitle, phrase)) return titlePhrase;
+    if (matches(label.substr(0, entry.artistLength), phrase) || matches(entry.album, phrase)) return metadataPhrase;
+    return scatteredTerms;
+}
 
 std::vector<Entry> loadIndex(const std::filesystem::path& database, std::atomic<bool>& stopping) {
     sqlite3* db = nullptr;
@@ -33,10 +50,11 @@ std::vector<Entry> loadIndex(const std::filesystem::path& database, std::atomic<
     rows.bind(static_cast<int>(BrowseKind::tracks));
     std::vector<Entry> result;
     while (!stopping && rows.row()) {
-        auto artist = rows.text(2);
-        auto title = rows.text(3);
-        result.push_back({rows.integer(0), rows.integer(1), wide(artist.empty() ? title : artist + " - " + title),
-                          wide(rows.text(4))});
+        auto label = wide(rows.text(2));
+        const auto artistLength = label.size();
+        if (artistLength) label += artistSeparator;
+        label += wide(rows.text(3));
+        result.push_back({rows.integer(0), rows.integer(1), std::move(label), wide(rows.text(4)), artistLength});
     }
     return result;
 }
@@ -87,14 +105,26 @@ void JumpSearch::run() {
         std::vector<JumpMatch> result;
         try {
             std::vector<std::wstring> terms;
-            for (std::wstring term; words >> term;) terms.push_back(std::move(term));
+            std::wstring phrase;
+            for (std::wstring term; words >> term;) {
+                if (!phrase.empty()) phrase += L' ';
+                phrase += term;
+                terms.push_back(std::move(term));
+            }
             if (!terms.empty()) {
+                std::array<std::vector<const Entry*>, rankCount> ranked;
                 for (const auto& entry : index) {
                     if (stopping_ || revision_ != processed) break;
                     if (scope && scope != entry.server) continue;
                     if (std::all_of(terms.begin(), terms.end(), [&](const auto& term) {
-                        return matches(entry.title, term) || matches(entry.album, term);
-                    })) result.push_back({entry.key, entry.title});
+                        return matches(entry.displayTitle, term) || matches(entry.album, term);
+                    })) ranked[matchRank(entry, phrase)].push_back(&entry);
+                }
+                for (const auto& group : ranked) {
+                    for (const auto* entry : group) {
+                        if (stopping_ || revision_ != processed) break;
+                        result.push_back({entry->key, entry->displayTitle});
+                    }
                 }
             }
         } catch (const std::exception& e) { result.clear(); failure = wide(e.what()); }
