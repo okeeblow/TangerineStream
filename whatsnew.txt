@@ -1,3 +1,7 @@
+Tangerine Stream 0.75 (December 6th, 2026):
+* filenames split into automatic columns when every track in the list is untagged and has a spaced dash in its name
+* filename columns follow the order in the column editor and leave their headings blank
+
 Tangerine Stream 0.74 (December 6th, 2026):
 * automatic columns refit when the selected album or filter results change
 * moving a field up in the column editor gives it priority when space is tight

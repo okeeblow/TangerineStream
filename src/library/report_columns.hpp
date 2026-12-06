@@ -14,12 +14,14 @@ struct ReportContext {
 
 struct ReportColumns {
     using Cell = std::function<std::wstring(int, std::string_view)>;
+    using TrackAt = std::function<const Track&(int)>;
     std::vector<std::string> visible;
+    std::vector<std::string> visibleSettings() const;
     void rowsChanged();
     std::vector<std::string> defaultVisible(const Columns& fields, const ReportContext& context) const;
     std::vector<std::string> defaultPriority(const Columns& fields, const ReportContext& context) const;
     void fit(HWND list, const Columns& fields, const std::vector<std::string>& configured, const ColumnPolicy& policy,
-             int rowCount, const ReportContext& context, const Cell& cell);
+             int rowCount, const ReportContext& context, const Cell& cell, const TrackAt& trackAt);
 
   private:
     struct Order {
@@ -27,7 +29,8 @@ struct ReportColumns {
         std::string sortField;
         bool albumSequence = false;
     };
-    void measure(HWND list, const Columns& fields, int rowCount, const ReportContext& context, const Cell& cell);
+    void measure(HWND list, const Columns& fields, int rowCount, const ReportContext& context, const Cell& cell,
+                 const TrackAt& trackAt);
     Order columnOrder(const ReportContext& context, bool allFields = false) const;
     struct Layout {
         std::vector<std::string> keys;
@@ -41,6 +44,7 @@ struct ReportColumns {
     bool measured = false;
     bool distinctCredits = false, distinctCounts = false;
     bool includeDisc = false;
+    std::vector<std::string> filenameFields;
     std::map<std::string, std::wstring> firstValue;
     std::set<std::string> varying;
     std::map<std::string, int> headerWidth, contentWidth, appliedWidth, manualWidth;
