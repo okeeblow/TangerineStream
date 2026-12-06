@@ -19,18 +19,21 @@ function Write-Login($process,$username,$password,[string[]]$fields=@()) {
     try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush() }
     finally { [Array]::Clear($bytes,0,$bytes.Length); $process.StandardInput.Close() }
 }
-function Invoke-DemoServer($imposter,$demo,$directory,[scriptblock]$scenario) {
-    $server = Start-PrivateProcess $imposter ('serve "'+$demo+'"') $directory $true $true
+function Invoke-DemoServer($imposter,$demo,$directory,[scriptblock]$runScenario,[switch]$IPv6) {
+    $arguments='serve "'+$demo+'"'
+    if ($IPv6) {$arguments+=' --ipv6'}
+    $server = Start-PrivateProcess $imposter $arguments $directory $true $true
     try {
         $demoUser = 'demo-'+[guid]::NewGuid().ToString('N')
         $demoPassword = [guid]::NewGuid().ToString('N')
         Write-Login $server $demoUser $demoPassword
         $line = $server.StandardOutput.ReadLineAsync()
         if (!$line.Wait(10000) -or $line.Result -notmatch '^\d+$') {throw 'The demo server did not provide a loopback port.'}
-        $api = 'http://127.0.0.1:'+$line.Result
+        $address=if ($IPv6) {'[::1]'} else {'127.0.0.1'}
+        $api = 'http://'+$address+':'+$line.Result
         $login = @{username=$demoUser;password=$demoPassword}|ConvertTo-Json
         $token = (Invoke-RestMethod -Method Post -Uri ($api+'/auth/login') -ContentType 'application/json' -Body $login).token
-        & $scenario $api $token $demoUser $demoPassword
+        & $runScenario $api $token $demoUser $demoPassword
     } finally {
         if (!$server.HasExited) {$server.Kill(); $server.WaitForExit()}
         $server.Dispose()

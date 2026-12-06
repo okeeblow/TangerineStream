@@ -14,6 +14,15 @@ using tangerine::Error;
 using tangerine::jsonString;
 using Element = simdjson::dom::element;
 
+struct Loopback {
+    bool ipv6 = false;
+    const char* address() const { return ipv6 ? "::1" : "127.0.0.1"; }
+    std::string origin(unsigned port) const {
+        if (!port || port > 65535) throw Error("Expected a loopback port.");
+        return std::string(ipv6 ? "http://[::1]:" : "http://127.0.0.1:") + std::to_string(port);
+    }
+};
+
 inline std::string field(Element node, std::string_view key) {
     std::string_view value;
     return node[key].get_string().get(value) ? "" : std::string(value);
@@ -90,5 +99,4 @@ struct Fixture {
 
 void addAlbumViews(Fixture& fixture, const std::vector<Entry>& library, std::set<std::string>& covers);
 void exportLibrary(const std::filesystem::path& destination, const std::string& user, const std::string& password);
-void serve(const std::filesystem::path& database, const std::string& user, const std::string& password);
 } // namespace demo

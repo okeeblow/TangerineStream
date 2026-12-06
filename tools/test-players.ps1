@@ -1,11 +1,11 @@
-# test-players.bat runs the x86 catalog and PCM stream
+# test-players.bat runs the x86 Navidrome and PCM stream
 # checks with the project build tools, loopback HTTP, and disposable profiles.
 # The optional full-player Playback scenario also needs Sandboxie Classic, the pinned x86 installer and matching archives
 # (-Installer and -Components). It aborts before player launch if the sandbox
 # maps the private desktop worker onto a different Windows desktop.
 param(
     [ValidateSet('WACUP-x86')][string]$Player = 'WACUP-x86',
-    [ValidateSet('Stream','Playback')][string]$Scenario = 'Stream',
+    [ValidateSet('All','Stream','Navidrome','Playback')][string]$Scenario = 'All',
     [string]$Installer = "$env:APPDATA\WACUP\Updates\WACUP_Preview_v1_99_59_25724_x86.exe",
     [string]$Components = "$env:LOCALAPPDATA\WACUP"
 )
@@ -70,7 +70,7 @@ try {
         $env:TMP=$env:TEMP
         $env:APPDATA=$kit.CreateSubdirectory('roaming').FullName
         $env:LOCALAPPDATA=$kit.CreateSubdirectory('local').FullName
-        & (Join-Path $kit.FullName 'tools\check-player-stream.ps1')
+        & (Join-Path $kit.FullName 'tools\check-player-stream.ps1') -Scenario $Scenario
         exit 0
     }
     exit $LASTEXITCODE

@@ -1,0 +1,283 @@
+#include <httplib.h>
+#include "navidrome_checks.hpp"
+#include "demo.hpp"
+#include "catalog/sync.hpp"
+#include "storage/store.hpp"
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <thread>
+
+namespace demo {
+namespace {
+using namespace std::chrono_literals;
+using namespace tangerine;
+using Counts = std::map<std::string,int>;
+using Handler = httplib::Server::HandlerResponse;
+const BrowseLocation tracks{BrowseKind::tracks,{},{}};
+
+void require(bool ok,const char* message) {
+    if (!ok) throw Error(message);
+}
+template<class Predicate>
+void until(const char* condition,Predicate ready) {
+    auto deadline=std::chrono::steady_clock::now()+12s;
+    while (!ready()) {
+        if (std::chrono::steady_clock::now()>=deadline) throw Error(std::string("Timed out waiting for ")+condition);
+        std::this_thread::sleep_for(20ms);
+    }
+}
+
+// Overlay a small mutable collection on the normal imposter. All mutations are
+// driven in-process by the test. The HTTP side only exposes player endpoints.
+struct EventsFixture {
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::deque<std::string> frames;
+    std::map<std::string,std::string> songs{{"a","Original title"},{"b","Control title"}};
+    std::map<std::string,std::string> names{{"album","Album"},{"artist","Artist"},{"playlist","Playlist"}};
+    std::string imported="2025-01-01T00:00:00Z";
+    Counts calls;
+    std::string brokenId, wrongId, eventType="text/event-stream";
+    int eventStatus=200, songStatus=200;
+    bool expired=false, stopping=false;
+    void send(std::string frame) {
+        std::lock_guard lock(mutex);
+        frames.push_back(std::move(frame));
+        wake.notify_all();
+    }
+    Counts counts() {
+        std::lock_guard lock(mutex);
+        return calls;
+    }
+    Handler handle(const httplib::Request& request,httplib::Response& reply,const std::string& token) {
+        std::lock_guard lock(mutex);
+        const auto& path=request.path;
+        if (path=="/auth/login") ++calls["login"];
+        if (path=="/rest/search3.view") ++calls["subsonic search"];
+        if (path.rfind("/api/",0)!=0) return Handler::Unhandled;
+        if (request.get_header_value("x-nd-authorization")!="Bearer "+token) {
+            reply.status=401;
+            return Handler::Handled;
+        }
+        if (path=="/api/events") {
+            ++calls["events"];
+            reply.status=eventStatus;
+            if (eventStatus!=200) return Handler::Handled;
+            if (eventType!="text/event-stream") reply.set_content("wrong type",eventType);
+            else reply.set_chunked_content_provider(eventType,[this](size_t offset,httplib::DataSink& sink) {
+                std::string frame;
+                if (!offset) frame="event: serverStart\r\ndata: {}\r\n\r\n";
+                else {
+                    std::unique_lock lock(mutex);
+                    wake.wait_for(lock,200ms,[&] {return stopping || !frames.empty();});
+                    if (stopping) {sink.done();return true;}
+                    if (frames.empty()) frame=": heartbeat\n\n";
+                    else {frame=std::move(frames.front());frames.pop_front();}
+                }
+                if (frame.empty()) {sink.done();return true;}
+                return sink.write(frame.data(),frame.size());
+            });
+            return Handler::Handled;
+        }
+        const auto id=request.get_param_value("id");
+        const auto album=request.get_param_value("album_id");
+        ++calls[path+(id.empty()?"":"/"+id)+(album.empty()?"":"/album/"+album)];
+        auto entity=names.find(path.substr(5));
+        if (entity!=names.end()) {
+            const bool found=id.empty() || id==entity->first;
+            reply.set_header("x-total-count",found?"1":"0");
+            reply.set_content(found?"[{\"id\":"+jsonString(entity->first)+",\"name\":"+jsonString(entity->second)+
+                ",\"importedAt\":"+jsonString(imported)+"}]":"[]","application/json");
+        } else if (path=="/api/song") {
+            if (expired) {expired=false;reply.status=401;return Handler::Handled;}
+            if (songStatus!=200) {reply.status=songStatus;return Handler::Handled;}
+            if (!id.empty() && id==brokenId) {reply.set_content("{}","application/json");return Handler::Handled;}
+            std::string rows="[";
+            for (const auto& [key,title]:songs) {
+                if (!id.empty() && (id==wrongId ? key!="b" : key!=id)) continue;
+                if (rows.size()>1) rows+=',';
+                rows+="{\"id\":"+jsonString(key)+",\"title\":"+jsonString(title)+",\"albumId\":\"album\"}";
+            }
+            reply.set_content(rows+"]","application/json");
+        } else return Handler::Unhandled;
+        return Handler::Handled;
+    }
+};
+
+std::map<std::string,std::string> savedSongs(Store& store,Id account) {
+    std::map<std::string,std::string> saved;
+    for (auto& song:store.browseList(account,tracks,{}).tracks) saved.emplace(song.id,song.title);
+    return saved;
+}
+
+void checkCatalog(EventsFixture& fixture,Store& store,HttpClient& http,Id id) {
+    CatalogSync sync(store,http);
+    auto cached=[&] {return savedSongs(store,id);};
+    until("the initial native catalog and event subscription",[&] {
+        return cached()==fixture.songs && fixture.counts()["events"]==1 && !sync.state(id,tracks).pending;
+    });
+    auto before=fixture.counts();
+    {
+        std::lock_guard lock(fixture.mutex);
+        fixture.songs["a"]="Renamed title";
+        fixture.songs["c"]="Added title";
+    }
+    fixture.send("event: keepAlive\ndata: {}\n\nevent: refreshResource\r\ndata: {\"song\":\r\n");
+    fixture.send("data: [\"a\",\"a\",\"c\"]}\r\n\r\n");
+    until("the two requested songs to be published",[&] {return cached()==fixture.songs;});
+    {
+        std::lock_guard lock(fixture.mutex);
+        fixture.songs.erase("a");
+    }
+    fixture.send("event: refreshResource\ndata: {\"song\":[\"a\"]}\n\n");
+    until("deletion of the requested song",[&] {return cached()==fixture.songs;});
+    auto after=fixture.counts();
+    require(after["/api/song/a"]-before["/api/song/a"]==2 && after["/api/song/c"]-before["/api/song/c"]==1 &&
+            after["/api/song/b"]==before["/api/song/b"] && after["/api/song"]==before["/api/song"] &&
+            after["/api/album"]==before["/api/album"] && after["subsonic search"]==before["subsonic search"],
+            "Partial events requested the wrong IDs or enumerated the collection");
+    std::cout<<"PASS Navidrome partial update: rename, add, delete; 3 ID lookups, 0 collection reads; control song preserved"<<std::endl;
+
+    auto original=cached();
+    {
+        std::lock_guard lock(fixture.mutex);
+        fixture.songs["b"]="After retry";
+        fixture.brokenId="c";
+    }
+    fixture.send("event: refreshResource\ndata: {\"song\":[\"b\",\"c\"]}\n\n");
+    until("a failed second object",[&] {return !sync.state(id,tracks).error.empty();});
+    require(cached()==original,"A failed partial update published half its batch");
+    {
+        std::lock_guard lock(fixture.mutex);
+        fixture.brokenId.clear();
+        fixture.expired=true;
+    }
+    fixture.send("event: refreshResource\ndata: {\"song\":[\"c\"]}\n\n");
+    until("retry of both objects after reauthentication",[&] {return cached()==fixture.songs && sync.state(id,tracks).error.empty();});
+    require(fixture.counts()["login"]>after["login"],"Expired bearer token never caused a new login");
+    std::cout<<"PASS Navidrome partial update: failed batch retained old rows; 401 renewed login and retried pending IDs"<<std::endl;
+
+    before=fixture.counts();
+    {
+        std::lock_guard lock(fixture.mutex);
+        fixture.songs["c"]="Reconciled";
+        fixture.wrongId="c";
+    }
+    fixture.send("event: refreshResource\ndata: {\"song\":[\"c\"]}\n\n");
+    until("reconciliation after an incorrect ID filter",[&] {return cached()==fixture.songs;});
+    require(fixture.counts()["/api/song"]==before["/api/song"]+1,"Invalid ID response did not reconcile the collection");
+    fixture.send("event: refreshResource\ndata: not-json\n\n");
+    until("reconnection after malformed JSON",[&] {return fixture.counts()["events"]>before["events"];});
+    {
+        std::lock_guard lock(fixture.mutex);
+        fixture.wrongId.clear();
+        fixture.songs["c"]="After reconnect";
+    }
+    fixture.send("event: refreshResource\ndata: {\"song\":[\"c\"]}\n\n");
+    until("a partial update after reconnect",[&] {return cached()==fixture.songs;});
+    std::cout<<"PASS Navidrome wrong-ID reconciliation and partial update after malformed-event reconnect"<<std::endl;
+
+    before=fixture.counts();
+    {
+        std::lock_guard lock(fixture.mutex);
+        for (auto& entry:fixture.names) entry.second+=" renamed";
+    }
+    fixture.send("event: refreshResource\ndata: {\"album\":[\"album\"],\"artist\":[\"artist\"],\"playlist\":[\"playlist\"]}\n\n");
+    auto renamed=[&](BrowseKind kind,const char* name) {
+        auto page=store.browseList(id,{kind,{},{}},{});
+        return page.items.size()==1 && page.items.front().target.title==fixture.names.at(name);
+    };
+    until("album, artist, album artist and playlist names in the cache",[&] {
+        return renamed(BrowseKind::albums,"album") && renamed(BrowseKind::artists,"artist") &&
+               renamed(BrowseKind::albumArtists,"artist") && renamed(BrowseKind::playlists,"playlist");
+    });
+    after=fixture.counts();
+    for (const std::string name:{"album","artist","playlist"}) {
+        const auto path="/api/"+name;
+        require(after[path]==before[path] && after[path+"/"+name]-before[path+"/"+name]==(name=="artist"?2:1),
+                "Mixed notification did not fetch only the named resources");
+    }
+    before=after;
+    {
+        std::lock_guard lock(fixture.mutex);
+        fixture.imported="2025-01-02T00:00:00Z";
+        fixture.songs["b"]="Wildcard update";
+    }
+    fixture.send("event: refreshResource\ndata: {\"song\":[\"*\"]}\n\n");
+    until("the changed album's songs after a wildcard",[&] {return cached()==fixture.songs;});
+    after=fixture.counts();
+    require(after["/api/song"]==before["/api/song"] && after["/api/song/album/album"]>before["/api/song/album/album"] &&
+            after["/api/album"]>before["/api/album"],"Wildcard did not reconcile through the versioned album index");
+    std::cout<<"PASS Navidrome mixed resource IDs and wildcard reconciliation using the changed album's track list"<<std::endl;
+}
+
+void checkFailures(EventsFixture& fixture,Store& store,HttpClient& http,Server account) {
+    auto api=http.connect(account);
+    auto stop=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    require(stop!=nullptr,"Cannot create event cancellation handle");
+    std::unique_ptr<void,decltype(&CloseHandle)> handle(stop,CloseHandle);
+    auto rejectEvent=[](const ResourceChanges&) {throw Error("Unexpected notification");};
+    for (int status:{403,404,405,501,401,500}) {
+        {std::lock_guard lock(fixture.mutex);fixture.eventStatus=status;}
+        bool unavailable=false,transient=false;
+        try {unavailable=!api->listenForChanges(stop,rejectEvent);}
+        catch (const ConnectionError&) {transient=true;}
+        require((status==401 || status==500)?transient:unavailable,"Incorrect event failure classification");
+    }
+    {
+        std::lock_guard lock(fixture.mutex);
+        fixture.eventStatus=200;
+        fixture.eventType="text/html";
+        fixture.songStatus=403;
+    }
+    require(!api->listenForChanges(stop,rejectEvent),"HTML accepted as an event stream");
+    auto before=fixture.counts();
+    require(!api->browse(tracks,{},0).tracks.empty() && fixture.counts()["subsonic search"]==before["subsonic search"]+1,
+            "Denied native song API did not fall back to authenticated OpenSubsonic");
+    auto bad=account;
+    bad.password+="invalid";
+    require(!http.connect(bad)->listenForChanges(stop,rejectEvent),"Invalid native credentials were accepted");
+    {
+        CatalogSync sync(store,http);
+        until("the unsupported event retry date",[&] {
+            return store.server(account.id).nextEventCheckMs>nowMs()+metadataRecheckInterval.count()-60000;
+        });
+    }
+    std::cout<<"PASS Navidrome event HTTP errors, invalid credentials, wrong content type, persisted retry, and OpenSubsonic fallback"<<std::endl;
+}
+}
+
+void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string& user,const std::string& password,const std::string& token) {
+    EventsFixture fixture;
+    server.set_pre_routing_handler([&](const auto& req,auto& res) {return fixture.handle(req,res,token);});
+    const int port=server.bind_to_any_port(loopback.address());
+    require(port>0,"Cannot bind the Navidrome test listener");
+    std::thread listener([&] {server.listen_after_bind();});
+    auto shutdown=[&] {
+        {std::lock_guard lock(fixture.mutex);fixture.stopping=true;}
+        fixture.wake.notify_all();
+        server.stop();
+        listener.join();
+    };
+    try {
+        server.wait_until_ready();
+        Store store(std::filesystem::temp_directory_path()/("Navidrome-"+randomHex()));
+        Server account;
+        account.name="Event test";
+        account.url=loopback.origin(port);
+        account.user=user;
+        account.password=password;
+        HttpClient http;
+        std::vector<Server> accounts{account};
+        store.saveProfiles(accounts,128,false);
+        account=store.server(accounts.front().id);
+        store.rememberServerSoftware(account,http.connect(account)->querySoftwareType());
+        account=store.server(account.id);
+        require(account.isNavidrome(),"Imposter discovery did not enable the native API");
+        checkCatalog(fixture,store,http,account.id);
+        checkFailures(fixture,store,http,account);
+    } catch (...) {shutdown();throw;}
+    shutdown();
+}
+}
