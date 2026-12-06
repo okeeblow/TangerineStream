@@ -1,3 +1,10 @@
+Tangerine Stream 0.73 (December 5th, 2026):
+* keep Title and Artist visible in narrow lists
+* more room for track numbers
+* skip the Album column inside an album
+* make room for Disc even if there's only a disc 1
+* Windows short dates for Date Added
+
 Tangerine Stream 0.72 (December 4th, 2026):
 * one cover per album
 * show the track list when there's room for two rows of covers and a dozen songs
