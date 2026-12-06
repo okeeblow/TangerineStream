@@ -136,6 +136,38 @@ void checkSupportedLayouts(const fs::path& root,const tangerine::Server& account
     require(Store(seed).servers().size()==1,"Could not reopen the library after releasing its write lock");
 }
 
+void checkPreviewUpgrade(const fs::path& root) {
+    constexpr const char* migrations[]={
+#include "migrations.inc"
+    };
+    const auto directory=root/L"album-numbering-preview";
+    fs::create_directory(directory);
+    const auto file=directory/L"library.sqlite3";
+    {
+        Database db(file,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE);
+        for (size_t i=0;i<12;++i) db.exec(migrations[i]);
+        db.exec("PRAGMA user_version=14;"
+                "INSERT INTO servers(id,name,url,user,password,native,cache_favorites) VALUES(1,'Preview','http://127.0.0.1','preview','',0,0);"
+                "INSERT INTO pending_listens(server,remote_id,listened_at_ms) VALUES(1,'preview-song',123)");
+    }
+    const auto incomplete=root/L"incomplete-upgrade";
+    fs::create_directory(incomplete);
+    const auto damaged=incomplete/L"library.sqlite3";
+    fs::copy_file(file,damaged);
+    { Database db(damaged,SQLITE_OPEN_READWRITE); db.exec("PRAGMA user_version=12; DROP TABLE lyrics"); }
+    const auto original=contents(damaged);
+    expectIncompatible(incomplete,ServerRecovery::automatic,"database layout");
+    require(contents(damaged)==original,"A failed upgrade changed the original schema or version");
+    for (int attempt=0;attempt<2;++attempt) {
+        Store store(directory,ServerRecovery::automatic);
+        require(store.pendingListenCount(1)==1 && store.servers().size()==1,"Lost the preview library during upgrade");
+        Database db(file,SQLITE_OPEN_READONLY);
+        Query library(db,"SELECT count(*) FROM server_libraries");
+        require(library.next() && library.number()==0,"Preview schema did not upgrade");
+    }
+    require(!fs::exists(directory/Store::separateLibraryDirectory),"Diverted a recognized preview into recovery");
+    std::cout<<"PASS recovery: renumbered preview upgraded with its account and pending listen"<<std::endl;
+}
 }
 
 void checkRecovery(const std::string& origin,const std::string& user,const std::string& password) {
@@ -149,6 +181,7 @@ void checkRecovery(const std::string& origin,const std::string& user,const std::
     const auto root=fs::temp_directory_path()/("TangerineRecovery-"+tangerine::randomHex());
     require(fs::create_directory(root),"Expected a new test directory");
     checkSupportedLayouts(root,account);
+    checkPreviewUpgrade(root);
     const auto seed=root/L"library.sqlite3";
     makeFutureLibrary(seed,&account);
     for (const auto& test:cases) {

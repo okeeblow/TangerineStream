@@ -152,6 +152,12 @@ void migrateLibrary(sqlite3* db) try {
         renameArtworkColumn("requested_size", "requested_max_edge_px");
         renameArtworkColumn("pixel_size", "cached_longest_edge_px");
     }
+    // Album numbering shipped in preview databases as 013 and 014 before
+    // the two data-only migrations ahead of it were removed.
+    if ((schema == 13 || schema == 14) && !hasColumn(db, "servers", "filter_libraries")) {
+        static const auto albumNumbering = expectedSchema(12);
+        if (readSchema(db) == albumNumbering) schema = 12;
+    }
     for (; schema < latest; ++schema) {
         const int status = sqlite3_exec(db, migrations[schema], nullptr, nullptr, nullptr);
         if (status != SQLITE_OK) databaseError(db);
