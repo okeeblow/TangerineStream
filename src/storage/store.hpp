@@ -81,7 +81,8 @@ public:
     void rememberPage(Id server, const BrowseLocation& location, bool unfiltered,
                       int offset, BrowsePage& page);
     BrowsePage cachedPage(Id server, const BrowseLocation& location, const std::string& query, int offset);
-    BrowsePage browseList(Id server, const BrowseLocation& location, const std::string& query);
+    BrowsePage browseList(Id server, const BrowseLocation& location, const std::string& query,
+                          bool* serverHasDiscNumbers = nullptr);
     bool hasBrowseList(Id server, const BrowseLocation& location);
     std::filesystem::path databasePath() const { return cache_.parent_path() / L"library.sqlite3"; }
     Track track(Id key);

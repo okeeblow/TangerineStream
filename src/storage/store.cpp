@@ -817,7 +817,8 @@ BrowsePage Store::cachedPage(Id server, const BrowseLocation& location, const st
     return readPage([this](const char* sql) { return prepare(sql); }, server, location, query, offset, pageSize);
 }
 
-BrowsePage Store::browseList(Id server, const BrowseLocation& location, const std::string& query) {
+BrowsePage Store::browseList(Id server, const BrowseLocation& location, const std::string& query,
+                            bool* serverHasDiscNumbers) {
     // A large projection gets one consistent WAL snapshot without holding the playback store's mutex.
     sqlite3* reader = nullptr;
     const int status = sqlite3_open_v2(utf8(databasePath().wstring()).c_str(), &reader, SQLITE_OPEN_READONLY, nullptr);
@@ -829,7 +830,12 @@ BrowsePage Store::browseList(Id server, const BrowseLocation& location, const st
     Statement(reader, "BEGIN").run();
     Statement account(reader, "SELECT 1 FROM servers WHERE id=? AND configured=1");
     account.bind(server);
+    if (serverHasDiscNumbers) *serverHasDiscNumbers = false;
     if (!account.row()) return {};
+    if (serverHasDiscNumbers) {
+        Statement disc(reader, "SELECT 1 FROM tracks WHERE server=? AND disc_number>0 LIMIT 1");
+        *serverHasDiscNumbers = disc.bind(server).row();
+    }
     return readPage([reader](const char* sql) { return Statement(reader, sql); }, server, location, query, 0, INT_MAX);
 }
 

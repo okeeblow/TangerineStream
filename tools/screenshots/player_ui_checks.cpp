@@ -12,7 +12,7 @@ namespace fs=std::filesystem;
 using namespace tangerine;
 constexpr int queryId=1206, playlistId=1122, jumpId=4918, modeId=4933, resultsId=0x7155;
 std::wstring profile, desktopName, menuChoice;
-UINT_PTR nextNavigationId=40, albumsNavigationId=0;
+UINT_PTR nextNavigationId=40, albumsNavigationId=0, tracksNavigationId=0;
 int nativeQueries=0;
 bool jumpRequested=false;
 
@@ -54,6 +54,7 @@ LRESULT CALLBACK hostProc(HWND window,UINT msg,WPARAM w,LPARAM l) {
             const auto& item=reinterpret_cast<NAVINSERTSTRUCT*>(w)->item;
             ++nextNavigationId;
             if (item.pszText && std::wstring_view(item.pszText)==L"Albums") albumsNavigationId=nextNavigationId;
+            if (item.pszText && std::wstring_view(item.pszText)==L"Tracks") tracksNavigationId=nextNavigationId;
             return nextNavigationId;
         }
         if (l==ML_IPC_NAVITEM_GETINFO) {
@@ -216,7 +217,7 @@ void seedAlbums(const fs::path& directory) {
     store.saveProfiles(accounts,128,false);
     store.setOfflineMode(true);
     const Id server=accounts[0].id;
-    BrowsePage albums;
+    BrowsePage albums, allTracks;
     for (const auto number : {1,2}) {
         const auto id=std::to_string(number);
         LibraryItem album{{BrowseKind::albumTracks,id,number==1 ? "&TWICE" : std::string(200,'W'),server},"Artist",{},number};
@@ -231,15 +232,35 @@ void seedAlbums(const fs::path& directory) {
             song.albumId=id;
             song.duration=210;
             song.trackNumber=track;
-            song.artist="Artist";
+            song.artist="The Orchestra with a Very Long Recording Credit";
+            song.genre="Pop";
+            // Only the other album tags disc 1. The open album has no disc tags.
+            song.discNumber=number==2 ? 1 : 0;
             song.suffix="flac";
             song.year=2026;
             song.metadata.tags["year"]=number==1 ? R"(2026\\2026-12-01)" : "2026";
+            song.metadata.tags["created"]="2026-12-05T00:30:00Z";
+            song.metadata.tags["bpm"]="120";
             songs.tracks.push_back(song);
+            allTracks.tracks.push_back(song);
         }
         store.rememberPage(server,album.target,true,0,songs);
     }
+    LibraryItem radioIntros{{BrowseKind::albumTracks,"intros","Z radio introductions",server},{},{},150};
+    albums.items.push_back(radioIntros);
     store.rememberPage(server,{BrowseKind::albums,{},{}},true,0,albums);
+    // A first screen without artist tags must not hide credits elsewhere in the loaded list.
+    for (int i=1;i<=150;++i) {
+        Track intro;
+        intro.server=server;
+        intro.id="intro-"+std::to_string(i);
+        intro.title="! Intro "+std::to_string(i);
+        intro.album=radioIntros.target.title;
+        intro.albumId=radioIntros.target.id;
+        intro.suffix="flac";
+        allTracks.tracks.push_back(std::move(intro));
+    }
+    store.rememberPage(server,{BrowseKind::tracks,{},{}},true,0,allTracks);
 }
 
 void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
@@ -271,7 +292,7 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
         return widths;
     };
     resize(1050,290);
-    pumpUntil("The first Albums page did not arrive",[&] {return ListView_GetItemCount(albums)==2;});
+    pumpUntil("The first Albums page did not arrive",[&] {return ListView_GetItemCount(albums)==3;});
     require(!IsWindowVisible(tracks),"The compact Albums view split the pane");
     resize(1050,1600);
     require(IsWindowVisible(tracks) && IsWindowVisible(picker),"Roomy Albums did not show the track list and column picker");
@@ -316,6 +337,33 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     const auto first=headers();
     require(first.count(L"Year") && first.at(L"Year")>=ListView_GetStringWidth(tracks,LR"(2026\\2026-12-01)"),
             "The initial Year column clipped a compound date");
+    require(first.count(L"Artist") && first.count(L"Track") && first.count(L"Genre") && first.count(L"Format") &&
+            first.count(L"Disc") && !first.count(L"Album") && !first.count(L"Album artist"),
+            "Album headers lost server disc tags or repeated the album or artist credit");
+    auto cellText=[&](const wchar_t* column) {
+        for (int i=0;i<Header_GetItemCount(header);++i) {
+            wchar_t name[64]{},value[256]{};
+            LVCOLUMNW field{};
+            field.mask=LVCF_TEXT; field.pszText=name; field.cchTextMax=64;
+            ListView_GetColumn(tracks,i,&field);
+            if (std::wstring_view(name)!=column) continue;
+            ListView_GetItemText(tracks,0,i,value,256);
+            return std::wstring(value);
+        }
+        throw Error("Missing test column");
+    };
+    require(cellText(L"Disc").empty(),"The album acquired a disc number from a different record");
+    SYSTEMTIME utc{2026,12,0,5,0,30}, local{};
+    wchar_t shortDate[128]{};
+    require(SystemTimeToTzSpecificLocalTime(nullptr,&utc,&local) &&
+            GetDateFormatW(LOCALE_USER_DEFAULT,DATE_SHORTDATE,&local,nullptr,shortDate,128) &&
+            cellText(L"Date added")==shortDate,"Date added did not use the local Windows short date");
+    resize(240,1600);
+    const auto narrowAlbum=headers();
+    require(narrowAlbum.count(L"Title") && narrowAlbum.count(L"Artist") && !narrowAlbum.count(L"Format") &&
+            narrowAlbum.at(L"Artist")<first.at(L"Artist"),"Narrow album lost the artist to secondary metadata");
+    resize(1050,1600);
+    require(headers()==first,"Widening the album did not restore its measured columns");
     select(1);
     require(rect(picker).bottom<=rect(ListView_GetHeader(tracks)).top,"Long album name overlapped the columns");
     require(headers()==first,"Changing albums refitted the existing track table");
@@ -348,7 +396,44 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     require(hit.right-hit.left>=MulDiv(48,dpi,96) && hit.bottom-hit.top>=MulDiv(48,dpi,96),
             "Touch column picker was too small");
     DestroyWindow(view);
-    std::cout<<"PASS Albums at "<<dpi<<" DPI: Traditional and Touch splits, undo, compound Year, steady headers, and per-pane column menus"<<std::endl;
+    view=reinterpret_cast<HWND>(plugin->MessageProc(ML_MSG_TREE_ONCREATEVIEW,tracksNavigationId,
+                                                    reinterpret_cast<INT_PTR>(library),0));
+    require(IsWindow(view),"Could not open Tracks");
+    verifyDesktop(GetWindowThreadProcessId(view,nullptr));
+    tracks=GetDlgItem(view,IDC_TRACKS);
+    resize(1600,760);
+    pumpUntil("Missing mixed track fixture",[&] {return ListView_GetItemCount(tracks)==153;});
+    auto previous=headers();
+    require(previous.count(L"Artist") && previous.count(L"Album") && previous.count(L"Format") && !previous.count(L"BPM"),
+            "The wide Tracks table lost mixed-album credits or added tempo without a request");
+    for (int width=1000;width>=120;width-=20) {
+        resize(width,760);
+        const auto current=headers();
+        for (const auto& field : current)
+            require(previous.count(field.first),"Shrinking introduced a lower-priority column");
+        if (current.count(L"Format"))
+            require(current.count(L"Genre") && current.count(L"Year"),"Format outlasted genre or year");
+        if (current.count(L"Date added")) require(current.count(L"Format"),"Date added outlasted format");
+        if (current.count(L"Year")) require(current.count(L"Disc"),"Year outlasted a server's tagged disc");
+        if (current.count(L"Year") || current.count(L"Genre"))
+            require(current.count(L"Album") && current.count(L"Artist"),"Track metadata displaced identifying credits");
+        if (width==360) require(current.count(L"Album") && current.count(L"Artist"),"Long credits could not share a narrow table");
+        if (width==240) require(current.count(L"Artist") && !current.count(L"Album"),"Artist lost priority as Tracks narrowed");
+        previous=current;
+    }
+    require(previous.size()==1 && previous.count(L"Title"),"The narrowest Tracks table did not retain its title");
+    picker=GetDlgItem(view,IDC_CHOOSE_COLUMNS);
+    menuChoice=L"Format";
+    SendMessageW(picker,BM_CLICK,0,0);
+    require(headers().count(L"Format"),"An explicitly chosen format did not survive the narrow layout");
+    resize(1600,760);
+    menuChoice=L"Genre";
+    SendMessageW(picker,BM_CLICK,0,0);
+    resize(240,760);
+    resize(1600,760);
+    require(!headers().count(L"Genre"),"Widening restored an explicitly hidden genre");
+    DestroyWindow(view);
+    std::cout<<"PASS Albums and Tracks at "<<dpi<<" DPI: album layouts, compound Year, steady headers, horizontal resizing, and column overrides"<<std::endl;
 }
 
 void runOnDesktop(HDESK desktop,LibraryCheck check) {

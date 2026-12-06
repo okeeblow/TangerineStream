@@ -21,9 +21,7 @@ void setListHeader(HWND list, const Columns& fields, const std::vector<std::stri
     }
 }
 
-void ReportColumns::fit(HWND list, const Columns& fields, const std::vector<std::string>& configured,
-                        const ColumnPolicy& policy, int rowCount, bool albumTracks, bool filter, const Cell& cell) {
-    if (fields.empty()) return;
+void ReportColumns::measure(HWND list, const Columns& fields, int rowCount, const ReportContext& context, const Cell& cell) {
     const auto currentFont = reinterpret_cast<HFONT>(SendMessageW(list, WM_GETFONT, 0, 0));
     const auto currentDpi = windowDpi(list);
     if (dpi != currentDpi || font != currentFont) {
@@ -31,11 +29,15 @@ void ReportColumns::fit(HWND list, const Columns& fields, const std::vector<std:
         font = currentFont;
         headerWidth.clear();
         contentWidth.clear();
+        firstValue.clear();
+        varying.clear();
+        distinctCredits = distinctCounts = includeDisc = false;
         measured = false;
         appliedWidth.clear();
         manualWidth.clear();
     }
-    const bool sample = !measured && rowCount > (filter ? 1 : 0);
+    const bool summary = !context.summaryField.empty();
+    const bool sample = !measured && rowCount > (summary ? 1 : 0);
     if (headerWidth.empty() || sample) {
         HDC dc = GetDC(list);
         const auto prior = SelectObject(dc, font);
@@ -44,22 +46,106 @@ void ReportColumns::fit(HWND list, const Columns& fields, const std::vector<std:
             GetTextExtentPoint32W(dc, text.data(), static_cast<int>(text.size()), &size);
             return static_cast<int>(size.cx);
         };
-        const int first = std::clamp(ListView_GetTopIndex(list), 0, std::max(0, rowCount - 1));
-        const int end = std::min(rowCount, first + std::clamp(ListView_GetCountPerPage(list) + 1, 32, 128));
-        for (const auto& field : fields) {
+        // The first filter row totals every group and has no metadata of its own.
+        const int first = std::max(summary ? 1 : 0, std::clamp(ListView_GetTopIndex(list), 0, std::max(0, rowCount - 1)));
+        const int sampleSize = std::clamp(ListView_GetCountPerPage(list) + 1, 32, 128);
+        for (const auto& field : fields)
             headerWidth[field.key] = extent(field.label) + MulDiv(18, dpi, 96);
-            if (!sample) continue;
-            for (int i = first; i < end; ++i) {
+        auto measureRows = [&](int start) {
+            const int end = start + std::min(sampleSize, rowCount - start);
+            for (const auto& field : fields) for (int i = start; i < end; ++i) {
                 const auto text = cell(i, field.key);
+                if (std::string_view(field.key) == "albumArtist" && text != cell(i, "artist")) distinctCredits = true;
                 if (text.empty()) continue;
+                const auto [firstText, fresh] = firstValue.try_emplace(field.key, text);
+                if (!fresh && firstText->second != text) varying.insert(field.key);
+                if (std::string_view(field.key) == "items" && text != cell(i, "songCount")) distinctCounts = true;
                 auto& width = contentWidth[field.key];
                 width = std::max(width, extent(text) + MulDiv(12, dpi, 96));
+            }
+        };
+        if (sample) {
+            measureRows(first);
+            // An opening page can lack credits that are already in memory. Measure
+            // one more window for each missing identifier we find in the loaded tracks.
+            if (findColumn(fields, "album")) {
+                includeDisc = context.serverHasDiscNumbers || contentWidth.count("disc");
+                for (const char* key : {"artist", "album", "albumArtist"}) {
+                    if (contentWidth.count(key)) continue;
+                    for (int i = 0; i < rowCount; ++i) {
+                        if (i >= first && i - first < sampleSize) continue;
+                        if (cell(i, key).empty()) continue;
+                        measureRows(i);
+                        break;
+                    }
+                }
             }
         }
         SelectObject(dc, prior);
         ReleaseDC(list, dc);
         measured = sample;
     }
+}
+
+ReportColumns::Order ReportColumns::columnOrder(const ReportContext& context) const {
+    Order order;
+    if (!context.summaryField.empty()) {
+        if (context.summaryField == "album") order.metadata.push_back("year");
+        order.metadata.push_back("songCount");
+        if (distinctCounts) order.metadata.push_back("items");
+        order.metadata.push_back("duration_seconds");
+        return order;
+    }
+
+    const bool songs = trackView(context.kind);
+    order.albumSequence = context.kind == BrowseKind::albumTracks && !varying.count("album");
+    const bool duplicateCredits = !distinctCredits && contentWidth.count("artist") && contentWidth.count("albumArtist");
+    auto useful = [&](const std::string& key) {
+        if (key == "disc") return includeDisc;
+        if (!contentWidth.count(key)) return false;
+        if (key == "album" && order.albumSequence) return false;
+        if (duplicateCredits && key == (songs ? "albumArtist" : "artist")) return false;
+        if (key == "details") {
+            if (context.kind == BrowseKind::playlists && contentWidth.count("songCount")) return false;
+            if ((context.kind == BrowseKind::artists || context.kind == BrowseKind::albumArtists ||
+                 context.kind == BrowseKind::genres) && contentWidth.count("albumCount")) return false;
+        }
+        if (varying.count(key)) return true;
+        const auto& value = firstValue.at(key);
+        if (((key == "artist" || key == "albumArtist") && value == context.artist) ||
+            (key == "genre" && value == context.genre)) return false;
+        return std::find(context.groupFields.begin(), context.groupFields.end(), key) == context.groupFields.end();
+    };
+    auto add = [&](auto& keys, const std::string& key) {
+        if (useful(key)) keys.push_back(key);
+    };
+    if (songs) {
+        add(order.identity, contentWidth.count("artist") ? "artist" : "albumArtist");
+        add(order.identity, order.albumSequence ? "track" : "album");
+        add(order.identity, "disc");
+    } else {
+        add(order.identity, "albumArtist");
+        add(order.identity, "artist");
+    }
+
+    // The sort field explains the current order. Internal IDs, paths, and comments
+    // otherwise appear only when the listener explicitly chooses them.
+    const std::string sortField = context.sortField == "releaseYear" ? "year" : std::string(context.sortField);
+    if (useful(sortField)) order.sortField = sortField;
+    if (context.kind == BrowseKind::offline) add(order.metadata, "cache");
+    if (context.kind == BrowseKind::playlists) add(order.metadata, "owner");
+    for (const char* key : {"albumCount", "songCount", "duration_seconds", "year", "genre", "details",
+                            "albumArtist", "rating_fraction", "playCount", "played",
+                            "starred", "updated", "public", "track", "cache", "format",
+                            "bit_rate_kbps", "sample_rate_hz", "bits_per_sample", "channels", "created"})
+        add(order.metadata, key);
+    return order;
+}
+
+void ReportColumns::fit(HWND list, const Columns& fields, const std::vector<std::string>& configured,
+                        const ColumnPolicy& policy, int rowCount, const ReportContext& context, const Cell& cell) {
+    if (fields.empty()) return;
+    measure(list, fields, rowCount, context, cell);
     RECT outer{};
     GetWindowRect(list, &outer);
     // Always budget for the scrollbar so selecting a shorter album leaves its headers still.
@@ -82,49 +168,94 @@ void ReportColumns::fit(HWND list, const Columns& fields, const std::vector<std:
         return std::find(keys.begin(), keys.end(), key) != keys.end();
     };
     std::vector<std::string> next;
-    int used = 0;
-    auto add = [&](const std::string& key, bool required) {
-        if (!headerWidth.count(key) || contains(next, key) || (key != title && contains(policy.hidden, key))) return;
-        const int pixels = preferred(key);
-        if (!required && (!contentWidth.count(key) || pixels > width - used)) return;
-        next.push_back(key);
-        // A single long title still leaves room for useful metadata.
-        used += key == title && !manualWidth.count(key) ? std::min(pixels, std::max(MulDiv(110, dpi, 96), width / 2))
-                                                        : pixels;
-    };
+    std::map<std::string, int> widths;
     if (!policy.automatic) {
-        next = configured;
-    } else {
-        if (albumTracks) add("track", true);
-        add(title, true);
-        if (!filter && contains(configured, std::string("duration_seconds"))) add("duration_seconds", true);
-        for (const auto& key : policy.pinned) add(key, true);
-        if (albumTracks) {
-            for (const char* key :
-                 {"year", "artist", "format", "genre", "disc", "cache", "rating_fraction", "playCount"})
-                add(key, false);
-        } else {
-            for (const auto& key : configured) add(key, false);
-            for (const char* key : {"year", "songCount", "duration_seconds", "genre", "format", "playCount",
-                                    "rating_fraction", "created", "played"})
-                add(key, false);
+        next = configured.empty() ? std::vector<std::string>{title} : configured;
+        int others = 0;
+        for (const auto& key : next) {
+            widths[key] = preferred(key);
+            if (key != title) others += widths[key];
         }
+        if (contains(next, title) && !manualWidth.count(title)) {
+            const int minimum = std::max(headerWidth.at(title), MulDiv(68, dpi, 96));
+            widths[title] = std::clamp(width - others, minimum, std::max(minimum, preferred(title)));
+        }
+    } else {
+        int remaining = width;
+        std::vector<std::string> flexible;
+        auto reserve = [&](const std::string& key, bool compact, bool required = false) {
+            if (widths.count(key) || !headerWidth.count(key) || (key != title && contains(policy.hidden, key)) ||
+                (!required && !contentWidth.count(key) && !(key == "disc" && includeDisc))) return true;
+            if (!required && !distinctCredits && ((key == "albumArtist" && widths.count("artist")) ||
+                (key == "artist" && widths.count("albumArtist")))) return true;
+            int pixels = preferred(key);
+            if (compact && !manualWidth.count(key))
+                pixels = std::min(pixels, std::max(headerWidth.at(key), MulDiv(88, dpi, 96)));
+            if (!required && pixels > remaining) return false;
+            widths[key] = pixels;
+            remaining -= pixels;
+            if (compact && !manualWidth.count(key)) flexible.push_back(key);
+            return true;
+        };
+        reserve(title, true, true);
+        for (const auto& key : policy.pinned) reserve(key, false, true);
+
+        const auto order = columnOrder(context);
+        bool fits = true;
+        for (const auto& key : order.identity) {
+            fits = reserve(key, key != "track" && key != "disc");
+            if (!fits) break;
+        }
+        // Share space between the identifying text columns before admitting more headings.
+        auto growText = [&](int limit) {
+            auto growing = flexible;
+            while (remaining > 0 && !growing.empty()) {
+                const int share = std::max(1, remaining / static_cast<int>(growing.size()));
+                for (auto it = growing.begin(); it != growing.end();) {
+                    int& pixels = widths[*it];
+                    const int target = std::min(preferred(*it), std::max(pixels, limit));
+                    const int extra = std::min({share, remaining, target - pixels});
+                    pixels += extra;
+                    remaining -= extra;
+                    if (pixels == target) it = growing.erase(it);
+                    else ++it;
+                }
+            }
+        };
+        growText(MulDiv(200, dpi, 96));
+        auto admit = [&](const std::string& key) {
+            const bool descriptive = key == "genre" || key == "albumArtist" || key == "owner" ||
+                                     key == "details" || key == "comment" || key == "path" || key == "id";
+            if (!reserve(key, descriptive)) return false;
+            if (descriptive) growText(MulDiv(200, dpi, 96));
+            return true;
+        };
+        if (fits && admit(order.sortField)) {
+            for (const auto& key : order.metadata) if (!admit(key)) break;
+        }
+        growText(width);
+        // Admission priority can change with the sort. Keep a heading under the
+        // pointer when the listener clicks it a second time to reverse the order.
+        auto append = [&](const std::string& key) {
+            if (widths.count(key) && !contains(next, key)) next.push_back(key);
+        };
+        if (order.albumSequence) {
+            append("disc");
+            append("track");
+        }
+        append(title);
+        for (const auto& key : policy.pinned) append(key);
+        for (const auto& key : order.identity) append(key);
+        for (const auto& key : order.metadata) append(key);
+        append(order.sortField);
     }
-    if (next.empty()) next.push_back(title);
     if (next != visible) {
         visible = next;
         setListHeader(list, fields, visible);
     }
-    int others = 0;
-    for (const auto& key : visible)
-        if (key != title) others += preferred(key);
     for (int i = 0; i < static_cast<int>(visible.size()); ++i) {
         const auto& key = visible[i];
-        int pixels = preferred(key);
-        if (key == title && !manualWidth.count(key)) {
-            const int minimum = std::max(headerWidth.at(key), MulDiv(68, dpi, 96));
-            pixels = std::clamp(width - others, minimum, std::max(pixels, minimum));
-        }
+        const int pixels = widths.at(key);
         if (ListView_GetColumnWidth(list, i) != pixels) ListView_SetColumnWidth(list, i, pixels);
         appliedWidth[key] = pixels;
     }

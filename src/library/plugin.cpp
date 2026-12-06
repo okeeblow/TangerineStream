@@ -181,6 +181,7 @@ struct SearchResult {
     std::optional<ViewOptions> layout;
     SortChoice sort{};
     std::map<Id, std::uint64_t> revisions;
+    bool serverHasDiscNumbers = false;
     std::string error;
     double seconds = 0;
 };
@@ -1712,6 +1713,7 @@ private:
         std::vector<Source> sources;
         int focused;
         std::string order;
+        bool serverHasDiscNumbers;
     };
     struct ImageSlot {
         int row;
@@ -1758,6 +1760,7 @@ private:
     bool touch = false;
     bool narrowAlbums = false;
     std::array<ReportColumns, 5> reports;
+    bool serverHasDiscNumbers = false;
     std::string reportKey(int pane) const;
     std::vector<std::string>& configuredColumns(int pane);
     Columns reportFields(int pane) const;
@@ -1956,6 +1959,7 @@ void View::resetContent() {
     cancelDrag();
     app->cancelSearch(hwnd);
     clearPreview();
+    serverHasDiscNumbers = false;
     projecting = false;
     detailsPending = false;
     cacheLabels.clear();
@@ -2031,16 +2035,20 @@ void View::readList(std::optional<ViewOptions> layout) {
     auto reuse = layout && request.kind == sourceKind() ? projectionSource : nullptr;
     app->search(hwnd, [owner = app.get(), sources = sources, request, query = query,
         project, settings, selection = layout ? FilterSelection{} : filterSelection, sort, reuse,
-        layout = std::move(layout), labels = cacheLabels](const Cancelled& cancelled) {
+        layout = std::move(layout), labels = cacheLabels, reuseDiscNumbers = serverHasDiscNumbers](const Cancelled& cancelled) {
         SearchResult result;
         result.layout = layout;
         result.sort = sort;
+        result.serverHasDiscNumbers = reuse && reuseDiscNumbers;
         result.rows = std::make_shared<BrowsePage>();
         for (const auto& source : sources) {
             if (cancelled()) return result;
             if (reuse) { result.revisions[source.server] = source.revision; continue; }
             result.revisions[source.server] = owner->catalog.state(source.server, request).revision;
-            auto rows = owner->store.browseList(source.server, request, query);
+            bool sourceHasDiscNumbers = false;
+            auto rows = owner->store.browseList(source.server, request, query,
+                result.serverHasDiscNumbers ? nullptr : &sourceHasDiscNumbers);
+            result.serverHasDiscNumbers |= sourceHasDiscNumbers;
             for (auto& item : rows.items) item.target.server = source.server;
             std::move(rows.items.begin(), rows.items.end(), std::back_inserter(result.rows->items));
             std::move(rows.tracks.begin(), rows.tracks.end(), std::back_inserter(result.rows->tracks));
@@ -2114,6 +2122,7 @@ void View::receive(SearchResult search) {
     loading = false;
     if (!search.error.empty()) { message = std::move(search.error); updateStatus(); return; }
     browseSeconds = search.seconds;
+    serverHasDiscNumbers = search.serverHasDiscNumbers;
     for (auto& source : sources) source.revision = search.revisions.at(source.server);
     app->submitDetails(hwnd, {});
     projecting = detailsPending = false;
@@ -2871,7 +2880,7 @@ void View::activate(int index) {
         return;
     }
     auto target = itemAt(index).target;
-    history.push_back({location, query, std::move(items), std::move(sources), index, savedOrder()});
+    history.push_back({location, query, std::move(items), std::move(sources), index, savedOrder(), serverHasDiscNumbers});
     location = std::move(target);
     reports = {};
     SetDlgItemTextW(hwnd, IDC_QUERY, L"");
@@ -2899,6 +2908,7 @@ void View::back() {
     }
     items = std::move(outer.items);
     sources = std::move(outer.sources);
+    serverHasDiscNumbers = outer.serverHasDiscNumbers;
     updateRowCount();
     if (outer.focused >= 0 && outer.focused < rowCount()) {
         ListView_SetItemState(list, outer.focused, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
@@ -4064,11 +4074,25 @@ void View::resizeColumns() {
             if (songs) return formatCell(key,trackValue(pane == 1 ? previewAt(index) : trackAt(index),key));
             return formatCell(key,browseField(itemAt(index),key));
         };
+        const auto sort = pane == 1 ? previewSort() : order;
+        ReportContext context{};
+        context.serverHasDiscNumbers = serverHasDiscNumbers;
+        context.kind = groupedAlbums() ? BrowseKind::albums : sourceKind();
+        if (pane >= 2) context.summaryField = options.filters[pane - 2];
+        else {
+            if (pane == 1) {
+                const bool mixed = location.kind == BrowseKind::playlists || location.kind == BrowseKind::favorites;
+                context.kind = mixed ? BrowseKind::tracks : BrowseKind::albumTracks;
+            }
+            if (pane == 0 && filtered()) context.groupFields = options.filters;
+            if (location.kind == BrowseKind::artistAlbums) context.artist = wide(location.title);
+            if (location.kind == BrowseKind::genreAlbums) context.genre = wide(location.title);
+            context.sortField = sort.key;
+        }
         auto& report = reports[pane];
         report.fit(control,reportFields(pane),configuredColumns(pane),options.columnPolicies[reportKey(pane)],
-            count,songs && (pane == 1 || location.kind == BrowseKind::albumTracks),pane >= 2,cell);
+            count,context,cell);
         if (pane < 2) {
-            const auto sort = pane == 1 ? previewSort() : order;
             const auto& keys = report.visible;
             const auto it = std::find(keys.begin(),keys.end(),sort.key);
             MLSkinnedListView_DisplaySort(control,it == keys.end() ? -1 : static_cast<int>(it-keys.begin()),
