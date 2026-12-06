@@ -94,6 +94,7 @@ struct Fixture {
     std::vector<std::string> playback;
 
     void save(Database& db) const;
+    void saveEntries(Database& db) const;
     void load(Database& db);
 };
 
@@ -104,5 +105,6 @@ extern const char metadataSongs[];
 void checkMusicTags(tangerine::HttpClient& http, tangerine::Server account);
 enum class LibraryCheck { jump, recovery, missingTable, layout, filenames };
 void checkPlayerUI(LibraryCheck check);
-void exportLibrary(const std::filesystem::path& destination, const std::string& user, const std::string& password);
+void exportLibrary(const std::filesystem::path& destination, const std::string& user, const std::string& password,
+                   const std::filesystem::path& gallery = {});
 } // namespace demo

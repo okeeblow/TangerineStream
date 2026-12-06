@@ -111,13 +111,16 @@ public:
         }
         return result+"]";
     }
-    std::string lyrics(const std::string& id,const std::string& title="") const {
+    std::string lyrics(const std::string& id,const std::string& title="",const std::string& artist="") const {
         auto where=fixture_.lyrics.find(id);
         if (where!=fixture_.lyrics.end()) return where->second;
-        for (const auto& track:fixture_.playback) {
-            if (fixture_.objects.at({"song",track}).name!=title) continue;
-            where=fixture_.lyrics.find(track);
-            if (where!=fixture_.lyrics.end()) return where->second;
+        if (title.empty()) return "[]";
+        for (const auto& [track,words]:fixture_.lyrics) {
+            const auto& song=fixture_.objects.at({"song",track});
+            if (song.name!=title) continue;
+            simdjson::dom::parser parser;
+            auto metadata=parser.parse(song.data).value();
+            if (artist.empty() || field(metadata,"artist")==artist) return words;
         }
         return "[]";
     }
@@ -438,7 +441,7 @@ void rest(Catalog& db,SmartPlaylists& smart,Jukebox& jukebox,bool sharingEnabled
     } else if (route=="getLyricsBySongId") {
         group("lyricsList","structuredLyrics",db.lyrics(id));
     } else if (route=="getLyrics") {
-        auto variants=db.lyrics("",param(request,"title"));
+        auto variants=db.lyrics("",param(request,"title"),param(request,"artist"));
         simdjson::dom::parser parser;
         std::string plain;
         const auto lyrics=parser.parse(variants).get_array().value();
@@ -597,7 +600,8 @@ int wmain(int argc,wchar_t** argv) {
             return 0;
         }
         demo::Loopback loopback{argc==4 && std::wstring_view(argv[3])==L"--ipv6"};
-        if (argc!=3 && !loopback.ipv6) throw tangerine::Error("Expected a command, a database or port, and optionally --ipv6.");
+        const bool gallery=argc==4 && std::wstring_view(argv[1])==L"refresh";
+        if (argc!=3 && !loopback.ipv6 && !gallery) throw tangerine::Error("Expected a command, a database or port, and optionally --ipv6.");
         std::string user,password;
         if (!std::getline(std::cin,user) || !std::getline(std::cin,password) || user.empty() || password.empty())
             throw tangerine::Error("Missing credentials on standard input.");
@@ -609,7 +613,7 @@ int wmain(int argc,wchar_t** argv) {
             if (command==L"check-stream") checkStream(origin,user,password);
             else demo::checkRecovery(origin,user,password);
         }
-        else if (std::wstring_view(argv[1])==L"refresh") demo::exportLibrary(argv[2],user,password);
+        else if (command==L"refresh") demo::exportLibrary(argv[2],user,password,gallery?argv[3]:L"");
         else if (command==L"serve" || command==L"serve-libraries" || command==L"check-navidrome")
             demo::serve(argv[2],loopback,user,password,command==L"check-navidrome",command==L"serve-libraries");
         else throw tangerine::Error("Unknown imposter-navidrome command.");

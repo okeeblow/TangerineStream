@@ -118,20 +118,10 @@ function Save-ClassicModernGallery {
     Click-First $ui.Item($form,1006)
     Command $form 1011
     Save-Shot 'classic-modern-album-tracks'
-    foreach ($pair in @(@('Genres','genres'),@('Album Artists','album-artists'),@('Artists','artists'),@('Tracks','tracks'),
-                         @('Playlists','playlists'))) {
-        Save-Category $pair[0] ('classic-modern-'+$pair[1]) $true ($pair[0] -eq 'Playlists')
-        if ($pair[0] -eq 'Playlists' -and $pose.playlist) {
-            $form=Wait-Library
-            $ui.SetText($ui.Item($form,1003),$pose.playlist); Command $form 1004
-            [void](Wait-For {$ui.SelectListItem($ui.Item($form,1006),$pose.playlist)} 'the featured playlist')
-            Command $form 1008
-            [void](Wait-For {$ui.ControlText($ui.Item($form,1013)).Contains('  |  ')} 'opened contents view')
-            Command $form 1051
-            [void](Wait-Library)
-            Save-Shot 'classic-modern-playlist-tracks'
-        }
+    foreach ($pair in @(@('Genres','genres'),@('Album Artists','album-artists'),@('Artists','artists'),@('Tracks','tracks'))) {
+        Save-Category $pair[0] ('classic-modern-'+$pair[1])
     }
+    Save-ServerPlaylists
     Save-Category 'Favorites' 'classic-modern-favorites' $false
     Select-View 'Tracks'
     $form=Wait-Library
@@ -332,7 +322,7 @@ function Invoke-Launcher {
         $secret=$null
         if ($refresh) {
             $secret=if ([Console]::IsInputRedirected) {ConvertTo-SecureString ([Console]::ReadLine()) -AsPlainText -Force}
-                    else {Read-Host 'Navidrome password for okeeblow at https://music.cooltrainer.org' -AsSecureString}
+                    else {Read-Host 'Navidrome password for tangerine at https://music.cooltrainer.org' -AsSecureString}
         }
         try {
             $supervisor=Start-PrivateProcess $hostTool $arguments $root $refresh $true $true
@@ -372,9 +362,12 @@ function Invoke-Refresh {
     $password=[Console]::ReadLine()
     if (!$password) {throw 'Missing Navidrome password.'}
     Build-Tools
-    $export=Start-PrivateProcess $imposter ('refresh "'+(Join-Path $run 'demo.sqlite3')+'"') $run $true $true
+    $arguments='refresh "'+(Join-Path $run 'demo.sqlite3')+'"'
+    # Keep the other gallery poses and their music when refreshing the server playlists.
+    if (Test-Path -LiteralPath $demo) {$arguments+=' "'+$demo+'"'}
+    $export=Start-PrivateProcess $imposter $arguments $run $true $true
     try {
-        Write-Login $export 'okeeblow' $password
+        Write-Login $export 'tangerine' $password
         $password=$null
         Write-Log $export.StandardOutput.ReadToEnd().TrimEnd()
         $export.WaitForExit()
@@ -587,6 +580,7 @@ function Set-TrackEqualizer($song) {
         'soundtrack' {if ($song.artist -eq 'Jerry Martin') {'Live'} else {'Classical'};break}
         'folk|acoustic|ambient' {'Soft';break}
         'pop|indietronica' {'Pop';break}
+        '^alternative$' {if ($song.artist -eq 'Billy Talent') {'Rock'} else {'Flat'};break}
         default {if ($song.artist -eq 'Scapegoat Wax') {'Party'} else {'Flat'}}
     }
     $curve=$factoryPresets[$preset]
@@ -614,8 +608,7 @@ function Set-AnalyzerPreset($child,$preset) {
     }
     throw "WACUP could not select the $preset visualization."
 }
-function Start-PoseTrack($name) {
-    $slot=[array]::IndexOf($shotOrder,$name)
+function Start-PoseTrack($name,[int]$slot=[array]::IndexOf($shotOrder,$name),$track=$pose.queue[$slot]) {
     if ($slot -lt 0) {throw "No playback track assigned to $name."}
     if ($ui.Send($main,0x400,0,125) -ne $slot -or $ui.Send($main,0x400,0,104) -ne 1) {
         [void]$ui.Send($main,0x400,$slot,121)
@@ -624,14 +617,14 @@ function Start-PoseTrack($name) {
     try {
         [void](Wait-For {($ui.Send($main,0x400,0,104) -eq 1) -and ($ui.Send($main,0x400,0,125) -eq $slot)} 'playing the assigned track')
     } catch {throw "Could not play $name, slot $slot (playlist length $($ui.Send($main,0x400,0,124)), index $($ui.Send($main,0x400,0,125)), state $($ui.Send($main,0x400,0,104)))."}
-    $trackTitle=[string]$pose.queue[$slot].title
+    $trackTitle=[string]$track.title
     [void](Wait-For {$ui.Text($main).IndexOf($trackTitle,[StringComparison]::OrdinalIgnoreCase) -ge 0} "the selected title $trackTitle")
     try {[void](Wait-For {$ui.Send($main,0x400,0,105) -gt 0 -and $ui.Send($main,0x400,0,125) -eq $slot} 'decoder playback clock' 12)}
     catch {throw "Decoder stalled on $name (time $($ui.Send($main,0x400,0,105)), state $($ui.Send($main,0x400,0,104)), slot $($ui.Send($main,0x400,0,125)), track $($ui.Text($main)))."}
 }
-function Set-CapturePosition($name,$slot,$only,$visualPreset) {
+function Set-CapturePosition($name,$slot,$playIndex,$only,$visualPreset) {
     $seconds=$seekPositions[$slot]
-    [void](Wait-For {$ui.Send($main,0x400,0,105) -gt 0 -and $ui.Send($main,0x400,0,125) -eq $slot} 'decoder playback clock')
+    [void](Wait-For {$ui.Send($main,0x400,0,105) -gt 0 -and $ui.Send($main,0x400,0,125) -eq $playIndex} 'decoder playback clock')
     $seekResult=$ui.Send($main,0x400,($seconds*1000),106)
     try {
         [void](Wait-For {
@@ -648,7 +641,7 @@ function Set-CapturePosition($name,$slot,$only,$visualPreset) {
 function Get-ShotFrame($window) {
     if ($window -ne $layoutPlayer -or $stopped -or $classic) {return $ui.Print($window)}
     # Verify the thumb in the very bitmap that will be saved. A skin can repaint after a focus change.
-    $duration=[double]$pose.queue[$slot].duration
+    $duration=[double]$song.duration
     $timer=[Diagnostics.Stopwatch]::StartNew()
     do {
         $frame=$ui.Print($window)
@@ -840,11 +833,12 @@ function Save-WindowLayout($name,$playbackStatus,$menuWindows) {
     } finally { $canvas.Dispose() }
 
 }
-function Save-Shot($name,$only=[IntPtr]::Zero,$focusField=$tree,[switch]$stopped,[scriptblock]$beforeCapture) {
+function Save-Shot($name,$only=[IntPtr]::Zero,$focusField=$tree,[switch]$stopped,[scriptblock]$beforeCapture,[int]$playIndex=-1,$song=$null) {
     $slot=[array]::IndexOf($shotOrder,$name)
     if (!$stopped) {
-        Start-PoseTrack $name
-        $preset=Set-TrackEqualizer $pose.queue[$slot]
+        if ($playIndex -lt 0) {$playIndex=$slot; $song=$pose.queue[$slot]}
+        Start-PoseTrack $name $playIndex $song
+        $preset=Set-TrackEqualizer $song
         if ($visualizer -ne [IntPtr]::Zero -and $only -eq [IntPtr]::Zero) {
             $visualPreset=if ($name -eq 'classic-modern-winamp3-albums') {'Blue on Grey'} else {$visualPresets[$slot%$visualPresets.Count]}
             Set-AnalyzerPreset $visualizer $visualPreset
@@ -868,8 +862,8 @@ function Save-Shot($name,$only=[IntPtr]::Zero,$focusField=$tree,[switch]$stopped
         }
         $playbackStatus='stopped with an empty playlist'
     } else {
-        $seconds=Set-CapturePosition $name $slot $only $visualPreset
-        $playbackStatus='playing '+$pose.queue[$slot].title+' at '+$seconds+'s, EQ '+$preset
+        $seconds=Set-CapturePosition $name $slot $playIndex $only $visualPreset
+        $playbackStatus='playing '+$song.title+' at '+$seconds+'s, EQ '+$preset
     }
     $ui.CheckFocus($focusFrame,$focusField)
     if ($beforeCapture) {& $beforeCapture}
@@ -905,6 +899,39 @@ function Save-Category($category,$name,[bool]$asList=$true,[bool]$allowEmpty=$fa
     [void](Wait-Library $allowEmpty)
     Save-Shot $name
 }
+function Save-ServerPlaylists {
+    $header=Invoke-RestMethod ($api+'/api/playlist?q='+[Uri]::EscapeDataString($pose.playlist)) -Headers @{'x-nd-authorization'='Bearer '+$token}
+    $match=@($header | Where-Object {$_.name -ceq $pose.playlist})
+    if ($match.Count -ne 1) {throw 'Expected one Burnout Revenge playlist in the imposter.'}
+    $details=Join-Path $run 'playlist.json'
+    Get-DemoAsset 'getPlaylist' $match[0].id $details
+    $songs=@(([IO.File]::ReadAllText($details) | ConvertFrom-Json).'subsonic-response'.playlist.entry)
+    $cky=[array]::IndexOf($songs.title,'As The Tables Turn')
+    $redFlag=[array]::IndexOf($songs.title,'Red Flag')
+    if ($cky -lt 0 -or $songs[$cky].artist -ne 'CKY' -or $redFlag -lt 0 -or $songs[$redFlag].artist -ne 'Billy Talent') {
+        throw 'The example playlist is missing its featured tracks.'
+    }
+    $originalCount=$ui.Send($main,0x400,0,124)
+    Select-View 'Playlists'
+    $form=Wait-Library
+    Command $form 1051
+    [void](Wait-For {$ui.SelectListItem($ui.Item($form,1006),$pose.playlist)} 'Burnout Revenge in Playlists')
+    try {
+        $ui.Post($main,0x111,40047,0)
+        [void](Wait-For {$ui.Send($main,0x400,0,104) -eq 0} 'stopped before queuing Burnout Revenge')
+        [void]$ui.Send($main,0x400,0,101)
+        Command $form 1010 # Enqueue the selected server playlist in its original order.
+        [void](Wait-For {$ui.Send($main,0x400,0,124) -eq $songs.Count} 'complete Burnout Revenge queue')
+        Save-Shot 'classic-modern-playlists' -playIndex $cky -song $songs[$cky]
+        Command $form 1008
+        [void](Wait-For {$ui.ControlText($ui.Item($form,1013)).Contains($pose.playlist)} 'opened Burnout Revenge')
+        Command $form 1051
+        [void](Wait-Library)
+        Save-Shot 'classic-modern-playlist-tracks' -playIndex $redFlag -song $songs[$redFlag]
+    } finally {
+        Set-DemoQueue $originalCount -queueOnly -replace
+    }
+}
 function Search-Album {
     Select-View 'Albums'
     $form = Wait-For { Find-Form 1003 } 'album browser'
@@ -914,8 +941,8 @@ function Search-Album {
     Click-First $ui.Item($form,1006)
     return $form
 }
-function Set-DemoQueue([int]$trackCount,[switch]$queueOnly) {
-    if ($ui.Send($main,0x400,0,124) -ne $trackCount) {
+function Set-DemoQueue([int]$trackCount,[switch]$queueOnly,[switch]$replace) {
+    if ($replace -or $ui.Send($main,0x400,0,124) -ne $trackCount) {
         $ui.Post($main,0x111,40047,0)
         [void](Wait-For {$ui.Send($main,0x400,0,104) -eq 0} 'stopped before assembling the library playlist')
         [void]$ui.Send($main,0x400,0,101)
