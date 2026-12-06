@@ -1,6 +1,7 @@
 Tangerine Stream 0.84 (December 6th, 2026):
 * Navidrome custom tags are available in Edit Columns, the sort menu, and filtered views
 * a song tagged with two writers shows up under both
+* Create sharing link shares a track, album, artist, or playlist when Navidrome allows sharing
 
 Tangerine Stream 0.83 (December 6th, 2026):
 * initial support for Navidrome's Jukebox Mode

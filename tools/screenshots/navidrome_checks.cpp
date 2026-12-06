@@ -263,7 +263,7 @@ void checkDiscOrder(HttpClient& http, Server account) {
     std::cout<<"PASS numeric Disc and Track order from the server and the reopened catalog"<<std::endl;
 }
 
-void checkCatalog(EventsFixture& fixture,Store& store,HttpClient& http,Id id) {
+void checkCatalog(EventsFixture& fixture,Store& store,HttpClient& http,Id id,std::atomic_bool& sharingEnabled) {
     CatalogSync sync(store,http);
     auto cached=[&] {return savedSongs(store,id);};
     until("the initial native catalog and event subscription",[&] {
@@ -429,6 +429,13 @@ void checkCatalog(EventsFixture& fixture,Store& store,HttpClient& http,Id id) {
     require(resolve().empty() && store.browseList(id,mix,{}).tracks.empty(),
             "Tracks survived an empty smart playlist evaluation");
     std::cout<<"PASS Navidrome smart playlist reopen, direct queue, offline order, and empty results"<<std::endl;
+    const auto account=store.server(id);
+    require(sync.sharingEnabled(account),"The catalog did not advertise sharing");
+    for (bool enabled:{false,true}) {
+        sharingEnabled=enabled;
+        fixture.send("event: refreshResource\ndata: {\"user\":[\"*\"]}\n\n");
+        until("the updated sharing permission",[&] {return sync.sharingEnabled(account)==enabled;});
+    }
 }
 
 void checkLibraries(EventsFixture& fixture,HttpClient& http,Server account) {
@@ -653,7 +660,8 @@ void checkPlaylistEditor(HttpClient& http,const Server& account) {
 }
 
 void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string& user,const std::string& password,
-                    const std::string& token,std::atomic_bool& jukeboxAllowed,const std::vector<std::string>& songs) {
+                    const std::string& token,std::atomic_bool& jukeboxAllowed,std::atomic_bool& sharingEnabled,
+                    const std::vector<std::string>& songs) {
     EventsFixture fixture;
     server.set_pre_routing_handler([&](const auto& req,auto& res) {return fixture.handle(req,res,token,user,password);});
     const int port=server.bind_to_any_port(loopback.address());
@@ -682,12 +690,21 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
         require(account.isNavidrome(),"Imposter discovery did not enable the native API");
         checkDiscOrder(http,account);
         checkMusicTags(http,account);
-        checkCatalog(fixture,store,http,account.id);
+        checkCatalog(fixture,store,http,account.id,sharingEnabled);
         checkLibraries(fixture,http,account);
         checkFailures(fixture,store,http,account);
         {std::lock_guard lock(fixture.mutex);fixture.overlay=false;}
         checkPlaylistEditor(http,account);
         checkJukebox(*http.connect(account),jukeboxAllowed,songs);
+        auto api=http.connect(account);
+        require(api->hasShareRole() && api->createSharingLink(songs.at(0)).starts_with(account.url+"/share/"),
+                "Expected a public sharing link from Navidrome");
+        sharingEnabled=false;
+        require(!api->hasShareRole(),"Disabled sharing still advertised permission");
+        bool denied=false;
+        try {api->createSharingLink(songs.at(0));} catch (const Error&) {denied=true;}
+        require(denied,"Created a link after sharing was disabled");
+        std::cout<<"PASS sharing link creation and revoked sharing permission"<<std::endl;
     } catch (...) {shutdown();throw;}
     shutdown();
 }

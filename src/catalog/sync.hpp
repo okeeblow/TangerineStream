@@ -21,6 +21,7 @@ public:
     void configure();
     void request(Id server, const BrowseLocation& location, bool force = false);
     void playlistSaved(Id server, const std::string& playlistId);
+    bool sharingEnabled(const Server& account);
     CatalogState state(Id server, const BrowseLocation& location);
 private:
     struct Impl;

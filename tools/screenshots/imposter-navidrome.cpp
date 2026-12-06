@@ -319,11 +319,22 @@ struct Jukebox {
     }
 };
 
-void rest(Catalog& db,SmartPlaylists& smart,Jukebox& jukebox,const Request& request,Reply& reply) {
+void rest(Catalog& db,SmartPlaylists& smart,Jukebox& jukebox,bool sharingEnabled,const Request& request,Reply& reply) {
     std::string route=request.matches[1];
     auto id=param(request,"id");
     if (route=="getUser" && param(request,"username")==param(request,"u"))
-        return subsonic(reply,property("user",std::string("{\"jukeboxRole\":")+(jukebox.allowed?"true}":"false}")));
+        return subsonic(reply,property("user",std::string("{\"jukeboxRole\":")+(jukebox.allowed?"true":"false")+
+            ",\"shareRole\":"+(sharingEnabled?"true}":"false}")));
+    if (route=="createShare") {
+        if (!sharingEnabled) return subsonic(reply,R"("error":{"code":50,"message":"Sharing is disabled"})",false);
+        bool found=false;
+        for (const char* kind:{"song","album","artist","playlist"})
+            found |= db.object(kind,id)!="{}";
+        if (!found) return subsonic(reply,R"("error":{"code":70,"message":"Unknown share item"})",false);
+        const auto key=tangerine::randomHex();
+        const auto url="http://"+request.get_header_value("Host")+"/share/"+key;
+        return subsonic(reply,"\"shares\":{\"share\":[{"+property("id",jsonString(key))+","+property("url",jsonString(url))+"}]}");
+    }
     if (route=="jukeboxControl") return jukebox.control(db,request,reply);
     if (route=="updatePlaylist") {
         const auto visible=param(request,"public");
@@ -404,6 +415,7 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
     Catalog catalog(file,libraryExample);
     SmartPlaylists smart(catalog.music());
     Jukebox jukebox;
+    std::atomic_bool sharingEnabled{true};
     httplib::Server http;
     http.set_address_family(loopback.ipv6?AF_INET6:AF_INET);
     std::mutex streamMutex;
@@ -470,15 +482,15 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
         auto salt=param(request,"s");
         if (param(request,"u")!=user || salt.empty() || param(request,"t")!=tangerine::md5(password+salt))
             return subsonic(reply,"\"error\":{\"code\":40,\"message\":\"Wrong credentials\"}",false);
-        rest(catalog,smart,jukebox,request,reply);
+        rest(catalog,smart,jukebox,sharingEnabled,request,reply);
         if (request.matches[1]=="stream" && reply.status!=404) {
             std::lock_guard lock(streamMutex);
             lastStream=param(request,"id");
         }
     };
     http.Get(R"(/rest/([A-Za-z0-9]+)\.view)",authenticatedRest);
-    http.Post(R"(/rest/(jukeboxControl)\.view)",authenticatedRest);
-    if (checkNative) return checkNavidrome(http,loopback,user,password,token,jukebox.allowed,catalog.music().playback);
+    http.Post(R"(/rest/(jukeboxControl|createShare)\.view)",authenticatedRest);
+    if (checkNative) return checkNavidrome(http,loopback,user,password,token,jukebox.allowed,sharingEnabled,catalog.music().playback);
     int port=http.bind_to_any_port(loopback.address());
     if (port<=0) throw Error("Could not bind a loopback port.");
     std::cout<<port<<std::endl;

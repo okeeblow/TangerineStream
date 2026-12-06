@@ -634,6 +634,27 @@ public:
         return api("getUser", {{"username", server_.user}}).requiredObject("user")
             .at("jukeboxRole").boolean().value_or(false);
     }
+    bool hasShareRole() override {
+        return api("getUser", {{"username", server_.user}}).requiredObject("user")
+            .at("shareRole").boolean().value_or(false);
+    }
+    std::string createSharingLink(const std::string& id) override {
+        if (!usableId(id)) throw Error("Select a server item to share.");
+        if (!hasShareRole()) throw Error("Sharing links are disabled on this server.");
+        const auto response = api("createShare", {}, nullptr, queryString({{"id", id}}).substr(1), nullptr,
+                                  L"Content-Type: application/x-www-form-urlencoded\r\n");
+        const auto shares = response.requiredObject("shares").at("share").entries();
+        if (shares.size() == 1) {
+            for (Json share : shares) {
+                auto link = share.at("url").string();
+                if (link.empty() || link.find_first_of(" \t\r\n\\") != std::string::npos ||
+                    link.find('\0') != std::string::npos) break;
+                splitUrl(wide(link));
+                return link;
+            }
+        }
+        throw Error("The server did not return a sharing link. Check Shares in Navidrome.");
+    }
     JukeboxQueue jukeboxQueue() override {
         const auto response = api("jukeboxControl", {{"action", "get"}});
         const auto playlist = response.requiredObject("jukeboxPlaylist");

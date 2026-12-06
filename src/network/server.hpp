@@ -107,6 +107,8 @@ public:
     virtual std::vector<std::string> libraryAlbumIds(const std::string& library, int offset) = 0;
     virtual void ping() = 0;
     virtual bool hasJukeboxRole() = 0;
+    virtual bool hasShareRole() = 0;
+    virtual std::string createSharingLink(const std::string& id) = 0;
     virtual JukeboxQueue jukeboxQueue() = 0;
     virtual void addToJukebox(const std::vector<std::string>& ids) = 0;
     virtual void playJukebox(bool play) = 0;
