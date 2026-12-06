@@ -1,3 +1,6 @@
+Tangerine Stream 0.83 (December 6th, 2026):
+* initial Navidrome Jukebox Mode support
+
 Tangerine Stream 0.81 (December 6th, 2026):
 * separate tree branches for multiple Navidrome libraries
 * single-library searches in the Media Library and Jump To Song

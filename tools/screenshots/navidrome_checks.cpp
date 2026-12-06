@@ -518,6 +518,43 @@ void checkFailures(EventsFixture& fixture,Store& store,HttpClient& http,Server a
     std::cout<<"PASS Navidrome event HTTP errors, invalid credentials, wrong content type, persisted retry, and OpenSubsonic fallback"<<std::endl;
 }
 
+void checkJukebox(ServerApi& api, std::atomic_bool& allowed, const std::vector<std::string>& songs) {
+    const auto& first = songs.at(0);
+    const auto& second = songs.at(1);
+    require(api.hasJukeboxRole() && api.jukeboxQueue().entries.empty(), "Expected an empty jukebox");
+    api.addToJukebox({second,first,second});
+    auto queue = api.jukeboxQueue();
+    require(!queue.playing && queue.entries.size()==3 && queue.entries[0].id==second &&
+            queue.entries[1].id==first && queue.entries[2].id==second, "Queue order or duplicate IDs changed");
+    api.skipJukebox(1);
+    api.playJukebox(true);
+    api.setJukeboxVolume(37);
+    api.addToJukebox({first});
+    queue = api.jukeboxQueue();
+    require(queue.playing && queue.currentIndex==1 && queue.volumePercent==37 && queue.entries.size()==4,
+            "Appending interrupted playback or changed the volume");
+    allowed = false;
+    require(!api.hasJukeboxRole(), "Disabled jukebox still advertised permission");
+    bool denied = false;
+    try { api.removeFromJukebox(0); } catch (const Error&) { denied = true; }
+    allowed = true;
+    require(denied && api.jukeboxQueue().entries.size()==4, "Revoked permission allowed a queue edit");
+    api.playJukebox(false);
+    api.removeFromJukebox(0);
+    queue = api.jukeboxQueue();
+    require(!queue.playing && queue.entries.size()==3 && queue.entries[0].id==first, "Pause or removal failed");
+    const auto page=api.browse(tracks,{},0);
+    std::vector<std::string> ids;
+    for (const auto& song : page.tracks) ids.push_back(song.id);
+    api.addToJukebox(ids);
+    queue=api.jukeboxQueue();
+    require(queue.entries.size()==3+ids.size() &&
+            std::equal(ids.begin(),ids.end(),queue.entries.begin()+3,
+                [](const std::string& id,const Track& song) {return id==song.id;}),
+            "The jukebox could not queue a full page of library IDs in order");
+    std::cout<<"PASS shared jukebox queue, duplicate songs, transport, volume, and revoked access"<<std::endl;
+}
+
 void checkPlaylistEditor(HttpClient& http,const Server& account) {
     const auto mix=parseSmartPlaylistFile(R"({
         // A missing name uses the filename.
@@ -573,7 +610,8 @@ void checkPlaylistEditor(HttpClient& http,const Server& account) {
 }
 }
 
-void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string& user,const std::string& password,const std::string& token) {
+void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string& user,const std::string& password,
+                    const std::string& token,std::atomic_bool& jukeboxAllowed,const std::vector<std::string>& songs) {
     EventsFixture fixture;
     server.set_pre_routing_handler([&](const auto& req,auto& res) {return fixture.handle(req,res,token,user,password);});
     const int port=server.bind_to_any_port(loopback.address());
@@ -607,6 +645,7 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
         checkFailures(fixture,store,http,account);
         {std::lock_guard lock(fixture.mutex);fixture.overlay=false;}
         checkPlaylistEditor(http,account);
+        checkJukebox(*http.connect(account),jukeboxAllowed,songs);
     } catch (...) {shutdown();throw;}
     shutdown();
 }

@@ -618,6 +618,39 @@ public:
         if (!usableId(id)) throw Error("Select a playlist to change its visibility.");
         api("updatePlaylist", {{"playlistId", id}, {"public", visible ? "true" : "false"}});
     }
+    bool hasJukeboxRole() override {
+        return api("getUser", {{"username", server_.user}}).requiredObject("user")
+            .at("jukeboxRole").boolean().value_or(false);
+    }
+    JukeboxQueue jukeboxQueue() override {
+        const auto response = api("jukeboxControl", {{"action", "get"}});
+        const auto playlist = response.requiredObject("jukeboxPlaylist");
+        JukeboxQueue queue;
+        appendTracks(queue.entries, server_.id, playlist.at("entry"));
+        const auto index = playlist.at("currentIndex").value.get_int64();
+        const auto playing = playlist.at("playing").boolean();
+        const auto gain = playlist.at("gain").number();
+        if (index.error() || index.value_unsafe() < -1 || index.value_unsafe() > INT_MAX ||
+            !playing || !gain || *gain < 0 || *gain > 1)
+            throw Error("The server returned an invalid jukebox status.");
+        queue.currentIndex = static_cast<int>(index.value_unsafe());
+        queue.playing = *playing;
+        queue.volumePercent = static_cast<int>(std::lround(*gain * 100));
+        queue.positionSeconds = playlist.at("position").seconds();
+        return queue;
+    }
+    void addToJukebox(const std::vector<std::string>& ids) override {
+        if (ids.empty()) throw Error("The selection contains no tracks.");
+        Parameters params{{"action", "add"}};
+        for (const auto& id : ids) params.emplace_back("id", id);
+        jukeboxCommand(params);
+    }
+    void playJukebox(bool play) override { jukeboxCommand({{"action", play ? "start" : "stop"}}); }
+    void skipJukebox(int index) override { jukeboxCommand({{"action", "skip"}, {"index", std::to_string(index)}}); }
+    void removeFromJukebox(int index) override { jukeboxCommand({{"action", "remove"}, {"index", std::to_string(index)}}); }
+    void setJukeboxVolume(int percent) override {
+        jukeboxCommand({{"action", "setGain"}, {"gain", decimalText(std::clamp(percent, 0, 100) / 100.0)}});
+    }
     std::string querySoftwareType() override {
         // Some adapters expose a public ping. Confirm the account with a library read first.
         std::string type;
@@ -1111,10 +1144,16 @@ private:
         known[key] = {Clock::now() + std::chrono::minutes(10), supported};
         return supported;
     }
+    void jukeboxCommand(const Parameters& params) {
+        // Keep album and playlist selections in one ordered request, including duplicate IDs.
+        api("jukeboxControl", {}, nullptr, queryString(params).substr(1), nullptr,
+            L"Content-Type: application/x-www-form-urlencoded\r\n").requiredObject("jukeboxStatus");
+    }
     JsonDocument api(const std::string& endpoint, Parameters parameters = {}, std::string* original = nullptr,
-             const std::string& body = {}, std::string* httpServer = nullptr) {
+             const std::string& body = {}, std::string* httpServer = nullptr,
+             const wchar_t* contentType = L"Content-Type: application/json\r\n") {
         Response response(http_, url(endpoint, std::move(parameters)), body.empty() ? L"GET" : L"POST",
-                          body.empty() ? L"" : L"Content-Type: application/json\r\n", body);
+                          body.empty() ? L"" : contentType, body);
         if (response.status == 404 || response.status == 501)
             throw SubsonicError(70, "The server does not provide this resource.");
         std::string payload;
