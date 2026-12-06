@@ -98,7 +98,7 @@ public:
         BOOL wow64=FALSE;
         if (IsWow64Process(GetCurrentProcess(),&wow64) && wow64)
             shell=Path(_wgetenv(L"SystemRoot"))/L"Sysnative/cmd.exe";
-        const auto option=action==L"refresh"?L" rebuild-db":action==L"recovery"?L" recovery":L"";
+        const auto option=action==L"refresh"?L" rebuild-db":action==L"recovery"?L" recovery":action==L"playback"?L" playback-test":L"";
         auto command=L"cmd.exe /d /c \""+quoted(script)+L" WACUP "+compiler+option+L" --no-pause\"";
         std::wstring desktop=L"WinSta0\\"+name;
         STARTUPINFOW startup{sizeof(startup)};
@@ -138,7 +138,7 @@ public:
     }
 };
 void runSession(const Path& script,const std::wstring& compiler,const std::wstring& action,DWORD ownerPid) {
-    if ((compiler!=L"msys2" && compiler!=L"vs") || (action!=L"capture" && action!=L"refresh" && action!=L"recovery"))
+    if ((compiler!=L"msys2" && compiler!=L"vs") || (action!=L"capture" && action!=L"refresh" && action!=L"recovery" && action!=L"playback"))
         throw std::runtime_error("Invalid screenshot target.");
     auto owner=checked(OpenProcess(SYNCHRONIZE,FALSE,ownerPid),"Open screenshot launcher");
     SessionLock lock(0);
@@ -153,10 +153,10 @@ void runSession(const Path& script,const std::wstring& compiler,const std::wstri
     try {
         for (const auto* dir:{L"shots",L"Roaming",L"Local",L"Temp"}) fs::create_directory(run/dir);
         {Worker worker(name,script,run,compiler,action);worker.wait(owner.get(),run);}
-        publish(root,run,action==L"refresh",action==L"capture");
+        if (action!=L"playback") publish(root,run,action==L"refresh",action==L"capture");
     } catch (...) {finishCleanup(root,run);throw;}
     finishCleanup(root,run);
-    std::cout<<(action==L"refresh"?"Updated the demo database.":"Saved screenshots to "+pathText(root/L"screenshots"))<<'\n';
+    std::cout<<(action==L"playback"?"Passed WACUP x86 playback.":action==L"refresh"?"Updated the demo database.":"Saved screenshots to "+pathText(root/L"screenshots"))<<'\n';
 }
 } // namespace
 } // namespace capture
@@ -171,9 +171,9 @@ int wmain(int argc,wchar_t** argv) {
             if (WaitForSingleObject(owner.get(),INFINITE)!=WAIT_OBJECT_0) winError("Wait for capture cleanup");
             SessionLock lock(INFINITE);
             finishCleanup(scriptRoot(argv[3]),argv[4]);
-        } else if (argc==5 && std::wstring_view(argv[1])==L"unpack") {
+        } else if (argc==5 && (std::wstring_view(argv[1])==L"unpack" || std::wstring_view(argv[1])==L"unpack-offline")) {
             if (!ownedRun(argv[2])) throw std::runtime_error("Unrecognized WACUP workspace.");
-            installWacup(argv[2],argv[3],argv[4]);
+            installWacup(argv[2],argv[3],argv[4],std::wstring_view(argv[1])==L"unpack-offline");
         } else throw std::runtime_error("Start screenshots with regenerate-screenshots.bat.");
         return 0;
     } catch (const std::exception& error) {std::cerr<<error.what()<<'\n';return 1;}

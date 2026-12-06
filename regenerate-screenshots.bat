@@ -31,12 +31,16 @@ foreach ($argument in ($env:TS_SHOT_ARGS -split '\s+' | Where-Object { $_ })) {
         'refresh-db' {$action = 'refresh'}
         'rebuild-db' {$action = 'refresh'}
         'recovery' {$action = 'recovery'}
+        'playback-test' {$action = 'playback'}
         '--no-pause' {}
         default { Write-Error 'Usage: regenerate-screenshots.bat [WACUP] [msys2|vs] [rebuild-db|recovery] [--no-pause]' }
     }
 }
 $build = Join-Path $root $(if ($compiler -eq 'vs') {'build-screenshots-vs-v143'} else {'build-screenshots-mingw32'})
 $imposter = Join-Path $build 'imposter-navidrome.exe'
+if ($action -eq 'playback' -and !(Get-Process -Id $PID).Modules.Where({$_.ModuleName -eq 'SbieDll.dll'})) {
+    throw 'Start the sandboxed WACUP playback test with test-players.bat.'
+}
 # Gallery poses and window layouts
 function Save-Welcome($welcome) {
     $ui.Post($main,0x111,40047,0)
@@ -46,25 +50,28 @@ function Save-Welcome($welcome) {
 }
 function Connect-DemoServer {
     $welcome = Wait-For { Find-Form 1001 } 'Add server button'
-    Save-Welcome $welcome
-    $ui.EnqueueFile($main,(New-Intro 0))
-    [void](Wait-For {$ui.Send($main,0x400,0,124) -eq 1} 'the Add Server track')
-    Start-PoseTrack 'add-server'
+    if ($action -eq 'capture') {
+        Save-Welcome $welcome
+        $ui.EnqueueFile($main,(New-Intro 0))
+        [void](Wait-For {$ui.Send($main,0x400,0,124) -eq 1} 'the Add Server track')
+        Start-PoseTrack 'add-server'
+    }
     $ui.Post($ui.Item($welcome,1001),0xf5,0,0)
     $settings = Wait-For { Find-Form 1021 } 'server settings'
-    $ui.SetText($ui.Item($settings,1020),'Demo Server')
-    $ui.SetText($ui.Item($settings,1021),'https://tangerine.stream/')
-    $ui.SetText($ui.Item($settings,1022),'okeeblow')
-    $ui.SetText($ui.Item($settings,1023),'tangerine')
-    if (!$ui.Send($ui.Item($settings,1024),0xf0,0,0)) {[void]$ui.Send($ui.Item($settings,1024),0xf5,0,0)}
-    # The settings form updates its server list when its selection changes.
-    $servers=$ui.Item($settings,1027)
-    Command $settings 1001
-    [void](Wait-For {$ui.Send($servers,0x1004,0,0) -eq 2} 'the temporary blank server row')
-    Command $settings 1034
-    [void](Wait-For {$ui.Send($servers,0x1004,0,0) -eq 1 -and
-        $ui.ControlText($ui.Item($settings,1020)) -eq 'Demo Server' -and $ui.SelectListItem($servers,'Demo Server')} 'Demo Server in both fields')
-    Save-Shot 'add-server' $ui.Root($settings) $ui.Item($settings,1021)
+    if ($action -eq 'capture') {
+        $ui.SetText($ui.Item($settings,1020),'Demo Server')
+        $ui.SetText($ui.Item($settings,1021),'https://tangerine.stream/')
+        $ui.SetText($ui.Item($settings,1022),'okeeblow')
+        $ui.SetText($ui.Item($settings,1023),'tangerine')
+        # The settings form updates its server list when its selection changes.
+        $servers=$ui.Item($settings,1027)
+        Command $settings 1001
+        [void](Wait-For {$ui.Send($servers,0x1004,0,0) -eq 2} 'the temporary blank server row')
+        Command $settings 1034
+        [void](Wait-For {$ui.Send($servers,0x1004,0,0) -eq 1 -and
+            $ui.ControlText($ui.Item($settings,1020)) -eq 'Demo Server' -and $ui.SelectListItem($servers,'Demo Server')} 'Demo Server in both fields')
+        Save-Shot 'add-server' $ui.Root($settings) $ui.Item($settings,1021)
+    }
     $ui.SetText($ui.Item($settings,1020),'Music Library')
     $ui.SetText($ui.Item($settings,1021),$api)
     $ui.SetText($ui.Item($settings,1022),$demoUser)
@@ -268,26 +275,7 @@ function Set-Layout($skin) {
 }
 
 # Private capture session
-function Start-PrivateProcess($file,$arguments,$directory,[bool]$stdin=$false,[bool]$stdout=$false,[bool]$stderr=$false) {
-    $info = New-Object Diagnostics.ProcessStartInfo
-    $info.FileName = $file
-    $info.Arguments = $arguments
-    $info.WorkingDirectory = $directory
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
-    $info.RedirectStandardInput = $stdin
-    $info.RedirectStandardOutput = $stdout
-    $info.RedirectStandardError = $stderr
-    if ($stdout) {$info.StandardOutputEncoding=$utf8}
-    if ($stderr) {$info.StandardErrorEncoding=$utf8}
-    return [Diagnostics.Process]::Start($info)
-}
-function Write-Login($process,$username,$password) {
-    $stream = $process.StandardInput.BaseStream
-    $bytes = $utf8.GetBytes($username + $nl + $password + $nl)
-    try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush() }
-    finally { [Array]::Clear($bytes,0,$bytes.Length); $process.StandardInput.Close() }
-}
+. (Join-Path $tools 'demo-session.ps1')
 $hostTool=Join-Path $build 'screenshot-host.exe'
 
 function Invoke-Launcher {
@@ -296,14 +284,16 @@ function Invoke-Launcher {
     try {
         try {$locked=$bootstrap.WaitOne(0)} catch [Threading.AbandonedMutexException] {$locked=$true}
         if (!$locked) {throw 'Another screenshot run is active.'}
-        Write-Host 'Preparing the WACUP screenshot tools...'
-        $buildFile=Join-Path $root 'build.bat'
-        $builder=Start-PrivateProcess $env:ComSpec ('/d /c ""'+$buildFile+'" '+$compiler+' --screenshot-host --no-pause 2>&1"') $root $false $true
-        try {
-            $log=$builder.StandardOutput.ReadToEnd()
-            $builder.WaitForExit()
-            if ($builder.ExitCode) {throw $log}
-        } finally {$builder.Dispose()}
+        if ($action -ne 'playback') {
+            Write-Host 'Preparing the WACUP screenshot tools...'
+            $buildFile=Join-Path $root 'build.bat'
+            $builder=Start-PrivateProcess $env:ComSpec ('/d /c ""'+$buildFile+'" '+$compiler+' --screenshot-host --no-pause 2>&1"') $root $false $true
+            try {
+                $log=$builder.StandardOutput.ReadToEnd()
+                $builder.WaitForExit()
+                if ($builder.ExitCode) {throw $log}
+            } finally {$builder.Dispose()}
+        }
         $arguments='run "'+$env:TS_SHOT_FILE+'" '+$compiler+' '+$action+' '+$PID
         $refresh=$action -eq 'refresh'
         $secret=$null
@@ -380,14 +370,15 @@ function Get-LatestInstaller {
     return $installer
 }
 function Install-PrivateWacup {
-    $installer=Get-LatestInstaller
+    $installer=if ($action -eq 'playback') { Join-Path $root 'packages\wacup-x86.exe' } else { Get-LatestInstaller }
     $sevenZip=(Get-Command 7z.exe -ErrorAction SilentlyContinue).Source
     if (!$sevenZip) {
         $sevenZip=@($env:ProgramW6432,$env:ProgramFiles,${env:ProgramFiles(x86)} | Where-Object {$_} |
             ForEach-Object {Join-Path $_ '7-Zip\7z.exe'} | Where-Object {Test-Path -LiteralPath $_}) | Select-Object -First 1
     }
     if (!$sevenZip) {throw 'Install 7-Zip to unpack WACUP.'}
-    & $hostTool unpack $run $installer $sevenZip
+    $mode=if ($action -eq 'playback') {'unpack-offline'} else {'unpack'}
+    & $hostTool $mode $run $installer $sevenZip
     if ($LASTEXITCODE) {throw 'Could not unpack the private WACUP installation.'}
 }
 
@@ -843,7 +834,7 @@ function Search-Album {
     Click-First $ui.Item($form,1006)
     return $form
 }
-function Set-DemoQueue([int]$trackCount) {
+function Set-DemoQueue([int]$trackCount,[switch]$queueOnly) {
     if ($ui.Send($main,0x400,0,124) -ne $trackCount) {
         $ui.Post($main,0x111,40047,0)
         [void](Wait-For {$ui.Send($main,0x400,0,104) -eq 0} 'stopped before assembling the library playlist')
@@ -871,6 +862,7 @@ function Set-DemoQueue([int]$trackCount) {
     $view=Wait-For {Find-Form 1003} 'album grid'
     $list=$ui.Item($view,1006)
     if ($skin -eq 'WACUP Classic') {
+    if ($queueOnly) {return}
         Command $view 1050
         $editor=Wait-For {Find-Form 1060} 'the custom cover size editor'
         $ui.SetText($ui.Item($editor,1059),'150')
@@ -955,6 +947,18 @@ show_art=0
         if ($action -eq 'recovery') {
             if ($expectedProfile) {
                 if ($expectCatalog) {
+        if ($action -eq 'playback') {
+            Connect-DemoServer
+            Set-DemoQueue 1 -queueOnly
+            Start-PoseTrack 'playback'
+            $position=$ui.Send($main,0x400,0,105)
+            [void](Wait-For {$ui.Send($main,0x400,0,105) -gt $position} 'playback clock to advance')
+            $observed=(Invoke-RestMethod ($api+'/api/lastStream') -Headers @{'x-nd-authorization'='Bearer '+$token}).id
+            $song=$pose.queue[0]
+            if ($observed -ne $song.id) {throw "Expected stream $($song.id), observed [$observed]."}
+            Write-Log "PASS WACUP x86 playback: $($song.title), stream $observed, decoder clock advanced."
+            return
+        }
                     Select-View 'Albums'
                     [void](Wait-Library)
                 } else {
@@ -1039,6 +1043,7 @@ function Invoke-Capture {
     if ($action -eq 'recovery') {
         Build-Tools
         $env:APPDATA=Join-Path $run 'Roaming'
+    if ($action -eq 'playback') { [void][CaptureWindows]::new(0,$env:TS_SHOT_WORKER) }
         $env:LOCALAPPDATA=Join-Path $run 'Local'
         $profileDir=Join-Path $run 'profile\Plugins\Tangerine Stream'
         [void][IO.Directory]::CreateDirectory($profileDir)
@@ -1086,8 +1091,12 @@ function Invoke-Capture {
         Write-Log 'Verified pending-listen recovery, automatic account recovery, authenticated catalog rebuild, restart, and preserved original databases.'
         return
     }
-    $factoryPresets=Get-FactoryPresets
-    Build-Tools
+    if ($action -eq 'playback') {
+        Copy-Item -LiteralPath (Join-Path $build 'ml_tangerinestream.dll'),(Join-Path $build 'in_tangerinestream.dll') -Destination (Join-Path $run 'WACUP\Plugins')
+    } else {
+        $factoryPresets=Get-FactoryPresets
+        Build-Tools
+    }
     $plugins=Join-Path $run 'WACUP\Plugins'
     if (@(Get-ChildItem -LiteralPath $plugins -Filter 'out_*.dll').Count) {throw 'The capture player must use its silent output sink exclusively.'}
     Copy-Item -LiteralPath (Join-Path $build 'out_screenshot.dll') -Destination $plugins
@@ -1097,21 +1106,18 @@ function Invoke-Capture {
     $env:APPDATA=Join-Path $run 'Roaming'
     $env:LOCALAPPDATA=Join-Path $run 'Local'
     $env:TEMP=$env:TMP=Join-Path $run 'Temp'
-    $server = Start-PrivateProcess $imposter ('serve "'+$demo+'"') $run $true $true
-    try {
-        $demoUser = 'demo-'+[guid]::NewGuid().ToString('N')
-        $demoPassword = [guid]::NewGuid().ToString('N')
-        Write-Login $server $demoUser $demoPassword
-        $line = $server.StandardOutput.ReadLineAsync()
-        if (!$line.Wait(10000) -or $line.Result -notmatch '^\d+$') {throw 'The demo server did not provide a loopback port.'}
-        $api = 'http://127.0.0.1:'+$line.Result
-        $login = @{username=$demoUser;password=$demoPassword}|ConvertTo-Json
-        $token = (Invoke-RestMethod -Method Post -Uri ($api+'/auth/login') -ContentType 'application/json' -Body $login).token
+    Invoke-DemoServer $imposter $demo $run {
+        param($api,$token,$demoUser,$demoPassword)
         $pose = Invoke-RestMethod ($api+'/api/pose') -Headers @{'x-nd-authorization'='Bearer '+$token}
         $shotOrder=@('add-server','classic-modern-albums','classic-modern-album-search',
             'classic-modern-album-tracks','classic-modern-genres','classic-modern-album-artists','classic-modern-artists',
             'classic-modern-tracks','classic-modern-playlists')
         if ($pose.playlist) {$shotOrder+='classic-modern-playlist-tracks'}
+        if ($action -eq 'playback') {
+            $shotOrder=@('playback')
+            Pose-Player 'Winamp Classic Modern'
+            return
+        }
         $shotOrder+=@('classic-modern-favorites','classic-modern-filtered-tracks','edit-view-mode','edit-columns',
             'classic-modern-offline-cache','big-bento-modern-albums','wacup-classic-albums','classic-modern-olive-playback',
             'classic-modern-winamp3-albums','jump-to-file')
@@ -1132,9 +1138,6 @@ function Invoke-Capture {
         $captured=@(Get-ChildItem -LiteralPath $shots -File -Filter '*.png' | ForEach-Object BaseName)
         $expected=@('classic-modern-welcome')+$shotOrder
         if (Compare-Object $expected $captured) {throw 'The captured PNGs do not match the requested gallery.'}
-    } finally {
-        if (!$server.HasExited) {$server.Kill(); $server.WaitForExit()}
-        $server.Dispose()
     }
 }
 try {
