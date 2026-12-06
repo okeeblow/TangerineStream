@@ -317,8 +317,11 @@ static void checkStream(const std::string& origin,const std::string& user,const 
 
 int wmain(int argc,wchar_t** argv) {
     try {
-        if (argc==2 && (std::wstring_view(argv[1])==L"check-jump" || std::wstring_view(argv[1])==L"check-recovery-view")) {
-            demo::checkPlayerUI(std::wstring_view(argv[1])==L"check-recovery-view");
+        if (argc==2 && (std::wstring_view(argv[1])==L"check-jump" || std::wstring_view(argv[1])==L"check-recovery-view" ||
+                        std::wstring_view(argv[1])==L"check-layout")) {
+            const std::wstring_view command = argv[1];
+            demo::checkPlayerUI(command==L"check-jump" ? demo::LibraryCheck::jump :
+                                command==L"check-layout" ? demo::LibraryCheck::layout : demo::LibraryCheck::recovery);
             return 0;
         }
         if ((argc==3 || argc==4) && std::wstring_view(argv[1])==L"future-library") {

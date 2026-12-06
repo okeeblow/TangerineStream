@@ -1,4 +1,4 @@
-param([ValidateSet('All','Stream','Recovery','Navidrome','Jump')][string]$Scenario='All')
+param([ValidateSet('All','Stream','Recovery','Navidrome','Jump','Layout')][string]$Scenario='All')
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 . (Join-Path $PSScriptRoot 'screenshots\demo-session.ps1')
@@ -18,6 +18,8 @@ function Invoke-NativeCheck($arguments,$username,$password) {
         $check.Dispose()
     }
 }
+if ($Scenario -in 'All','Layout') {Invoke-NativeCheck 'check-layout'}
+if ($Scenario -eq 'Layout') {return}
 if ($Scenario -in 'All','Jump') {Invoke-NativeCheck 'check-jump'}
 if ($Scenario -eq 'Jump') {return}
 if ($Scenario -in 'All','Recovery') {Invoke-NativeCheck 'check-recovery-view'}

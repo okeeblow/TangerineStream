@@ -5,7 +5,7 @@
 # maps the private desktop worker onto a different Windows desktop.
 param(
     [ValidateSet('WACUP-x86')][string]$Player = 'WACUP-x86',
-    [ValidateSet('All','Stream','Recovery','Navidrome','Jump','Playback')][string]$Scenario = 'All',
+    [ValidateSet('All','Stream','Recovery','Navidrome','Jump','Layout','Playback')][string]$Scenario = 'All',
     [string]$Installer = "$env:APPDATA\WACUP\Updates\WACUP_Preview_v1_99_59_25724_x86.exe",
     [string]$Components = "$env:LOCALAPPDATA\WACUP"
 )
