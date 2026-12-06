@@ -28,7 +28,11 @@ constexpr char discOrderSongs[] = R"([
     {"albumId":"disc-order","id":"malformed","track":"2-6oops"},
     {"albumId":"disc-order","id":"overflow","track":"2147483648"},
     {"albumId":"disc-order","id":"max","track":2147483647},
-    {"albumId":"disc-order","id":"unsplit","track":206}
+    {"albumId":"disc-order","id":"unsplit","track":206},
+    {"albumId":"disc-order","id":"vinyl-b1","track":"b1","discNumber":2},
+    {"albumId":"disc-order","id":"vinyl-a10","trackNumber":10,"tags":{"track":["A10"]},"discNumber":2},
+    {"albumId":"disc-order","id":"vinyl-a2","track":"A02","discNumber":2},
+    {"albumId":"disc-order","id":"vinyl-a1","track":"A1","discNumber":2}
 ])";
 
 void require(bool ok,const char* message) {
@@ -154,7 +158,8 @@ void checkDiscOrder(HttpClient& http, Server account) {
         return result;
     };
     const std::string firstDisc="six no-disc ten unsplit max malformed overflow ";
-    const std::string secondDisc="explicit mapped totals ";
+    const std::string vinyl="vinyl-a1 vinyl-a2 vinyl-a10 vinyl-b1 ";
+    const std::string secondDisc="explicit mapped totals "+vinyl;
     require(ids()==firstDisc+secondDisc,"Cached album lost disc or track order");
     require(songs.front().discNumber==1 && songs.front().trackNumber==6 &&
             songs[1].discNumber==0 && songs[1].trackNumber==9,
@@ -164,6 +169,15 @@ void checkDiscOrder(HttpClient& http, Server account) {
     require(ids()==secondDisc+firstDisc,"Reversing Disc changed track order within a disc");
     sortRows(songs,disc,false);
     require(ids()==firstDisc+secondDisc,"Disc did not sort by track number within each disc");
+    songs.erase(songs.begin(),songs.end()-4);
+    require(browseField(songs[1],"track")=="A02" && browseField(songs[3],"track")=="b1",
+            "Vinyl side, case, or zero padding was lost in the Track column");
+    const auto trackOrder=savedSort(BrowseKind::tracks,"+track",disc);
+    sortRows(songs,trackOrder,true);
+    require(ids()=="vinyl-b1 vinyl-a10 vinyl-a2 vinyl-a1 ","Descending Track order lost a vinyl side");
+    sortRows(songs,trackOrder,false);
+    require(ids()==vinyl,"Track did not sort numerically within each vinyl side");
+    std::cout<<"PASS vinyl Track labels and side order after reopening the cache"<<std::endl;
     std::cout<<"PASS numeric Disc and Track order from the server and the reopened catalog"<<std::endl;
 }
 

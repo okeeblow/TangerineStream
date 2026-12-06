@@ -55,7 +55,7 @@ std::string field(const Track& t, std::string_view key) {
     if (key == "artist") return tag(t.metadata.tags, key, t.artist);
     if (key == "albumArtist") return tag(t.metadata.tags, key, t.albumArtist.empty() ? t.artist : t.albumArtist);
     if (key == "album") return t.album;
-    if (key == "track") return number(t.trackNumber);
+    if (key == "track") return tag(t.metadata.tags, "vinylPosition", number(t.trackNumber));
     if (key == "disc") return number(t.discNumber);
     if (key == "format") return t.suffix;
     if (key == "cache") {
@@ -74,6 +74,17 @@ std::string field(const Track& t, std::string_view key) {
 int collate(const std::wstring& a, const std::wstring& b) {
     return CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE | SORT_DIGITSASNUMBERS,
         a.c_str(), -1, b.c_str(), -1, nullptr, nullptr, 0) - CSTR_EQUAL;
+}
+
+std::pair<int, int> trackPosition(const Track& track) {
+    if (track.trackNumber <= 0) return {std::numeric_limits<int>::max(), 0};
+    const auto label = track.metadata.tags.find("vinylPosition");
+    int side = 0;
+    if (label != track.metadata.tags.end() && !label->second.empty()) {
+        const char letter = label->second.front();
+        side = (letter >= 'a' ? letter - 'a' : letter - 'A') + 1;
+    }
+    return {side, track.trackNumber};
 }
 
 template<class T>
@@ -133,6 +144,12 @@ std::vector<size_t> indicesFor(const std::vector<T>& rows, const SortChoice& cho
             const auto& a = entries[left];
             const auto& b = entries[right];
             if (a.value.empty() != b.value.empty()) return b.value.empty();
+            if constexpr (std::is_same_v<T, Track>) {
+                if (key == "track") {
+                    const auto first = trackPosition(rowAt(left)), second = trackPosition(rowAt(right));
+                    if (first != second) return descending ? first > second : first < second;
+                }
+            }
             if (a.decimal != b.decimal) return descending ? a.decimal > b.decimal : a.decimal < b.decimal;
             int order = yearTag ? a.value.compare(b.value) :
                         choice.numeric || date ? (a.number > b.number) - (a.number < b.number)
@@ -173,9 +190,8 @@ std::vector<size_t> sort(std::vector<T>& rows, const SortChoice& choice, bool de
 
 std::string browseField(const Track& row, std::string_view key) { return field(row, key); }
 std::string browseField(const LibraryItem& row, std::string_view key) { return field(row, key); }
-std::pair<int, unsigned> albumPosition(const Track& track) {
-    return {std::max(1, track.discNumber),
-            track.trackNumber > 0 ? static_cast<unsigned>(track.trackNumber) : std::numeric_limits<unsigned>::max()};
+std::pair<int, std::pair<int, int>> albumPosition(const Track& track) {
+    return {std::max(1, track.discNumber), trackPosition(track)};
 }
 
 std::vector<size_t> sortIndices(const std::vector<Track>& rows, const SortChoice& choice, bool descending,

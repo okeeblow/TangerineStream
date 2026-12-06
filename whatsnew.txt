@@ -7,6 +7,7 @@ Tangerine Stream 0.73 (December 5th, 2026):
 * BPM stays out of automatic columns unless selected for sorting, and unknown tempos show up blank
 * Year keeps the full date when a tag repeats its year, and year filters find either year on a reissue
 * a missing Title falls back to the filename, and a CD2 or Disc 2 folder can supply a missing disc number
+* vinyl track numbers keep their side letters and sort A1, A2, A10, B1
 
 Tangerine Stream 0.72 (December 4th, 2026):
 * Albums shows one cover per album and adds a track list when there's room for two rows of covers and a dozen songs

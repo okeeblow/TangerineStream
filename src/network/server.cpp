@@ -321,6 +321,7 @@ int positiveInteger(std::string_view text) {
 struct NumberTag {
     int number = 0;
     int discPrefix = 0;
+    std::string vinyl;
 };
 
 NumberTag readNumberTag(const Json& field, bool allowDiscPrefix) {
@@ -341,6 +342,19 @@ NumberTag readNumberTag(const Json& field, bool allowDiscPrefix) {
         if (!disc) return {};
         text.remove_prefix(dash + 1);
     }
+    if (allowDiscPrefix) {
+        const auto start = text.find_first_not_of(" \t\r\n");
+        if (start == text.npos) return {};
+        text = text.substr(start, text.find_last_not_of(" \t\r\n") - start + 1);
+        const char side = text.front();
+        if ((side >= 'A' && side <= 'Z') || (side >= 'a' && side <= 'z')) {
+            const auto digits = text.substr(1);
+            const auto number = positiveInteger(digits);
+            if (number && digits.find_first_not_of("0123456789") == digits.npos)
+                return {number, disc, std::string(text)};
+            return {};
+        }
+    }
     const int number = positiveInteger(text);
     return number ? NumberTag{number, disc} : NumberTag{};
 }
@@ -350,16 +364,18 @@ void readTrackPosition(Track& track, const Json& item) {
     auto position = readNumberTag(item.at("track"), true);
     if (!position.number) position = readNumberTag(item.at("trackNumber"), true);
     // Navidrome can expose the original Track tag alongside its numeric fields.
-    if (!position.number || (!track.discNumber && !position.discPrefix)) {
+    if (position.vinyl.empty() && !position.discPrefix) {
         for (Json tag : item.at("tags").at("track").array()) {
             auto mapped = readNumberTag(tag, true);
-            if (mapped.number && (!position.number || mapped.number == position.number)) {
+            if (mapped.number && (!position.number ||
+                (mapped.number == position.number && (mapped.discPrefix || !mapped.vinyl.empty())))) {
                 position = mapped;
                 break;
             }
         }
     }
     track.trackNumber = position.number;
+    if (!position.vinyl.empty()) track.metadata.tags["vinylPosition"] = std::move(position.vinyl);
     if (!track.discNumber) track.discNumber = position.discPrefix;
 }
 
@@ -389,8 +405,8 @@ void appendTrack(std::vector<Track>& result, Id server, const Json& item) {
             track.albumArtistId = first.at("id").string();
     }
     track.genre = item.at("genre").string();
-    readTrackPosition(track, item);
     track.metadata = mediaMetadata(item);
+    readTrackPosition(track, item);
     if (auto path = track.metadata.tags.find("path"); path != track.metadata.tags.end()) {
         if (blankTitle(track.title)) {
             track.title = filenameStem(path->second);
