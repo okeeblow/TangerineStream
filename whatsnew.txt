@@ -1,3 +1,19 @@
+Tangerine Stream 0.74 (December 6th, 2026):
+* refit columns on album and filter changes
+* columns higher up in Edit Columns get first dibs on space
+* dim checkmarks for automatic columns
+* sort by disc, then track (2-6 works too)
+* split disc and track numbers on albums numbered from 101
+* vinyl sorts A1, A2, A10, B1
+* BPM stays hidden unless picked for display or sorting
+* leave unknown tempos blank
+* show the full date instead of repeating the year
+* year filters match either date on reissues
+* use the filename for missing titles
+* pick up missing disc numbers from CD2 and Disc 2 folders
+* Various Artists for compilations with no Album Artist
+* keep guest credits intact in track lists and Jump To Song
+
 Tangerine Stream 0.73 (December 5th, 2026):
 * keep Title and Artist visible in narrow lists
 * more room for track numbers
