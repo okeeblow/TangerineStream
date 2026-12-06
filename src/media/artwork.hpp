@@ -17,6 +17,7 @@ struct Thumbnail {
     std::vector<std::uint32_t> pixels;
     std::pair<Id, std::string> cover;
     std::int64_t nextCheckMs = 0;
+    bool cacheOnly = false;
 };
 
 class HttpClient;
@@ -36,7 +37,7 @@ public:
     Generation reset(HWND view);
     void cancel(Generation generation);
     void setViewport(Generation generation, int size, const std::function<LibraryItem(int)>& itemAt,
-                     const std::vector<int>& rowsInPriorityOrder, std::size_t visibleCount);
+                     const std::vector<int>& rowsInPriorityOrder, std::size_t visibleCount, bool scrollingFast = false);
     using CoverKeys = std::set<std::pair<Id, std::string>>;
     std::vector<Thumbnail> take(Generation generation, CoverKeys* changed = nullptr);
     void requestTrack(Id key, bool priority = false);
@@ -51,6 +52,7 @@ private:
         LibraryItem item;
         Id track = 0;
         std::string artistTile{};
+        bool cacheOnly = false;
     };
 
     Store& store_;
