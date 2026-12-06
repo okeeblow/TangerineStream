@@ -123,6 +123,7 @@ public:
         enqueue({key, force, true, {}, opened}, true);
     }
     void playlistSaved(const std::string& id) { onEvent({{"playlist", {id}}}); }
+    bool sharingEnabled() const { return sharingEnabled_; }
     CatalogState state(const BrowseLocation& location) {
         std::lock_guard lock(mutex_);
         const Key key{location.kind, location.id};
@@ -150,6 +151,7 @@ private:
     Clock::time_point nextAccessCheck_{};
     bool reconcileAccess_ = false;
     std::string accessError_;
+    std::atomic_bool sharingEnabled_{false};
     HANDLE stopped_ = nullptr;
     std::mutex mutex_;
     std::condition_variable ready_;
@@ -424,6 +426,8 @@ private:
         checkRunning();
         if (profile_.isNavidrome() && (accessDirty_.exchange(false) || Clock::now() >= nextAccessCheck_)) {
             std::string error;
+            try { sharingEnabled_ = api_->hasShareRole(); }
+            catch (const Error&) { sharingEnabled_ = false; }
             try { checkLibraryAccess(); }
             catch (const std::exception& e) {
                 // A proxy may allow the native catalog while getMusicFolders is unavailable.
@@ -628,6 +632,11 @@ void CatalogSync::playlistSaved(Id server, const std::string& playlistId) {
     auto it = impl_->accounts.find(server);
     if (it != impl_->accounts.end()) it->second->playlistSaved(playlistId);
     else impl_->savedPlaylists[server].insert(playlistId);
+}
+bool CatalogSync::sharingEnabled(const Server& account) {
+    std::lock_guard lock(impl_->mutex);
+    auto it = impl_->accounts.find(account.id);
+    return it != impl_->accounts.end() && it->second->matchesProfile(account) && it->second->sharingEnabled();
 }
 CatalogState CatalogSync::state(Id server, const BrowseLocation& location) {
     std::lock_guard lock(impl_->mutex);

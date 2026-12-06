@@ -150,6 +150,30 @@ void showError(HWND window, const std::exception& error) {
     MessageBoxW(window, wide(error.what()).c_str(), pluginName, MB_OK | MB_ICONERROR);
 }
 
+INT_PTR CALLBACK sharingLinkForm(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+    const HWND address = GetDlgItem(hwnd, IDC_URL);
+    if (msg == WM_INITDIALOG) {
+        hostLibrary.skin(hwnd, SKINNEDWND_TYPE_DIALOG, 0);
+        hostLibrary.skin(address, SKINNEDWND_TYPE_WINDOW, 0);
+        for (int id : {IDC_COPY_LINK, IDCANCEL})
+            hostLibrary.skin(GetDlgItem(hwnd, id), SKINNEDWND_TYPE_BUTTON, 0);
+        SetWindowTextW(address, reinterpret_cast<const wchar_t*>(l));
+        SetFocus(address);
+        SendMessageW(address, EM_SETSEL, 0, -1);
+        return FALSE;
+    }
+    if (msg == WM_COMMAND && (LOWORD(w) == IDC_COPY_LINK || LOWORD(w) == IDOK)) {
+        SendMessageW(address, EM_SETSEL, 0, -1);
+        SendMessageW(address, WM_COPY, 0, 0);
+        return TRUE;
+    }
+    if (msg == WM_COMMAND && LOWORD(w) == IDCANCEL) {
+        EndDialog(GetParent(hwnd), IDCANCEL);
+        return TRUE;
+    }
+    return FALSE;
+}
+
 std::string getText(HWND dialog, int item) {
     return utf8(dialogText(dialog, item));
 }
@@ -379,6 +403,7 @@ public:
     HttpClient http{[this](const Server& account, const std::string& type) { recordSoftware(account, type); }};
     CatalogSync catalog{store, http, [this] { PostMessageW(plugin.hwndWinampParent, navigationChanged, 0, 0); }};
     std::future<void> playlistVisibilitySave;
+    std::future<std::string> sharingLink;
     Playback playback;
     ArtworkLoader artwork;
     HostMetadataServices hostMetadata;
@@ -1001,6 +1026,16 @@ LRESULT CALLBACK playerProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, D
                 }
                 refreshJumpCatalog(app->catalog);
                 app->finishSelectionJobs();
+                if (app->sharingLink.valid() &&
+                    app->sharingLink.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                    try {
+                        auto link = wide(app->sharingLink.get());
+                        if (showDialogForm(plugin.hwndLibraryParent, IDD_SHARING_LINK,
+                            {plugin.hDllInstance, IDD_SHARING_LINK_FORM, sharingLinkForm,
+                             reinterpret_cast<LPARAM>(link.c_str())}) == -1)
+                            MessageBoxW(plugin.hwndLibraryParent, link.c_str(), L"Sharing link", MB_OK);
+                    } catch (const std::exception& error) { showError(plugin.hwndLibraryParent, error); }
+                }
             }
             auto key = msg == WM_WA_IPC ? app->playback.key(reinterpret_cast<const wchar_t*>(w)) : 0;
             app->sample(key);
@@ -1955,6 +1990,7 @@ private:
     }
     std::vector<Track> selection();
     std::vector<BrowseLocation> selectedTargets() const;
+    std::optional<BrowseLocation> sharingTarget() const;
     const Server* selected() const;
 };
 
@@ -3216,8 +3252,30 @@ std::vector<Server> View::playlistAccounts(Id only) const {
     return result;
 }
 
+std::optional<BrowseLocation> View::sharingTarget() const {
+    const bool preview = hasPreview() && previewFocus;
+    const HWND control = preview ? GetDlgItem(hwnd, IDC_RESULTS) : list;
+    if (ListView_GetSelectedCount(control) != 1) return {};
+    const int row = ListView_GetNextItem(control, -1, LVNI_SELECTED);
+    if (row < 0 || row >= (preview ? previewCount() : rowCount())) return {};
+    BrowseLocation target;
+    if (preview || showTracks()) {
+        const auto& track = preview ? previewAt(row) : trackAt(row);
+        target = {BrowseKind::song, track.id, track.title, track.server};
+    } else {
+        target = itemAt(row).target;
+        if (target.kind != BrowseKind::albumTracks && target.kind != BrowseKind::artistAlbums &&
+            target.kind != BrowseKind::playlistTracks && target.kind != BrowseKind::song) return {};
+    }
+    if (target.id.empty() || localLocation(target) || !app->store.networkAvailable(target.server)) return {};
+    for (const auto& account : servers)
+        if (account.id == target.server && account.isNavidrome() && app->catalog.sharingEnabled(account)) return target;
+    return {};
+}
+
 void View::popup(int button) {
     const auto scopes = button == IDC_SOURCE_MENU ? searchScopes(servers) : std::vector<SearchScope>{};
+    const auto share = button == IDC_VIEW_OPTIONS ? sharingTarget() : std::nullopt;
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     std::vector<SortChoice> menuSorts;
@@ -3240,6 +3298,10 @@ void View::popup(int button) {
         auto option = [&](int id, const wchar_t* label, bool checked = false) {
             AppendMenuW(menu, MF_STRING | (checked ? MF_CHECKED : 0), id, label);
         };
+        if (share) {
+            AppendMenuW(menu, app->sharingLink.valid() ? MF_GRAYED : MF_STRING, IDC_CREATE_SHARING_LINK, L"Create sharing link");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        }
         if (sources.size() == 1 && selected() && selected()->isNavidrome()) {
             AppendMenuW(menu, app->store.networkAvailable(currentServer) ? MF_STRING : MF_GRAYED, IDC_JUKEBOX, L"&Jukebox...");
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -3373,6 +3435,11 @@ void View::popup(int button) {
     DestroyMenu(menu);
     // Permission notifications can replace this view while the popup pumps messages.
     if (!app || app->activeView != owner || reinterpret_cast<View*>(GetWindowLongPtrW(owner, DWLP_USER)) != this) return;
+    if (chosen == IDC_CREATE_SHARING_LINK) {
+        const auto current = sharingTarget();
+        if (!current || !share || current->server != share->server || current->kind != share->kind ||
+            current->id != share->id) return;
+    }
     if (button == IDC_SOURCE_MENU && chosen > allServersCommand) {
         const auto index = chosen - allServersCommand - 1;
         if (index < scopes.size()) {
@@ -3426,6 +3493,17 @@ void View::command(int id, int notification) {
     }
     switch (id) {
     case directionCommand: chooseOrder(order, !descending); break;
+    case IDC_CREATE_SHARING_LINK: {
+        auto target = sharingTarget();
+        if (!target || app->sharingLink.valid()) break;
+        auto account = app->store.server(target->server);
+        if (!account.isNavidrome() || !app->catalog.sharingEnabled(account)) break;
+        app->sharingLink = std::async(std::launch::async,
+            [service = app.get(), account = std::move(account), id = std::move(target->id)] {
+                return service->http.connect(account)->createSharingLink(id);
+            });
+        break;
+    }
     case IDC_JUKEBOX: {
         if (sources.size() != 1 || !selected() || !selected()->isNavidrome() || !app->store.networkAvailable(currentServer)) break;
         JukeboxSelection items;

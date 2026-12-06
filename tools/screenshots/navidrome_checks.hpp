@@ -7,5 +7,6 @@ namespace httplib { class Server; }
 namespace demo {
 struct Loopback;
 void checkNavidrome(httplib::Server& http,Loopback loopback,const std::string& user,const std::string& password,
-                    const std::string& token,std::atomic_bool& jukeboxAllowed,const std::vector<std::string>& songs);
+                    const std::string& token,std::atomic_bool& jukeboxAllowed,std::atomic_bool& sharingEnabled,
+                    const std::vector<std::string>& songs);
 }
