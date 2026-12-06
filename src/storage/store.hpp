@@ -65,6 +65,8 @@ public:
     bool textCatalog();
     SortTags viewSettings(BrowseKind kind);
     void saveViewSettings(BrowseKind kind, const SortTags& values);
+    std::string inputLayout();
+    void saveInputLayout(const std::string& layout);
     int coverSize();
     void saveCoverSize(int size);
     std::string browseOrder(BrowseKind kind);

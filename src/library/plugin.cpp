@@ -3,6 +3,7 @@
 #include "ui/list_scroll.hpp"
 #include "ui/split_pane_preview.hpp"
 #include "ui/dpi.hpp"
+#include "ui/touch_input.hpp"
 #include "media/artwork.hpp"
 #include "catalog/browse_sort.hpp"
 #include "catalog/collection.hpp"
@@ -53,6 +54,7 @@ constexpr auto detailsReady = WM_APP + 7;
 constexpr auto filtersChanged = WM_APP + 8;
 constexpr auto populateTiles = WM_APP + 9;
 constexpr auto dividerReleased = WM_APP + 10;
+constexpr auto inputDevicesChanged = WM_APP + 11;
 constexpr UINT_PTR playbackTimer = 0x7151;
 constexpr UINT_PTR viewTimer = 1;
 constexpr UINT_PTR searchTimer = 2;
@@ -930,10 +932,14 @@ void selectSources(BrowseKind category, std::set<Id> servers, Id preferred = 0);
 constexpr UINT allServersCommand = 2000;
 constexpr int sortCommand = 1500;
 constexpr int directionCommand = 1499;
+constexpr int inputLayoutCommand = 1650;
+constexpr const char* inputLayouts[] = {"automatic", "traditional", "touch"};
 constexpr int coverSizeCommand = 1600;
 constexpr int coverSizes[] = {0, 100, 200, 300, 400, 600}; // 0 follows display DPI.
 
 LRESULT CALLBACK playerProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+    if (app && app->activeView && (msg == WM_DEVICECHANGE || msg == WM_SETTINGCHANGE))
+        PostMessageW(app->activeView, inputDevicesChanged, 0, 0);
     if (app && msg && (msg == app->navigationChanged || msg == app->serverSoftwareChanged)) {
         try {
             if (msg == app->navigationChanged) refreshNavigation();
@@ -1449,6 +1455,7 @@ bool serverContextMenu(UINT_PTR treeId, HWND owner, POINT position) {
 constexpr wchar_t listSkinProc[] = TS_PRODUCT_NAME_W L".ListSkinProc";
 
 LRESULT CALLBACK libraryListProc(HWND list, UINT msg, WPARAM w, LPARAM l) {
+    if (handleSkinnedListTouch(list, msg, w, l)) return 0;
     auto skinProc = reinterpret_cast<WNDPROC>(GetPropW(list, listSkinProc));
     if (msg == WM_LBUTTONDOWN) {
         LVHITTESTINFO hit{};
@@ -1520,6 +1527,14 @@ public:
         KillTimer(hwnd, viewTimer);
         KillTimer(hwnd, searchTimer);
         if (app) app->artwork.cancel(artGeneration);
+        if (touchRowHeight) {
+            for (int id : {IDC_TRACKS, IDC_RESULTS, IDC_FILTER_FIRST, IDC_FILTER_SECOND, IDC_FILTER_THIRD}) {
+                HWND control = GetDlgItem(hwnd, id);
+                if (ListView_GetImageList(control, LVSIL_SMALL) == touchRowHeight)
+                    ListView_SetImageList(control, nullptr, LVSIL_SMALL);
+            }
+            ImageList_Destroy(touchRowHeight);
+        }
         if (tip) DestroyWindow(tip);
         for (auto skin : legacySkins) if (skin) library(ML_IPC_UNSKIN_LISTVIEW, skin);
         if (images) {
@@ -1555,6 +1570,7 @@ public:
     void command(int id, int notification);
     void sortColumn(int column, bool preview = false);
     void refresh();
+    void refreshInputLayout();
     void updateButtons();
     void queueSelectionUpdate() {
         if (!selectionPending) selectionPending = PostMessageW(hwnd, selectionChanged, 0, 0) != FALSE;
@@ -1610,6 +1626,9 @@ private:
     std::vector<Source> sources;
     bool loading = false;
     bool selectionPending = false;
+    HIMAGELIST touchRowHeight = nullptr;
+    int touchRowPixels = 0;
+    void sizeReportRows();
     double browseSeconds = 0;
     std::wstring selectionSummary;
     std::string message;
@@ -1618,6 +1637,27 @@ private:
     Id currentServer = 0;
     int tileSize = 160;
     int preferredCoverSize = 0;
+    std::string inputLayout;
+    bool touch = false;
+    bool narrowAlbums = false;
+    bool touchAlbums() const { return touch && albumActions() && showTiles() && !showTracks(); }
+    bool coverDetails() const { return narrowAlbums || options.coverDetails; }
+    const std::vector<std::string>& displayColumns() const {
+        static const std::vector<std::string> albumCredits{"name", "albumArtist"};
+        if (narrowAlbums) return albumCredits;
+        return showTracks() ? options.trackColumns : options.itemColumns;
+    }
+    bool useNarrowAlbums(int width) const {
+        if (hasPreview() && options.albumsRight) width = MulDiv(width, options.splitPercent, 100);
+        return touchAlbums() && width < MulDiv(540, windowDpi(hwnd), 96);
+    }
+    int coverPixels() const {
+        if (narrowAlbums) return MulDiv(52, windowDpi(hwnd), 96);
+        return preferredCoverSize ? preferredCoverSize : automaticCoverSize();
+    }
+    bool wantsTouch() const {
+        return inputLayout == "touch" || (inputLayout == "automatic" && hasTouchOnlyInput());
+    }
     int automaticCoverSize() const {
         return std::clamp(MulDiv(160, windowDpi(hwnd), 96), 96, 384);
     }
@@ -1713,6 +1753,15 @@ private:
     void popup(int button);
     void updateRowCount();
     bool detailTiles() const { return GetDlgCtrlID(list) == IDC_DETAIL_TILES; }
+    std::map<int, UINT> tileSelection() const {
+        auto state = restoreTileState;
+        for (int row = ListView_GetNextItem(list, -1, LVNI_SELECTED); row >= 0;
+             row = ListView_GetNextItem(list, row, LVNI_SELECTED))
+            state[row] |= LVIS_SELECTED;
+        const int focus = ListView_GetNextItem(list, -1, LVNI_FOCUSED);
+        if (focus >= 0) state[focus] |= LVIS_FOCUSED;
+        return state;
+    }
     void clearList() {
         restoreTileState.clear();
         if (detailTiles()) ListView_DeleteAllItems(list);
@@ -1744,6 +1793,8 @@ const Server* View::selected() const {
 }
 
 void View::populateServers() {
+    inputLayout = app->store.inputLayout();
+    touch = wantsTouch();
     preferredCoverSize = app->store.coverSize();
     tileSize = preferredCoverSize ? preferredCoverSize : automaticCoverSize();
     servers = app->store.servers();
@@ -1886,7 +1937,7 @@ void View::fillTiles() {
     // Only real list items can carry the subitem array that native tile view draws.
     // The list retains column numbers. Text, covers and metadata stay in our catalog.
     ListView_SetItemCount(list, goal);
-    const auto& keys = showTracks() ? options.trackColumns : options.itemColumns;
+    const auto& keys = displayColumns();
     std::vector<UINT> subitems;
     for (UINT col = 1; col < keys.size() && col <= 20; ++col) subitems.push_back(col);
     LVITEMW item{};
@@ -1954,9 +2005,9 @@ void View::chooseOrder(SortChoice choice, bool reverse) {
 }
 
 void View::sortColumn(int column, bool preview) {
-    const auto& keys = preview || showTracks() ? options.trackColumns : options.itemColumns;
+    const auto& keys = preview ? options.trackColumns : displayColumns();
     if (column < 0 || static_cast<size_t>(column) >= keys.size()) return;
-    const std::string_view key = !preview && showTiles() && !options.coverDetails ? std::string_view{"name"} : std::string_view{keys[column]};
+    const std::string_view key = !preview && showTiles() && !coverDetails() ? std::string_view{"name"} : std::string_view{keys[column]};
     const auto& choices = sortChoices(preview ? BrowseKind::albumTracks : sourceKind());
     auto it = std::find_if(choices.begin(), choices.end(), [&](const SortChoice& choice) { return choice.key == key; });
     if (it == choices.end()) return;
@@ -1997,7 +2048,17 @@ void View::applyOrder() {
     }
 }
 
+void View::refreshInputLayout() {
+    const bool nextTouch = wantsTouch();
+    if (touch != nextTouch) {
+        touch = nextTouch;
+        changePresentation();
+        updateSelection();
+    }
+}
+
 void View::refresh() {
+    refreshInputLayout();
     auto request = location;
     request.kind = sourceKind();
     if (!loading && !projecting) {
@@ -2041,9 +2102,14 @@ void View::display(NMLVDISPINFOW& display) {
     if (row < 0 || row >= rowCount()) return;
     if (item.mask & LVIF_TEXT) {
         std::wstring text;
-        const auto& columns = showTracks() ? options.trackColumns : options.itemColumns;
-        if (showTiles() && !options.coverDetails)
+        const auto& columns = displayColumns();
+        if (showTiles() && !coverDetails()) {
             text = showTracks() ? wide(browseField(trackAt(row), "name")) : wide(itemAt(row).target.title);
+            if (touchAlbums()) {
+                auto artist = browseField(itemAt(row), "albumArtist");
+                if (!artist.empty()) text += L"\n" + wide(artist);
+            }
+        }
         else if (static_cast<size_t>(item.iSubItem) < columns.size()) {
             const auto& key = columns[item.iSubItem];
             text = formatCell(key, showTracks() ? trackValue(trackAt(row), key) : browseField(itemAt(row), key));
@@ -2448,16 +2514,41 @@ void View::receiveArtwork() {
     }
 }
 
+void View::sizeReportRows() {
+    // In report view the native row height follows the small image list.
+    const int pixels = touch ? MulDiv(48, windowDpi(hwnd), 96) : 0;
+    HIMAGELIST previous = touchRowHeight;
+    if (!pixels && !previous) return;
+    if (pixels != touchRowPixels) {
+        touchRowHeight = pixels ? ImageList_Create(1, pixels, ILC_COLOR32, 0, 1) : nullptr;
+        touchRowPixels = touchRowHeight ? pixels : 0;
+    }
+    for (int id : {IDC_TRACKS, IDC_RESULTS, IDC_FILTER_FIRST, IDC_FILTER_SECOND, IDC_FILTER_THIRD}) {
+        auto control = GetDlgItem(hwnd, id);
+        HIMAGELIST size = id == IDC_TRACKS && (control != list || showTiles()) ? nullptr : touchRowHeight;
+        if (ListView_GetImageList(control, LVSIL_SMALL) != size)
+            ListView_SetImageList(control, size, LVSIL_SMALL);
+    }
+    if (previous && previous != touchRowHeight) ImageList_Destroy(previous);
+}
+
 void View::changePresentation() {
-    const bool wantDetail = showTiles() && options.coverDetails;
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    narrowAlbums = useNarrowAlbums(client.right);
+    for (int id : {IDC_TRACKS, IDC_DETAIL_TILES, IDC_RESULTS, IDC_FILTER_FIRST, IDC_FILTER_SECOND, IDC_FILTER_THIRD})
+        setTouchListLayout(GetDlgItem(hwnd, id), touch, narrowAlbums && id == IDC_DETAIL_TILES);
+    const int pixels = coverPixels();
+    if (pixels != tileSize) {
+        tileSize = pixels;
+        resetImages();
+    }
+    const bool wantDetail = showTiles() && coverDetails();
     const bool switching = wantDetail != detailTiles();
     std::map<int, UINT> oldState;
     const bool wasFocused = GetFocus() == list;
     if (switching) {
-        for (int i = ListView_GetNextItem(list, -1, LVNI_SELECTED); i >= 0; i = ListView_GetNextItem(list, i, LVNI_SELECTED))
-            oldState[i] = LVIS_SELECTED;
-        int focus = ListView_GetNextItem(list, -1, LVNI_FOCUSED);
-        if (focus >= 0) oldState[focus] |= LVIS_FOCUSED;
+        oldState = tileSelection();
         ListView_SetImageList(list, nullptr, LVSIL_NORMAL);
         ListView_SetImageList(list, nullptr, LVSIL_SMALL);
         clearList();
@@ -2501,13 +2592,15 @@ void View::changePresentation() {
     }
     auto style = GetWindowLongPtrW(list, GWL_STYLE);
     const auto type = tiles ? LVS_ICON : LVS_REPORT;
-    if ((style & LVS_TYPEMASK) != type) {
-        SetWindowLongPtrW(list, GWL_STYLE, (style & ~LVS_TYPEMASK) | type);
+    const auto newStyle = (style & ~(LVS_TYPEMASK | LVS_NOCOLUMNHEADER)) | type |
+        (narrowAlbums ? LVS_NOCOLUMNHEADER : 0);
+    if (style != newStyle) {
+        SetWindowLongPtrW(list, GWL_STYLE, newStyle);
         SetWindowPos(list, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
     detailRows = false;
-    if (tiles && options.coverDetails) {
+    if (tiles && coverDetails()) {
         // Hosts without tile view can still show the cover beside the metadata in report view.
         detailRows = ListView_SetView(list, LV_VIEW_TILE) != 1;
         if (detailRows) ListView_SetView(list, LV_VIEW_DETAILS);
@@ -2515,8 +2608,8 @@ void View::changePresentation() {
     ListView_SetImageList(list, detailRows ? images : nullptr, LVSIL_SMALL);
     ListView_SetExtendedListViewStyleEx(list, LVS_EX_FULLROWSELECT | LVS_EX_HIDELABELS,
         (!tiles || detailRows ? LVS_EX_FULLROWSELECT : 0) |
-        (tiles && !options.coverDetails && !options.coverTitles ? LVS_EX_HIDELABELS : 0));
-    const auto& keys = showTracks() ? options.trackColumns : options.itemColumns;
+        (tiles && !coverDetails() && !touchAlbums() && !options.coverTitles ? LVS_EX_HIDELABELS : 0));
+    const auto& keys = displayColumns();
     if (tiles && images) {
         const auto font = reinterpret_cast<HFONT>(SendMessageW(list, WM_GETFONT, 0, 0));
         HDC dc = GetDC(list);
@@ -2526,7 +2619,7 @@ void View::changePresentation() {
         SelectObject(dc, previous);
         ReleaseDC(list, dc);
         const int gap = MulDiv(4, windowDpi(hwnd), 96);
-        if (options.coverDetails && !detailRows) {
+        if (coverDetails() && !detailRows) {
             LVTILEVIEWINFO info{};
             info.cbSize = sizeof(info);
             info.dwMask = LVTVIM_TILESIZE | LVTVIM_COLUMNS;
@@ -2535,7 +2628,7 @@ void View::changePresentation() {
             info.cLines = std::min(20, static_cast<int>(keys.size()));
             ListView_SetTileViewInfo(list, &info);
         } else if (!detailRows) {
-            ListView_SetIconSpacing(list, tileSize + gap, tileSize + (options.coverTitles ? 2 * metrics.tmHeight : 0) + gap);
+            ListView_SetIconSpacing(list, tileSize + gap, tileSize + (touchAlbums() ? 3 * metrics.tmHeight : options.coverTitles ? 2 * metrics.tmHeight : 0) + gap);
         }
     }
     SendDlgItemMessageW(hwnd, IDC_QUERY, EM_SETCUEBANNER, FALSE,
@@ -2543,10 +2636,11 @@ void View::changePresentation() {
     setColumns();
     if (wantDetail) {
         if (tileColumnCount != static_cast<int>(keys.size())) {
+            if (!switching) oldState = tileSelection();
             clearList();
             tileColumnCount = static_cast<int>(keys.size());
         }
-        if (switching) restoreTileState = std::move(oldState);
+        if (!oldState.empty()) restoreTileState = std::move(oldState);
         fillTiles();
     } else if (switching) {
         ListView_SetItemCountEx(list, rowCount(), LVSICF_NOSCROLL);
@@ -2646,8 +2740,15 @@ void View::updateSelection() {
         selectionSummary += L" [" + (seconds >= 3600 ? std::to_wstring(seconds / 3600) + L":" +
             padded(seconds / 60 % 60) : std::to_wstring(seconds / 60)) + L":" + padded(seconds % 60) + L"]";
     }
+    if (touch && selectedRows == 1) {
+        const int row = ListView_GetNextItem(active, -1, LVNI_SELECTED);
+        if (row >= 0 && row < total) {
+            const auto& title = preview ? previewAt(row).title : showTracks() ? trackAt(row).title : itemAt(row).target.title;
+            selectionSummary = wide(title) + L" selected";
+        }
+    }
     const auto elapsed = selectedRows ? std::chrono::duration<double>(Clock::now() - started).count() : browseSeconds;
-    if (count && elapsed > 0) {
+    if (!touch && count && elapsed > 0) {
         wchar_t timing[64]{};
         std::swprintf(timing, std::size(timing), L" in %.4f sec.", elapsed);
         selectionSummary += timing;
@@ -2841,6 +2942,21 @@ void View::popup(int button) {
         auto option = [&](int id, const wchar_t* label, bool checked = false) {
             AppendMenuW(menu, MF_STRING | (checked ? MF_CHECKED : 0), id, label);
         };
+        if (auto layouts = CreatePopupMenu()) {
+            const wchar_t* labels[] = {L"Automatic", L"Traditional", L"Touch"};
+            for (size_t i = 0; i < std::size(inputLayouts); ++i)
+                AppendMenuW(layouts, MF_STRING | (inputLayout == inputLayouts[i] ? MF_CHECKED : 0),
+                            inputLayoutCommand + i, labels[i]);
+            AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(layouts), L"Input layout");
+        }
+        if (touch) {
+            if (!showTracks()) AppendMenuW(menu, IsWindowEnabled(GetDlgItem(hwnd, IDC_OPEN)) ? MF_STRING : MF_GRAYED,
+                                           IDC_OPEN, L"Open selection");
+            const UINT flags = IsWindowEnabled(GetDlgItem(hwnd, IDC_CACHE_MENU)) ? MF_STRING : MF_GRAYED;
+            AppendMenuW(menu, flags, IDC_KEEP_OFFLINE, L"Keep offline");
+            AppendMenuW(menu, flags, IDC_UNPIN, L"Unpin");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        }
         option(IDC_EDIT_VIEW, L"Edit view mode...\tF2");
         if (auto modes = CreatePopupMenu()) {
             AppendMenuW(modes, MF_STRING, IDC_SIMPLE, L"Simple List View");
@@ -2933,6 +3049,14 @@ void View::command(int id, int notification) {
         return;
     }
     const auto& choices = sortChoices(sourceKind());
+    if (id >= inputLayoutCommand && static_cast<size_t>(id - inputLayoutCommand) < std::size(inputLayouts)) {
+        inputLayout = inputLayouts[id - inputLayoutCommand];
+        app->store.saveInputLayout(inputLayout);
+        touch = wantsTouch();
+        changePresentation();
+        updateSelection();
+        return;
+    }
     if (id >= coverSizeCommand && static_cast<size_t>(id - coverSizeCommand) < std::size(coverSizes)) {
         setCoverSize(coverSizes[id - coverSizeCommand]);
         return;
@@ -2978,7 +3102,7 @@ void View::setCoverSize(int size) {
     if (size == preferredCoverSize) return;
     app->store.saveCoverSize(size);
     preferredCoverSize = size;
-    const int pixels = size ? size : automaticCoverSize();
+    const int pixels = coverPixels();
     if (pixels == tileSize) return;
     const auto anchor = visibleTileRows();
     tileSize = pixels;
@@ -3076,7 +3200,10 @@ void CALLBACK View::dividerMoved(HWND divider, INT position, LPARAM param) {
     view.options.splitPercent = percent;
     const bool dragging = GetCapture() == divider &&
                           (view.panePreview.visible() || view.panePreview.present(view.hwnd, view.paneBounds));
-    view.layoutPanes(start + MulDiv(length, percent, 100), dragging);
+    RECT client{};
+    GetClientRect(view.hwnd, &client);
+    if (view.narrowAlbums != view.useNarrowAlbums(client.right)) view.changePresentation();
+    else view.layoutPanes(start + MulDiv(length, percent, 100), dragging);
     SetTimer(view.hwnd, splitTimer, 200, nullptr);
 }
 
@@ -3204,13 +3331,18 @@ void layoutWelcome(HWND hwnd, int width, int height) {
 void View::layout(int width, int height) {
     finishDividerDrag();
     if (servers.empty()) return;
+    if (narrowAlbums != useNarrowAlbums(width) || coverPixels() != tileSize) {
+        changePresentation();
+        return;
+    }
+    sizeReportRows();
     const int dpi = windowDpi(hwnd);
     const int gap = std::max(1, MulDiv(3, dpi, 96));
     HDC dc = GetDC(hwnd);
     auto previous = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(list, WM_GETFONT, 0, 0)));
     TEXTMETRICW metrics{};
     GetTextMetricsW(dc, &metrics);
-    const int row = std::max(MulDiv(20, dpi, 96), int(metrics.tmHeight) + gap * 2);
+    const int row = std::max(MulDiv(touch ? 48 : 20, dpi, 96), int(metrics.tmHeight) + gap * 2);
     auto controlWidth = [&](int id, int padding) {
         wchar_t label[48]{};
         GetDlgItemTextW(hwnd, id, label, 48);
@@ -3240,8 +3372,9 @@ void View::layout(int width, int height) {
         left += w + gap;
     };
     EnableWindow(GetDlgItem(hwnd, IDC_BACK), !history.empty() || hostLibrary.canGoBack());
-    place(IDC_BACK, gap, 24);
-    left += 3 * gap;
+    if (!touch || IsWindowEnabled(GetDlgItem(hwnd, IDC_BACK))) place(IDC_BACK, gap, 24);
+    else visible(IDC_BACK, false);
+    if (!touch) left += 3 * gap;
     place(IDC_SEARCH_LABEL, gap, 0);
     const HWND sortButton = GetDlgItem(hwnd, IDC_SORT_MENU);
     auto buttonFont = reinterpret_cast<HFONT>(SendMessageW(sortButton, WM_GETFONT, 0, 0));
@@ -3290,34 +3423,54 @@ void View::layout(int width, int height) {
         move(id, menuX, menuTop, w, row);
         menuX += w + gap;
     };
-    placeMenu(IDC_SOURCE_MENU, sourceWidth);
-    placeMenu(IDC_SORT_MENU, menuWidth);
+    int sourceButtonWidth = sourceWidth, sortButtonWidth = menuWidth;
+    if (touch && wrapMenus) {
+        const int space = std::max(0, available - row - 2 * gap);
+        sourceButtonWidth = std::clamp(space - menuWidth, space / 2, std::max(space / 2, space - row));
+        sortButtonWidth = space - sourceButtonWidth;
+        menuX = gap;
+    }
+    placeMenu(IDC_SOURCE_MENU, sourceButtonWidth);
+    placeMenu(IDC_SORT_MENU, sortButtonWidth);
     placeMenu(IDC_VIEW_OPTIONS, row);
     const int listTop = menuTop + row + gap;
-    struct FooterButton { int id, x, line, width; };
-    std::vector<FooterButton> footerButtons;
-    int footerX = gap, footerLine = 0;
-    for (int id : {IDC_PLAY, IDC_ENQUEUE, IDC_OPEN, IDC_CACHE_MENU}) {
-        const int w = controlWidth(id, 10);
-        if (!currentServer || (id == IDC_OPEN && showTracks()) || w > available) {
-            visible(id, false);
-            continue;
+    int footer = 0;
+    if (touch) {
+        const int statusHeight = metrics.tmHeight + 2 * gap;
+        footer = std::max(listTop, height - row - statusHeight - gap * 3);
+        move(IDC_STATUS, gap, footer, available, statusHeight);
+        const int actionY = footer + statusHeight + gap;
+        const int half = std::max(0, (available - gap) / 2);
+        move(IDC_PLAY, gap, actionY, half, row);
+        move(IDC_ENQUEUE, gap * 2 + half, actionY, available - gap - half, row);
+        visible(IDC_OPEN, false);
+        visible(IDC_CACHE_MENU, false);
+    } else {
+        struct FooterButton { int id, x, line, width; };
+        std::vector<FooterButton> footerButtons;
+        int footerX = gap, footerLine = 0;
+        for (int id : {IDC_PLAY, IDC_ENQUEUE, IDC_OPEN, IDC_CACHE_MENU}) {
+            const int w = controlWidth(id, 10);
+            if (!currentServer || (id == IDC_OPEN && showTracks()) || w > available) {
+                visible(id, false);
+                continue;
+            }
+            if (footerX > gap && footerX + w > width - gap) {
+                footerX = gap;
+                ++footerLine;
+            }
+            footerButtons.push_back({id, footerX, footerLine, w});
+            footerX += w + gap;
         }
-        if (footerX > gap && footerX + w > width - gap) {
+        if (footerX > gap && width - gap - footerX < row * 3) {
             footerX = gap;
             ++footerLine;
         }
-        footerButtons.push_back({id, footerX, footerLine, w});
-        footerX += w + gap;
+        footer = std::max(listTop, height - (footerLine + 1) * (row + gap));
+        for (const auto& button : footerButtons)
+            move(button.id, button.x, footer + button.line * (row + gap), button.width, row);
+        move(IDC_STATUS, footerX, footer + footerLine * (row + gap), width - gap - footerX, row);
     }
-    if (footerX > gap && width - gap - footerX < row * 3) {
-        footerX = gap;
-        ++footerLine;
-    }
-    const int footer = std::max(listTop, height - (footerLine + 1) * (row + gap));
-    for (const auto& button : footerButtons)
-        move(button.id, button.x, footer + button.line * (row + gap), button.width, row);
-    move(IDC_STATUS, footerX, footer + footerLine * (row + gap), width - gap - footerX, row);
 
     const bool filters = filtered(), preview = hasPreview(), split = filters || preview;
     const bool right = filters ? options.filtersRight : options.albumsRight;
@@ -3401,8 +3554,7 @@ void View::setColumns() {
         }
     };
     auto kind = groupedAlbums() ? BrowseKind::albums : sourceKind();
-    const auto keys = showTiles() && !options.coverDetails ? std::vector<std::string>{"name"} :
-        (showTracks() ? options.trackColumns : options.itemColumns);
+    const auto keys = showTiles() && !coverDetails() ? std::vector<std::string>{"name"} : displayColumns();
     header(list, viewFields(kind), keys);
     auto markSort = [](HWND control, const std::vector<std::string>& columns, const char* key, bool reverse) {
         const auto sorted = std::find(columns.begin(), columns.end(), key);
@@ -3456,8 +3608,17 @@ void View::resizeColumns() {
             left = right;
         }
     };
-    if (showTiles() && !options.coverDetails) ListView_SetColumnWidth(list, 0, listViewportWidth(list));
-    else fit(list, viewFields(groupedAlbums() ? BrowseKind::albums : sourceKind()), showTracks() ? options.trackColumns : options.itemColumns);
+    if (narrowAlbums && !detailRows) {
+        LVTILEVIEWINFO tile{};
+        tile.cbSize = sizeof(tile);
+        tile.dwMask = LVTVIM_TILESIZE;
+        tile.dwFlags = LVTVIF_FIXEDSIZE;
+        tile.sizeTile = {std::max(1, listViewportWidth(list) - MulDiv(4, windowDpi(hwnd), 96)),
+                         tileSize + MulDiv(8, windowDpi(hwnd), 96)};
+        ListView_SetTileViewInfo(list, &tile);
+    }
+    if (showTiles() && !coverDetails()) ListView_SetColumnWidth(list, 0, listViewportWidth(list));
+    else fit(list, viewFields(groupedAlbums() ? BrowseKind::albums : sourceKind()), displayColumns());
     if (hasPreview()) fit(GetDlgItem(hwnd, IDC_RESULTS), viewFields(BrowseKind::tracks), options.trackColumns);
     if (filtered()) {
         auto fields = filterFields(location.kind);
@@ -3603,8 +3764,15 @@ INT_PTR CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             break;
         case WM_CANCELMODE: case WM_CAPTURECHANGED: view->cancelDrag(); break;
         case WM_KEYDOWN: if (w == VK_ESCAPE) view->cancelDrag(); break;
+        case inputDevicesChanged: view->refreshInputLayout(); return TRUE;
         case dividerReleased: view->finishDividerDrag(); return TRUE;
         case WM_SIZE: view->layout(LOWORD(l), HIWORD(l)); return TRUE;
+        case 0x02e3: { // WM_DPICHANGED_AFTERPARENT on per-monitor-aware hosts
+            RECT bounds{};
+            GetClientRect(hwnd, &bounds);
+            view->layout(bounds.right, bounds.bottom);
+            return TRUE;
+        }
         case WM_SHOWWINDOW:
             if (!w) view->finishDividerDrag();
             view->scheduleArtwork(); break;

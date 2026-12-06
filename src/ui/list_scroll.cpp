@@ -8,6 +8,7 @@
 #include <commctrl.h>
 #include <cstdlib>
 #include <memory>
+#include <optional>
 
 namespace tangerine {
 namespace {
@@ -16,6 +17,12 @@ struct ListScroll {
     HWND list;
     int wheelRemainder = 0;
     int rowRemainder = 0;
+    bool touchPanning = false;
+    bool albumRows = false;
+    int pressedRow = -1;
+    POINT pressPoint{};
+    std::optional<int> lastPanY;
+    GESTURECONFIG previousPan{GID_PAN, 0, 0};
     bool pending = false;
     bool horizontalEnabled = true;
     UINT sync = RegisterWindowMessageW(TS_PRODUCT_NAME_W L".SyncListScrollbars");
@@ -70,8 +77,72 @@ struct ListScroll {
     }
 };
 
+bool handleTouchMessage(ListScroll& state, UINT msg, WPARAM w, LPARAM l) {
+    HWND list = state.list;
+    // Native tile view only selects the artwork and its label. Extend a tap
+    // through the rest of the row without turning a swipe into a selection.
+    if (state.albumRows && (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) && !(w & (MK_CONTROL | MK_SHIFT))) {
+        LVHITTESTINFO hit{};
+        hit.pt = {static_cast<short>(LOWORD(l)), static_cast<short>(HIWORD(l))};
+        RECT icon{};
+        if (ListView_GetItemRect(list, 0, &icon, LVIR_ICON)) {
+            state.pressPoint = hit.pt;
+            hit.pt.x = (icon.left + icon.right) / 2;
+            const int row = ListView_HitTest(list, &hit);
+            if (row >= 0) {
+                if (msg == WM_LBUTTONDBLCLK) {
+                    NMITEMACTIVATE activate{};
+                    activate.hdr = {list, static_cast<UINT_PTR>(GetDlgCtrlID(list)), NM_DBLCLK};
+                    activate.iItem = row;
+                    SendMessageW(GetParent(list), WM_NOTIFY, activate.hdr.idFrom, reinterpret_cast<LPARAM>(&activate));
+                } else {
+                    SetFocus(list);
+                    SetCapture(list);
+                    state.pressedRow = row;
+                }
+                return true;
+            }
+        }
+    }
+    if (state.pressedRow >= 0) {
+        if (msg == WM_LBUTTONUP) {
+            const int row = state.pressedRow;
+            state.pressedRow = -1;
+            if (GetCapture() == list) ReleaseCapture();
+            if (row < ListView_GetItemCount(list)) {
+                ListView_SetItemState(list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+                ListView_SetItemState(list, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            }
+            return true;
+        }
+        const bool moved = msg == WM_MOUSEMOVE &&
+            (std::abs(static_cast<short>(LOWORD(l)) - state.pressPoint.x) > systemMetricForDpi(SM_CXDRAG, windowDpi(list)) ||
+             std::abs(static_cast<short>(HIWORD(l)) - state.pressPoint.y) > systemMetricForDpi(SM_CYDRAG, windowDpi(list)));
+        if (moved || msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE || msg == LVM_DELETEALLITEMS || msg == WM_GESTURE) {
+            state.pressedRow = -1;
+            if (GetCapture() == list) ReleaseCapture();
+        }
+    }
+    if (state.touchPanning && msg == WM_GESTURE) {
+        auto handle = reinterpret_cast<HGESTUREINFO>(l);
+        GESTUREINFO info{};
+        info.cbSize = sizeof(info);
+        if (GetGestureInfo(handle, &info) && info.dwID == GID_PAN) {
+            const int y = info.ptsLocation.y;
+            if (!(info.dwFlags & GF_BEGIN) && state.lastPanY)
+                ListView_Scroll(list, 0, *state.lastPanY - y);
+            if (info.dwFlags & GF_END) state.lastPanY.reset();
+            else state.lastPanY = y;
+            CloseGestureInfoHandle(handle);
+            return true;
+        }
+    }
+    return false;
+}
+
 LRESULT CALLBACK listProc(HWND list, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
     auto& state = *reinterpret_cast<ListScroll*>(data);
+    if (handleTouchMessage(state, msg, w, l)) return 0;
     const bool redirected = state.directWheel && msg == state.directWheel;
     if (redirected || msg == WM_MOUSEWHEEL) {
         state.wheel(GET_WHEEL_DELTA_WPARAM(w));
@@ -126,6 +197,37 @@ int listViewportWidth(HWND list) {
     if (listCanScroll(list, SB_VERT))
         width -= systemMetricForDpi(SM_CXVSCROLL, windowDpi(list));
     return std::max(0, std::min<int>(client.right, width));
+}
+
+bool handleSkinnedListTouch(HWND list, UINT msg, WPARAM w, LPARAM l) {
+    if (msg != WM_LBUTTONDOWN && msg != WM_LBUTTONDBLCLK && msg != WM_LBUTTONUP && msg != WM_MOUSEMOVE &&
+        msg != WM_GESTURE && msg != WM_CANCELMODE && msg != WM_CAPTURECHANGED) return false;
+    DWORD_PTR data{};
+    return GetWindowSubclass(list, listProc, reinterpret_cast<UINT_PTR>(list), &data) &&
+           handleTouchMessage(*reinterpret_cast<ListScroll*>(data), msg, w, l);
+}
+
+void setTouchListLayout(HWND list, bool enabled, bool albumRows) {
+    DWORD_PTR data{};
+    if (!GetWindowSubclass(list, listProc, reinterpret_cast<UINT_PTR>(list), &data)) return;
+    auto& state = *reinterpret_cast<ListScroll*>(data);
+    state.albumRows = albumRows;
+    if (!albumRows && state.pressedRow >= 0) {
+        state.pressedRow = -1;
+        if (GetCapture() == list) ReleaseCapture();
+    }
+    if (state.touchPanning == enabled) return;
+    if (enabled) {
+        UINT count = 1;
+        if (!GetGestureConfig(list, 0, GCF_INCLUDE_ANCESTORS, &count, &state.previousPan, sizeof(GESTURECONFIG))) return;
+        GESTURECONFIG pan{GID_PAN, GC_PAN | GC_PAN_WITH_SINGLE_FINGER_VERTICALLY | GC_PAN_WITH_INERTIA,
+                          GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY};
+        if (!SetGestureConfig(list, 0, 1, &pan, sizeof(pan))) return;
+    } else {
+        SetGestureConfig(list, 0, 1, &state.previousPan, sizeof(GESTURECONFIG));
+    }
+    state.touchPanning = enabled;
+    state.lastPanY.reset();
 }
 
 void attachListScrollbars(HWND list) {

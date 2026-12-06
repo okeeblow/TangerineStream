@@ -412,6 +412,7 @@ void Store::saveProfiles(std::vector<Server>& profiles, int rollingMiB, bool sha
     setSetting("show_shared_root", sharedRoot ? "1" : "0");
     setSetting("rolling_mib", std::to_string(rollingMiB));
     if (library) {
+        setSetting("input_layout", library->inputLayout);
         setSetting("cover_size_px", std::to_string(library->coverSize));
         setSetting("offline_mode", library->offline ? "1" : "0");
         for (int i = 0; i <= static_cast<int>(BrowseKind::song); ++i) {
@@ -437,6 +438,7 @@ LibraryPreferences Store::libraryPreferences() {
     LibraryPreferences preferences;
     preferences.offline = offlineMode();
     preferences.coverSize = coverSize();
+    preferences.inputLayout = inputLayout();
     for (int i = 0; i <= static_cast<int>(BrowseKind::song); ++i) {
         const auto kind = static_cast<BrowseKind>(i);
         auto view = viewSettings(kind);
@@ -476,6 +478,17 @@ SortTags Store::viewSettings(BrowseKind kind) {
 void Store::saveViewSettings(BrowseKind kind, const SortTags& values) {
     std::scoped_lock lock(mutex_);
     setSetting(("library_view_" + std::to_string(static_cast<int>(kind))).c_str(), encodeSortTags(values));
+}
+
+std::string Store::inputLayout() {
+    std::scoped_lock lock(mutex_);
+    auto layout = setting("input_layout");
+    return layout.empty() ? "automatic" : layout;
+}
+
+void Store::saveInputLayout(const std::string& layout) {
+    std::scoped_lock lock(mutex_);
+    setSetting("input_layout", layout);
 }
 
 int Store::coverSize() {
