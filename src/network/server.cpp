@@ -10,6 +10,7 @@
 #include <chrono>
 #include <charconv>
 #include <climits>
+#include <cmath>
 #include <cstdlib>
 #include <iterator>
 #include <map>
@@ -126,6 +127,15 @@ struct Json {
         if (result.error()) return {};
         return result.value_unsafe();
     }
+    std::optional<double> numberOrString() const {
+        if (auto n = number()) return n;
+        const auto text = string();
+        double n = 0;
+        const auto end = text.data() + text.size();
+        const auto parsed = std::from_chars(text.data(), end, n);
+        if (parsed.ec != std::errc{} || parsed.ptr != end) return {};
+        return n;
+    }
     std::optional<bool> boolean() const {
         auto result = value.get_bool();
         if (result.error()) return {};
@@ -203,6 +213,11 @@ bool usableId(const std::string& id) {
     return !id.empty() && id.size() <= 512 && id.front() != '\x1f' && id.find('\0') == std::string::npos;
 }
 
+void readTempo(SortTags& tags, const Json& field) {
+    const auto bpm = field.numberOrString();
+    if (bpm && *bpm > 0 && std::isfinite(*bpm)) tags["bpm"] = decimalText(*bpm);
+}
+
 MediaMetadata mediaMetadata(const Json& node) {
     MediaMetadata metadata;
     auto& tags = metadata.tags;
@@ -225,16 +240,8 @@ MediaMetadata mediaMetadata(const Json& node) {
     if (tags.count("starred") && tags.at("starred") == "0") tags.erase("starred");
     for (const char* name : {"userRating", "rating"}) {
         const auto& field = node.at(name);
-        auto stars = field.number();
-        if (!stars) {
-            const auto text = field.string();
-            if (text.empty()) continue;
-            double value = 0;
-            const auto end = text.data() + text.size();
-            const auto parsed = std::from_chars(text.data(), end, value);
-            if (parsed.ec != std::errc{} || parsed.ptr != end) continue;
-            stars = value;
-        }
+        auto stars = field.numberOrString();
+        if (!stars) continue;
         // Both server adapters use zero for unrated and five for the highest rating.
         if (*stars > 0 && *stars <= 5) metadata.ratingFraction = *stars / 5.0;
         break;
@@ -246,7 +253,7 @@ MediaMetadata mediaMetadata(const Json& node) {
     field("sample_rate_hz", {"samplingRate", "sampleRate"});
     field("bits_per_sample", {"bitDepth"});
     field("path", {"path"});
-    field("bpm", {"bpm"});
+    readTempo(tags, node.at("bpm"));
     field("comment", {"comment"});
     field("owner", {"owner", "ownerName"});
     field("public", {"public"});
@@ -1254,6 +1261,8 @@ static SortTags decodeTags(const std::string& text, std::optional<double>* ratin
             if (rating && field.key == "rating_fraction") {
                 auto fraction = value.number();
                 if (fraction && *fraction >= 0 && *fraction <= 1) *rating = fraction;
+            } else if (rating && field.key == "bpm") {
+                readTempo(tags, value);
             } else tags.insert_or_assign(std::string(field.key), value.string());
         }
     return tags;
