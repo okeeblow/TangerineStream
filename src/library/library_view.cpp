@@ -112,7 +112,7 @@ Columns viewFields(BrowseKind kind) {
         {"path", L"Path", 190}, id};
     if (albums(kind)) return {{"name", L"Album", 160}, albumArtist, artist, genre, year, count, duration, plays,
         rating, added, played, favorite, id};
-    if (kind == BrowseKind::playlists) return {{"name", L"Playlist", 160}, details, {"owner", L"Owner", 100},
+    if (kind == BrowseKind::playlists) return {{"name", L"Playlist", 160}, {"playlistType", L"Type", 68}, details, {"owner", L"Owner", 100},
         count, duration, {"public", L"Public", 52}, {"updated", L"Last updated", 135}, id};
     if (kind == BrowseKind::genres || kind == BrowseKind::artists || kind == BrowseKind::albumArtists)
         return {{"name", kind == BrowseKind::genres ? L"Genre" : kind == BrowseKind::artists ? L"Artist" : L"Album artist", 160},

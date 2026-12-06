@@ -19,6 +19,7 @@ public:
     ~CatalogSync();
     void configure();
     void request(Id server, const BrowseLocation& location, bool force = false);
+    void playlistSaved(Id server, const std::string& playlistId);
     CatalogState state(Id server, const BrowseLocation& location);
 private:
     struct Impl;

@@ -2,6 +2,7 @@
 #include "navidrome_checks.hpp"
 #include "demo.hpp"
 #include "catalog/browse_sort.hpp"
+#include "catalog/collection.hpp"
 #include "catalog/sync.hpp"
 #include "storage/store.hpp"
 #include <chrono>
@@ -56,10 +57,11 @@ struct EventsFixture {
     std::map<std::string,std::string> songs{{"a","Original title"},{"b","Control title"}};
     std::map<std::string,std::string> names{{"album","Album"},{"artist","Artist"},{"playlist","Playlist"}};
     std::string imported="2025-01-01T00:00:00Z";
+    std::string mixEntries=R"([{"id":"b","title":"Second"},{"id":"a","title":"First"}])";
     Counts calls;
     std::string brokenId, wrongId, eventType="text/event-stream";
     int eventStatus=200, songStatus=200;
-    bool expired=false, stopping=false;
+    bool expired=false, stopping=false, overlay=true;
     void send(std::string frame) {
         std::lock_guard lock(mutex);
         frames.push_back(std::move(frame));
@@ -69,11 +71,23 @@ struct EventsFixture {
         std::lock_guard lock(mutex);
         return calls;
     }
-    Handler handle(const httplib::Request& request,httplib::Response& reply,const std::string& token) {
+    Handler handle(const httplib::Request& request,httplib::Response& reply,const std::string& token,
+                   const std::string& user,const std::string& password) {
         std::lock_guard lock(mutex);
+        if (!overlay) return Handler::Unhandled;
         const auto& path=request.path;
         if (path=="/auth/login") ++calls["login"];
         if (path=="/rest/search3.view") ++calls["subsonic search"];
+        const auto id=request.get_param_value("id");
+        if (path=="/rest/getPlaylist.view") {
+            ++calls[path+"/"+id];
+            if (id=="mix" && request.get_param_value("u")==user &&
+                request.get_param_value("t")==md5(password+request.get_param_value("s"))) {
+                reply.set_content(R"({"subsonic-response":{"status":"ok","playlist":{"id":"mix","entry":)"+
+                    mixEntries+"}}}","application/json");
+                return Handler::Handled;
+            }
+        }
         if (path.rfind("/api/",0)!=0) return Handler::Unhandled;
         if (request.get_header_value("x-nd-authorization")!="Bearer "+token) {
             reply.status=401;
@@ -99,11 +113,19 @@ struct EventsFixture {
             });
             return Handler::Handled;
         }
-        const auto id=request.get_param_value("id");
         const auto album=request.get_param_value("album_id");
         ++calls[path+(id.empty()?"":"/"+id)+(album.empty()?"":"/album/"+album)];
         auto entity=names.find(path.substr(5));
-        if (entity!=names.end()) {
+        if (path=="/api/playlist") {
+            std::string rows;
+            if (id.empty() || id=="playlist")
+                rows=R"({"id":"playlist","rules":null,"name":)"+jsonString(names.at("playlist"))+"}";
+            if (id.empty() || id=="mix") {
+                if (!rows.empty()) rows+=',';
+                rows+=R"({"id":"mix","name":"Recent listens","songCount":2,"rules":{"all":[{"gt":{"playCount":0}}],"sort":"-lastPlayed"}})";
+            }
+            reply.set_content("["+rows+"]","application/json");
+        } else if (entity!=names.end()) {
             const bool found=id.empty() || id==entity->first;
             reply.set_header("x-total-count",found?"1":"0");
             reply.set_content(found?"[{\"id\":"+jsonString(entity->first)+",\"name\":"+jsonString(entity->second)+
@@ -266,7 +288,9 @@ void checkCatalog(EventsFixture& fixture,Store& store,HttpClient& http,Id id) {
     fixture.send("event: refreshResource\ndata: {\"album\":[\"album\"],\"artist\":[\"artist\"],\"playlist\":[\"playlist\"]}\n\n");
     auto renamed=[&](BrowseKind kind,const char* name) {
         auto page=store.browseList(id,{kind,{},{}},{});
-        return page.items.size()==1 && page.items.front().target.title==fixture.names.at(name);
+        return std::any_of(page.items.begin(),page.items.end(),[&](const LibraryItem& item) {
+            return item.target.id==name && item.target.title==fixture.names.at(name);
+        });
     };
     until("album, artist, album artist and playlist names in the cache",[&] {
         return renamed(BrowseKind::albums,"album") && renamed(BrowseKind::artists,"artist") &&
@@ -290,6 +314,49 @@ void checkCatalog(EventsFixture& fixture,Store& store,HttpClient& http,Id id) {
     require(after["/api/song"]==before["/api/song"] && after["/api/song/album/album"]>before["/api/song/album/album"] &&
             after["/api/album"]>before["/api/album"],"Wildcard did not reconcile through the versioned album index");
     std::cout<<"PASS Navidrome mixed resource IDs and wildcard reconciliation using the changed album's track list"<<std::endl;
+
+    const BrowseLocation playlists{BrowseKind::playlists,{},{}}, mix{BrowseKind::playlistTracks,"mix",{},id};
+    const BrowseLocation ordinary{BrowseKind::playlistTracks,"playlist",{},id};
+    require(store.playlistRefreshOnAccess(id,mix) && !store.playlistRefreshOnAccess(id,ordinary),
+            "The native playlist catalog lost its smart or ordinary type");
+    auto trackIds=[](const std::vector<Track>& rows) {
+        std::vector<std::string> ids;
+        for (const auto& row:rows) ids.push_back(row.id);
+        return ids;
+    };
+    auto waitForMix=[&](std::vector<std::string> expected) {
+        until("the smart playlist in server order",[&] {
+            return !sync.state(id,mix).pending && trackIds(store.browseList(id,mix,{}).tracks)==expected;
+        });
+    };
+    sync.request(id,mix);
+    waitForMix({"b","a"});
+    sync.request(id,playlists);
+    {
+        std::lock_guard lock(fixture.mutex);
+        fixture.mixEntries=R"([{"id":"c"},{"id":"b"}])";
+    }
+    sync.request(id,mix);
+    waitForMix({"c","b"});
+    {
+        std::lock_guard lock(fixture.mutex);
+        fixture.mixEntries=R"([{"id":"c"},{"id":"a"}])";
+    }
+    auto resolve=[&] {return trackIds(resolveCollectionTracks(store,http,mix,OfflineTracks::all));};
+    const std::vector<std::string> current{"c","a"};
+    require(resolve()==current,"Queuing a smart playlist reused stale membership");
+    store.setOfflineMode(true);
+    auto calls=fixture.counts();
+    require(resolve()==current && fixture.counts()["/rest/getPlaylist.view/mix"]==calls["/rest/getPlaylist.view/mix"],
+            "Offline smart playlist access did not use the saved order");
+    store.setOfflineMode(false);
+    {
+        std::lock_guard lock(fixture.mutex);
+        fixture.mixEntries="[]";
+    }
+    require(resolve().empty() && store.browseList(id,mix,{}).tracks.empty(),
+            "Tracks survived an empty smart playlist evaluation");
+    std::cout<<"PASS Navidrome smart playlist reopen, direct queue, offline order, and empty results"<<std::endl;
 }
 
 void checkFailures(EventsFixture& fixture,Store& store,HttpClient& http,Server account) {
@@ -326,11 +393,45 @@ void checkFailures(EventsFixture& fixture,Store& store,HttpClient& http,Server a
     }
     std::cout<<"PASS Navidrome event HTTP errors, invalid credentials, wrong content type, persisted retry, and OpenSubsonic fallback"<<std::endl;
 }
+
+void checkPlaylistEditor(HttpClient& http,const Server& account) {
+    const auto mix=parseSmartPlaylistFile(R"({
+        // A missing name uses the filename.
+        "public": true, "comment": "https://example.invalid/a/*b*/",
+        "all": [/* exact title */ {"is": {"title": "Sim Broadway"}}],
+        "sort": "title", "limit": 1
+    })","Fixture mix");
+    require(mix.name=="Fixture mix" && mix.publicPlaylist && mix.comment=="https://example.invalid/a/*b*/",
+            "Loading .nsp metadata or comments changed the playlist");
+    auto api=http.connect(account);
+    api->saveSmartPlaylist({},mix);
+    const auto lists=api->browse({BrowseKind::playlists,{},{}},mix.name,0);
+    require(lists.items.size()==1 && lists.items.front().target.title==mix.name &&
+            lists.items.front().subtitle=="Smart playlist","Could not find the newly saved smart playlist");
+    const auto target=lists.items.front().target;
+    auto read=api->smartPlaylist(target.id);
+    require(read.name==mix.name && read.publicPlaylist && read.comment==mix.comment && read.rules==mix.rules,
+            "The native API lost smart playlist rules or metadata on save");
+    auto page=api->browse(target,{},0);
+    require(page.tracks.size()==1 && page.tracks.front().title=="Sim Broadway","Imported rules selected the wrong track");
+    read.name="Revised fixture mix";
+    read.rules=R"({"any":[{"contains":{"title":"missing title test 441701"}}]})";
+    api->saveSmartPlaylist(target.id,read);
+    require(api->smartPlaylist(target.id).name==read.name && api->browse(target,{},0).tracks.empty(),
+            "Editing the rules did not change the existing smart playlist");
+    read.rules=R"({"sort":"title"})";
+    bool rejected=false;
+    try { api->saveSmartPlaylist(target.id,read); }
+    catch (const Error&) {rejected=true;}
+    require(rejected && api->smartPlaylist(target.id).rules.find("missing title test")!=std::string::npos,
+            "Invalid rules replaced the saved playlist");
+    std::cout<<"PASS .nsp import, native playlist creation, rule evaluation, editing, and validation"<<std::endl;
+}
 }
 
 void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string& user,const std::string& password,const std::string& token) {
     EventsFixture fixture;
-    server.set_pre_routing_handler([&](const auto& req,auto& res) {return fixture.handle(req,res,token);});
+    server.set_pre_routing_handler([&](const auto& req,auto& res) {return fixture.handle(req,res,token,user,password);});
     const int port=server.bind_to_any_port(loopback.address());
     require(port>0,"Cannot bind the Navidrome test listener");
     std::thread listener([&] {server.listen_after_bind();});
@@ -359,6 +460,8 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
         checkMusicTags(http,account);
         checkCatalog(fixture,store,http,account.id);
         checkFailures(fixture,store,http,account);
+        {std::lock_guard lock(fixture.mutex);fixture.overlay=false;}
+        checkPlaylistEditor(http,account);
     } catch (...) {shutdown();throw;}
     shutdown();
 }

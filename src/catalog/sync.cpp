@@ -80,6 +80,7 @@ struct Job {
     bool force = false;
     bool probe = false;
     std::set<std::string> ids;
+    bool opened = false;
 };
 
 class AccountSync {
@@ -111,13 +112,16 @@ public:
     void request(const BrowseLocation& location, bool force) {
         if (location.kind == Kind::offline || localLocation(location)) return;
         Key key{location.kind, location.id};
+        bool opened;
         {
             std::lock_guard lock(mutex_);
+            opened = active_ != key;
             active_ = key;
         }
         if (key.first == Kind::tracks) key.first = Kind::albums;
-        enqueue({key, force, true, {}}, true);
+        enqueue({key, force, true, {}, opened}, true);
     }
+    void playlistSaved(const std::string& id) { onEvent({{"playlist", {id}}}); }
     CatalogState state(const BrowseLocation& location) {
         std::lock_guard lock(mutex_);
         const Key key{location.kind, location.id};
@@ -160,6 +164,7 @@ private:
                 if (it->key != work.key || it->ids.empty() != work.ids.empty()) continue;
                 work.force |= it->force;
                 work.probe |= it->probe;
+                work.opened |= it->opened;
                 work.ids.insert(it->ids.begin(), it->ids.end());
                 queue_.erase(it);
                 break;
@@ -264,8 +269,10 @@ private:
                 notify(location.kind, location.id);
             }
         });
-        if (writer.publish(profile_, location, CatalogUpdate::replaceList, status_.scan, versions))
+        if (writer.publish(profile_, location, CatalogUpdate::replaceList, status_.scan, versions)) {
             notify(location.kind, location.id);
+            if (location.kind == Kind::playlistTracks) notify(Kind::playlists);
+        }
     }
     void replaceLibrary(CatalogWriter& writer, const AlbumVersions& versions) {
         BrowsePage headers;
@@ -409,7 +416,8 @@ private:
                 return;
             }
         }
-        if (job.force || stale(last, userList(kind))) fullList(writer, location);
+        if (job.force || stale(last, userList(kind)) ||
+            (job.opened && store_.playlistRefreshOnAccess(profile_.id, location))) fullList(writer, location);
     }
     void run() {
         std::unique_ptr<CatalogWriter> writer;
@@ -477,6 +485,7 @@ struct CatalogSync::Impl {
     bool stopping = false, configured = true;
     std::map<Id, std::shared_ptr<AccountSync>> accounts;
     std::map<Id, BrowseLocation> wanted;
+    std::map<Id, std::set<std::string>> savedPlaylists;
     std::thread manager;
 
     Impl(Store& store, HttpClient& http) : store(store), http(http), manager([this] { manage(); }) {}
@@ -520,6 +529,10 @@ struct CatalogSync::Impl {
                     accounts.emplace(id, a);
                     auto view = wanted.find(id);
                     if (view != wanted.end()) a->request(view->second, false);
+                    if (auto edits = savedPlaylists.find(id); edits != savedPlaylists.end()) {
+                        for (const auto& playlist : edits->second) a->playlistSaved(playlist);
+                        savedPlaylists.erase(edits);
+                    }
                 } catch (const std::exception&) {}
             }
         }
@@ -537,6 +550,12 @@ void CatalogSync::request(Id server, const BrowseLocation& location, bool force)
     impl_->wanted[server] = location;
     auto it = impl_->accounts.find(server);
     if (it != impl_->accounts.end()) it->second->request(location, force);
+}
+void CatalogSync::playlistSaved(Id server, const std::string& playlistId) {
+    std::lock_guard lock(impl_->mutex);
+    auto it = impl_->accounts.find(server);
+    if (it != impl_->accounts.end()) it->second->playlistSaved(playlistId);
+    else impl_->savedPlaylists[server].insert(playlistId);
 }
 CatalogState CatalogSync::state(Id server, const BrowseLocation& location) {
     std::lock_guard lock(impl_->mutex);

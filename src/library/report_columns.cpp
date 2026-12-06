@@ -176,7 +176,10 @@ ReportColumns::Order ReportColumns::columnOrder(const ReportContext& context, bo
     const std::string sortField = context.sortField == "releaseYear" ? "year" : std::string(context.sortField);
     if (useful(sortField)) order.sortField = sortField;
     if (context.kind == BrowseKind::offline) add(order.metadata, "cache");
-    if (context.kind == BrowseKind::playlists) add(order.metadata, "owner");
+    if (context.kind == BrowseKind::playlists) {
+        add(order.metadata, "playlistType");
+        add(order.metadata, "owner");
+    }
     for (const char* key : {"albumCount", "songCount", "duration_seconds", "year", "genre", "details",
                             "albumArtist", "rating_fraction", "playCount", "played",
                             "starred", "updated", "public", "track", "cache", "format",

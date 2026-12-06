@@ -216,6 +216,16 @@ bool CatalogWriter::writeList(const Server& profile, const BrowseLocation& locat
         " WHERE songs>=0 OR duration_seconds>0 ON CONFLICT(server,kind,id) DO UPDATE SET songs=excluded.songs,duration_seconds=excluded.duration_seconds"
         " WHERE (songs,duration_seconds) IS NOT (excluded.songs,excluded.duration_seconds)").bind(server).run();
     changed |= sqlite3_changes(db_) != 0;
+    if (location.kind == BrowseKind::playlistTracks) {
+        // A smart playlist's header can still describe its previous evaluation.
+        Statement(db_, "INSERT INTO catalog_totals SELECT ?,?,?,count(*),"
+            " CASE WHEN min(t.duration_seconds)>0 THEN sum(t.duration_seconds) ELSE 0 END"
+            " FROM incoming_entries e JOIN incoming_tracks t ON t.remote_id=e.id WHERE e.kind=?"
+            " ON CONFLICT(server,kind,id) DO UPDATE SET songs=excluded.songs,duration_seconds=excluded.duration_seconds"
+            " WHERE (songs,duration_seconds) IS NOT (excluded.songs,excluded.duration_seconds)")
+            .bind(server).bind(kind).bind(location.id).bind(songs).run();
+        changed |= sqlite3_changes(db_) != 0;
+    }
     if (location.kind == BrowseKind::playlists) {
         constexpr char missing[] = " WHERE server=? AND parent_kind=? AND parent_id NOT IN"
             " (SELECT id FROM catalog WHERE server=? AND parent_kind=? AND parent_id='')";

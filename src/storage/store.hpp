@@ -84,6 +84,7 @@ public:
     BrowsePage browseList(Id server, const BrowseLocation& location, const std::string& query,
                           bool* serverHasDiscNumbers = nullptr);
     bool hasBrowseList(Id server, const BrowseLocation& location);
+    bool playlistRefreshOnAccess(Id server, const BrowseLocation& location);
     std::filesystem::path databasePath() const { return cache_.parent_path() / L"library.sqlite3"; }
     Track track(Id key);
     std::string albumCover(Id server, const std::string& albumId);

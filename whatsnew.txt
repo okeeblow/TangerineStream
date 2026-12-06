@@ -1,3 +1,9 @@
+Tangerine Stream 0.80 (December 6th, 2026):
+* Navidrome smart playlist editor
+* .nsp import
+* refresh smart playlists in server order on open or play
+* Private and Public settings for regular playlists (even imported M3U8s)
+
 Tangerine Stream 0.75 (December 6th, 2026):
 * albums dropped on the Playlist queue up in disc and track order
 * split filenames at spaced dashes in entirely untagged lists
