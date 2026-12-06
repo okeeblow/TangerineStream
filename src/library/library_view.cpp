@@ -158,6 +158,9 @@ ViewOptions readViewOptions(BrowseKind kind, const SortTags& values, bool textCa
     o.resultArt = get("resultArt") == "1";
     o.coverTitles = get("coverTitles") != "0";
     o.coverDetails = get("coverDetails") == "1";
+    o.automaticAlbumLayout = kind == BrowseKind::albums && o.albumArt && o.mode == ViewMode::covers &&
+        (get("albumLayout") == "automatic" || (mode.empty() && !values.count("albumLayout")));
+    o.previousAlbumLayout = get("previousAlbumLayout");
     o.trackSort = get("trackSort");
     o.previewSort = get("previewSort");
     const auto preset = get("musicPreset");
@@ -195,6 +198,10 @@ SortTags writeViewOptions(BrowseKind kind, const ViewOptions& o) {
         {"split_percentage", std::to_string(o.splitPercent)}, {"filters", encode(o.filters)}, {"trackSort", o.trackSort},
         {"musicPreset", o.musicPreset}, {"previewSort", o.previewSort}, {"itemColumns", encode(o.itemColumns)}};
     if (o.trackColumns != defaultTrackColumns(kind, o.mode)) tags["customTrackColumns"] = encode(o.trackColumns);
+    if (kind == BrowseKind::albums) {
+        tags["albumLayout"] = o.automaticAlbumLayout ? "automatic" : "manual";
+        if (!o.previousAlbumLayout.empty()) tags["previousAlbumLayout"] = o.previousAlbumLayout;
+    }
     for (const auto& [field, columns] : o.filterColumns) tags["columns." + field] = encode(columns);
     return tags;
 }

@@ -1650,6 +1650,15 @@ private:
     std::string inputLayout;
     bool touch = false;
     bool narrowAlbums = false;
+    std::string albumLayoutSnapshot() const {
+        const auto saved = writeViewOptions(location.kind, options);
+        SortTags snapshot;
+        for (const auto key : {"mode", "albumArt", "albumResults", "albumLayout", "musicPreset", "albumsRight", "split_percentage"})
+            snapshot.emplace(key, saved.at(key));
+        return encodeSortTags(snapshot);
+    }
+    bool automaticPreviewFits = false;
+    bool previewRight() const { return !options.automaticAlbumLayout && options.albumsRight; }
     bool touchAlbums() const { return touch && albumActions() && showTiles() && !showTracks(); }
     bool coverDetails() const { return narrowAlbums || options.coverDetails; }
     const std::vector<std::string>& displayColumns() const {
@@ -1658,7 +1667,7 @@ private:
         return showTracks() ? options.trackColumns : options.itemColumns;
     }
     bool useNarrowAlbums(int width) const {
-        if (hasPreview() && options.albumsRight) width = MulDiv(width, options.splitPercent, 100);
+        if (hasPreview() && previewRight()) width = MulDiv(width, options.splitPercent, 100);
         return touchAlbums() && width < MulDiv(540, windowDpi(hwnd), 96);
     }
     int coverPixels() const {
@@ -1730,7 +1739,8 @@ private:
     bool supportsPreview() const {
         return trackView(location.kind) || albumActions() || location.kind == BrowseKind::playlists;
     }
-    bool hasPreview() const { return options.mode == ViewMode::covers && supportsPreview() && options.albumResults; }
+    bool hasPreview() const { return options.mode == ViewMode::covers && supportsPreview() &&
+        (options.automaticAlbumLayout ? automaticPreviewFits : options.albumResults); }
     int rowCount() const {
         if (groupedAlbums()) return static_cast<int>(projection.albums.size());
         if (projectedList()) return static_cast<int>(projection.matches.size());
@@ -2206,6 +2216,7 @@ void View::receiveDetails(ViewDetails result) {
         return;
     }
     if (result.preview) {
+        if (!hasPreview()) return;
         if (result.previewSort != options.previewSort) {
             reorderPreview(std::move(result.preview));
             return;
@@ -3014,6 +3025,14 @@ void View::popup(int button) {
         auto option = [&](int id, const wchar_t* label, bool checked = false) {
             AppendMenuW(menu, MF_STRING | (checked ? MF_CHECKED : 0), id, label);
         };
+        if (location.kind == BrowseKind::albums) {
+            const bool covers = options.mode == ViewMode::covers && options.albumArt && options.musicPreset.empty();
+            option(IDC_ALBUM_AUTO, L"Automatic album layout", options.automaticAlbumLayout);
+            option(IDC_ALBUM_GRID, L"Album covers", covers && !options.automaticAlbumLayout && !options.albumResults);
+            option(IDC_ALBUM_SPLIT, L"Album covers with track list", covers && !options.automaticAlbumLayout && options.albumResults);
+            if (!options.previousAlbumLayout.empty()) option(IDC_ALBUM_UNDO, L"Undo album layout change");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        }
         if (auto layouts = CreatePopupMenu()) {
             const wchar_t* labels[] = {L"Automatic", L"Traditional", L"Touch"};
             for (size_t i = 0; i < std::size(inputLayouts); ++i)
@@ -3052,8 +3071,8 @@ void View::popup(int button) {
         if (options.mode == ViewMode::covers)
             option(IDC_RESULT_ART, L"Display results using album art", options.albumArt);
         if (options.mode == ViewMode::covers && supportsPreview()) {
-            option(IDC_ALBUM_RESULTS, L"Show the album selection results", options.albumResults);
-            if (options.albumResults)
+            option(IDC_ALBUM_RESULTS, L"Show the album selection results", hasPreview());
+            if (hasPreview())
                 option(IDC_ALBUMS_RIGHT, L"Show results to the right of the album art", options.albumsRight);
         }
         if (showTiles()) {
@@ -3160,6 +3179,7 @@ void View::command(int id, int notification) {
     case IDC_OPEN: activate(ListView_GetNextItem(list, -1, LVNI_SELECTED)); break;
     case IDC_EDIT_VIEW: case IDC_SIMPLE: case IDC_COVERS: case IDC_FILTERED:
     case IDC_EDIT_COLUMNS: case IDC_EDIT_FILTER_FIRST: case IDC_EDIT_FILTER_FIRST + 1: case IDC_EDIT_FILTER_FIRST + 2:
+    case IDC_ALBUM_AUTO: case IDC_ALBUM_GRID: case IDC_ALBUM_SPLIT: case IDC_ALBUM_UNDO:
     case IDC_ALBUM_RESULTS: case IDC_ALBUMS_RIGHT: case IDC_FILTERS_RIGHT: case IDC_RESULT_ART:
     case IDC_COVER_TITLES: case IDC_COVER_DETAILS: case IDC_COVER_COLUMNS:
         configureView(id); break;
@@ -3188,7 +3208,31 @@ void View::configureView(int id) {
     ViewEditorHost host{plugin.hDllInstance, skinWindow};
     auto next = options;
     int size = preferredCoverSize;
-    if (id == IDC_EDIT_VIEW) {
+    if (id >= IDC_ALBUM_AUTO && id <= IDC_ALBUM_UNDO) {
+        if (location.kind != BrowseKind::albums) return;
+        if (id == IDC_ALBUM_UNDO) {
+            if (next.previousAlbumLayout.empty()) return;
+            auto prior = readViewOptions(location.kind, decodeSortTags(next.previousAlbumLayout), false);
+            next.mode = prior.mode;
+            next.albumArt = prior.albumArt;
+            next.albumResults = prior.albumResults;
+            next.automaticAlbumLayout = prior.automaticAlbumLayout;
+            next.musicPreset = prior.musicPreset;
+            next.albumsRight = prior.albumsRight;
+            next.splitPercent = prior.splitPercent;
+            next.previousAlbumLayout.clear();
+        } else {
+            next.mode = ViewMode::covers;
+            next.musicPreset.clear();
+            next.albumArt = true;
+            next.albumResults = id == IDC_ALBUM_SPLIT;
+            next.automaticAlbumLayout = id == IDC_ALBUM_AUTO;
+            if (next.mode == options.mode && next.albumArt == options.albumArt &&
+                next.albumResults == options.albumResults && next.automaticAlbumLayout == options.automaticAlbumLayout &&
+                options.musicPreset.empty()) return;
+            next.previousAlbumLayout = albumLayoutSnapshot();
+        }
+    } else if (id == IDC_EDIT_VIEW) {
         if (!editLibraryView(host, hwnd, location.kind, supportsPreview(), next, size)) return;
     } else if (id == IDC_EDIT_COLUMNS || id == IDC_COVER_COLUMNS) {
         bool songs = showTracks() || (hasPreview() && id == IDC_EDIT_COLUMNS);
@@ -3209,8 +3253,8 @@ void View::configureView(int id) {
     case IDC_SIMPLE: next.mode = ViewMode::list; break;
     case IDC_COVERS: next.mode = ViewMode::covers; next.albumArt = true; break;
     case IDC_FILTERED: next.mode = ViewMode::filtered; break;
-    case IDC_ALBUM_RESULTS: next.albumResults = !next.albumResults; break;
-    case IDC_ALBUMS_RIGHT: next.albumsRight = !next.albumsRight; break;
+    case IDC_ALBUM_RESULTS: next.albumResults = !hasPreview(); break;
+    case IDC_ALBUMS_RIGHT: next.albumsRight = !previewRight(); next.albumResults = true; break;
     case IDC_FILTERS_RIGHT: next.filtersRight = !next.filtersRight; break;
     case IDC_RESULT_ART:
         if (next.mode == ViewMode::covers) next.albumArt = !next.albumArt;
@@ -3219,11 +3263,16 @@ void View::configureView(int id) {
     case IDC_COVER_TITLES: next.coverTitles = !next.coverTitles; break;
     case IDC_COVER_DETAILS: next.coverDetails = !next.coverDetails; break;
     }
+    if (id == IDC_SIMPLE || id == IDC_COVERS || id == IDC_FILTERED || id == IDC_RESULT_ART ||
+        id == IDC_ALBUM_RESULTS || id == IDC_ALBUMS_RIGHT || (id == IDC_EDIT_VIEW &&
+        (next.mode != options.mode || next.albumArt != options.albumArt || next.albumResults != options.albumResults ||
+         next.albumsRight != options.albumsRight ||
+         next.musicPreset != options.musicPreset))) next.automaticAlbumLayout = false;
     const bool newPreset = next.musicPreset != options.musicPreset;
     const bool reload = next.mode != options.mode || newPreset;
     if (next.mode != options.mode && next.trackColumns == defaultTrackColumns(location.kind, options.mode))
         next.trackColumns = defaultTrackColumns(location.kind, next.mode);
-    if (next.mode != options.mode && next.mode == ViewMode::covers) next.albumArt = true;
+    if (next.mode != options.mode && next.mode == ViewMode::covers && id != IDC_ALBUM_UNDO) next.albumArt = true;
     const bool refilter = !reload && filtered() && next.filters != options.filters;
     const bool wasPreview = hasPreview();
     if (reload) {
@@ -3269,6 +3318,12 @@ void CALLBACK View::dividerMoved(HWND divider, INT position, LPARAM param) {
     }
     const int percent = std::clamp(MulDiv(position - start, 100, length), 15, 85);
     if (percent == view.options.splitPercent) return;
+    if (view.options.automaticAlbumLayout && view.hasPreview()) {
+        view.options.previousAlbumLayout = view.albumLayoutSnapshot();
+        view.options.automaticAlbumLayout = false;
+        view.options.albumResults = true;
+        view.options.albumsRight = false;
+    }
     view.options.splitPercent = percent;
     const bool dragging = GetCapture() == divider &&
                           (view.panePreview.visible() || view.panePreview.present(view.hwnd, view.paneBounds));
@@ -3544,10 +3599,32 @@ void View::layout(int width, int height) {
         move(IDC_STATUS, footerX, footer + footerLine * (row + gap), width - gap - footerX, row);
     }
 
-    const bool filters = filtered(), preview = hasPreview(), split = filters || preview;
-    const bool right = filters ? options.filtersRight : options.albumsRight;
     paneBounds = {gap, listTop, std::max(gap, width - gap), std::max(listTop, footer - gap)};
     paneGap = gap;
+    const int tileGap = MulDiv(4, dpi, 96);
+    const int tileHeight = coverDetails() ? tileSize + (narrowAlbums ? 2 : 1) * tileGap :
+        tileSize + tileGap + metrics.tmHeight * (touchAlbums() ? 3 : options.coverTitles ? 2 : 0);
+    auto headerHeight = [&](HWND control) {
+        RECT bounds{};
+        GetWindowRect(ListView_GetHeader(control), &bounds);
+        return std::max<int>(metrics.tmHeight + tileGap, bounds.bottom - bounds.top);
+    };
+    const HWND results = GetDlgItem(hwnd, IDC_RESULTS);
+    const auto oneRow = ListView_ApproximateViewRect(results, -1, -1, 1);
+    const auto twoRows = ListView_ApproximateViewRect(results, -1, -1, 2);
+    const int trackHeight = std::max<int>(touch ? MulDiv(48, dpi, 96) : metrics.tmHeight + 2,
+                                          HIWORD(twoRows) - HIWORD(oneRow));
+    const int albumSpace = 2 * tileHeight + (narrowAlbums ? 0 : headerHeight(list)) + tileGap;
+    const int trackSpace = 12 * trackHeight + headerHeight(results) + MulDiv(touch ? 48 : 22, dpi, 96) + tileGap;
+    const int thickness = std::max(4, gap * 2);
+    const bool previousPreview = hasPreview();
+    automaticPreviewFits = paneBounds.bottom - paneBounds.top >= albumSpace + thickness + trackSpace;
+    const bool filters = filtered(), preview = hasPreview(), split = filters || preview;
+    const bool right = filters ? options.filtersRight : previewRight();
+    if (preview != previousPreview) {
+        if (!preview) clearPreview();
+        queueSelectionUpdate();
+    }
     visible(IDC_DIVIDER_H, split && !right);
     visible(IDC_DIVIDER_V, split && right);
     visible(IDC_RESULTS, preview);
@@ -3556,7 +3633,9 @@ void View::layout(int width, int height) {
     const int start = right ? paneBounds.left : paneBounds.top;
     const int length = (right ? paneBounds.right : paneBounds.bottom) - start;
     int middle = start + MulDiv(length, options.splitPercent, 100);
-    if (preview && showTiles() && !right && options.splitPercent == 45) {
+    if (preview && options.automaticAlbumLayout) {
+        middle = start + std::clamp(middle - start, albumSpace, length - thickness - trackSpace);
+    } else if (preview && showTiles() && !right && options.splitPercent == 45) {
         const int caption = options.coverTitles && !options.coverDetails ? 2 * metrics.tmHeight : 0;
         const int coverRow = tileSize + caption + row + gap * 2;
         if (length >= coverRow + std::max(4, gap * 2) + row * 2) middle = std::max(middle, start + coverRow);
@@ -3574,7 +3653,7 @@ void View::layoutPanes(int dividerPosition, bool dragging) {
                      std::max(0L, bounds.bottom - bounds.top), flags);
     };
     const bool filters = filtered(), preview = hasPreview();
-    const bool right = filters ? options.filtersRight : options.albumsRight;
+    const bool right = filters ? options.filtersRight : previewRight();
     RECT first = paneBounds, second = paneBounds;
     if (filters || preview) {
         RECT divider = paneBounds;

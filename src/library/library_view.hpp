@@ -12,6 +12,8 @@ struct ViewOptions {
     ViewMode mode = ViewMode::covers;
     bool albumResults = false, albumsRight = false, filtersRight = false, resultArt = false;
     bool albumArt = true, coverTitles = true, coverDetails = false;
+    bool automaticAlbumLayout = false;
+    std::string previousAlbumLayout;
     std::vector<std::string> filters, trackColumns, itemColumns;
     std::string trackSort, previewSort;
     std::string musicPreset;
