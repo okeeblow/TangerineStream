@@ -4,6 +4,7 @@ Tangerine Stream 0.73 (December 5th, 2026):
 * Disc gets priority in track lists when the server has disc tags, including disc 1
 * Date added uses the Windows short date
 * Disc sorts tracks in playing order, including combined Track tags like 2-6 when the server supplies them
+* BPM stays out of automatic columns unless selected for sorting, and unknown tempos show up blank
 
 Tangerine Stream 0.72 (December 4th, 2026):
 * Albums shows one cover per album and adds a track list when there's room for two rows of covers and a dozen songs

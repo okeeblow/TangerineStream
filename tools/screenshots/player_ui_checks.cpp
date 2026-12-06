@@ -240,7 +240,8 @@ void seedAlbums(const fs::path& directory) {
             song.year=2026;
             song.metadata.tags["year"]=number==1 ? R"(2026\\2026-12-01)" : "2026";
             song.metadata.tags["created"]="2026-12-05T00:30:00Z";
-            song.metadata.tags["bpm"]="120";
+            song.metadata.tags["bpm"]="0";
+            if (number==2) song.metadata.tags["bpm"]=track==1 ? "120.25" : "120.5";
             songs.tracks.push_back(song);
             allTracks.tracks.push_back(song);
         }
@@ -340,14 +341,14 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     require(first.count(L"Artist") && first.count(L"Track") && first.count(L"Genre") && first.count(L"Format") &&
             first.count(L"Disc") && !first.count(L"Album") && !first.count(L"Album artist"),
             "Album headers lost server disc tags or repeated the album or artist credit");
-    auto cellText=[&](const wchar_t* column) {
-        for (int i=0;i<Header_GetItemCount(header);++i) {
+    auto cellText=[&](const wchar_t* column, int row=0) {
+        for (int i=0;i<Header_GetItemCount(ListView_GetHeader(tracks));++i) {
             wchar_t name[64]{},value[256]{};
             LVCOLUMNW field{};
             field.mask=LVCF_TEXT; field.pszText=name; field.cchTextMax=64;
             ListView_GetColumn(tracks,i,&field);
             if (std::wstring_view(name)!=column) continue;
-            ListView_GetItemText(tracks,0,i,value,256);
+            ListView_GetItemText(tracks,row,i,value,256);
             return std::wstring(value);
         }
         throw Error("Missing test column");
@@ -432,6 +433,19 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     resize(240,760);
     resize(1600,760);
     require(!headers().count(L"Genre"),"Widening restored an explicitly hidden genre");
+    menuChoice=L"BPM";
+    SendDlgItemMessageW(view,IDC_SORT_MENU,BM_CLICK,0,0);
+    pumpUntil("The tempo sort did not show tagged BPM values first",[&] {
+        return headers().count(L"BPM") && cellText(L"BPM")==L"120.5" && cellText(L"BPM",1)==L"120.25";
+    });
+    for (int row=2;row<ListView_GetItemCount(tracks);++row)
+        require(cellText(L"BPM",row).empty(),"An unknown tempo appeared in the track list");
+    menuChoice=L"Name";
+    SendDlgItemMessageW(view,IDC_SORT_MENU,BM_CLICK,0,0);
+    pumpUntil("BPM remained automatic after leaving the tempo sort",[&] {return !headers().count(L"BPM");});
+    menuChoice=L"BPM";
+    SendMessageW(picker,BM_CLICK,0,0);
+    require(headers().count(L"BPM"),"The column picker did not show BPM");
     DestroyWindow(view);
     std::cout<<"PASS Albums and Tracks at "<<dpi<<" DPI: album layouts, compound Year, steady headers, horizontal resizing, and column overrides"<<std::endl;
 }

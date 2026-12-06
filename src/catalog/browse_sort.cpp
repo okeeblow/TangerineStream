@@ -85,6 +85,7 @@ std::vector<size_t> indicesFor(const std::vector<T>& rows, const SortChoice& cho
     struct Entry {
         std::wstring value, title;
         int64_t number;
+        double decimal;
     };
     std::vector<size_t> indices(count);
     std::iota(indices.begin(), indices.end(), size_t{0});
@@ -112,22 +113,21 @@ std::vector<size_t> indicesFor(const std::vector<T>& rows, const SortChoice& cho
                 if (key == "disc" && value.empty()) value = "1";
             }
             int64_t n = 0;
-            if (choice.numeric && key != "rating_fraction") std::from_chars(value.data(), value.data() + value.size(), n);
+            double decimal = 0;
+            if (key == "rating_fraction") decimal = row.metadata.ratingFraction.value_or(0);
+            else if (key == "bpm") std::from_chars(value.data(), value.data() + value.size(), decimal);
+            else if (choice.numeric) std::from_chars(value.data(), value.data() + value.size(), n);
             if (date) {
                 if (auto parsed = catalogTimestamp(value)) n = *parsed;
                 else value.clear();
             }
-            entries.push_back({wide(value), key == "name" ? L"" : wide(field(row, "name")), n});
+            entries.push_back({wide(value), key == "name" ? L"" : wide(field(row, "name")), n, decimal});
         }
         std::stable_sort(indices.begin(), indices.end(), [&](size_t left, size_t right) {
             const auto& a = entries[left];
             const auto& b = entries[right];
             if (a.value.empty() != b.value.empty()) return b.value.empty();
-            if (key == "rating_fraction") {
-                const auto x = rowAt(left).metadata.ratingFraction;
-                const auto y = rowAt(right).metadata.ratingFraction;
-                if (x != y) return descending ? x > y : x < y;
-            }
+            if (a.decimal != b.decimal) return descending ? a.decimal > b.decimal : a.decimal < b.decimal;
             int order = choice.numeric || date ? (a.number > b.number) - (a.number < b.number)
                                                : collate(a.value, b.value);
             if (order) return descending ? order > 0 : order < 0;
