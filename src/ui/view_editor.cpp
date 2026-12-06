@@ -1,5 +1,6 @@
 #include "ui/view_editor.hpp"
 #include "ui/list_scroll.hpp"
+#include "ui/dpi.hpp"
 #include "host/ml_sdk.hpp"
 #include "resources/resources.h"
 #include <commctrl.h>
@@ -88,7 +89,7 @@ INT_PTR CALLBACK layoutProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         skinForm(hwnd, *editor);
         for (int i = 0; i < 3; ++i) {
             if (i) addChoice(hwnd, IDC_FIELD_FIRST + i, L"(none)");
-            for (auto& f : editor->fields) addChoice(hwnd, IDC_FIELD_FIRST + i, f.label);
+            for (auto& f : editor->fields) addChoice(hwnd, IDC_FIELD_FIRST + i, f.label.c_str());
         }
         for (auto label : {L"Custom", L"Simple list", L"Album covers"}) addChoice(hwnd, IDC_PRESET, label);
         if (findColumn(editor->fields, "album") && findColumn(editor->fields, "genre")) {
@@ -220,7 +221,7 @@ struct ColumnEditor : Editor {
             LVITEMW item{};
             item.mask = LVIF_TEXT;
             item.iItem = static_cast<int>(i);
-            item.pszText = const_cast<wchar_t*>(findColumn(fields, ordered[i])->label);
+            item.pszText = const_cast<wchar_t*>(findColumn(fields, ordered[i])->label.c_str());
             ListView_InsertItem(list, &item);
             const bool checked = std::find(selection.begin(), selection.end(), ordered[i]) != selection.end();
             const bool implicit = automatic && checked &&
@@ -229,7 +230,10 @@ struct ColumnEditor : Editor {
             ListView_SetItemState(list, i, INDEXTOSTATEIMAGEMASK(state), LVIS_STATEIMAGEMASK);
         }
         ListView_SetItemState(list, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-        ListView_SetColumnWidth(list, 0, listViewportWidth(list));
+        int width = listViewportWidth(list);
+        for (const auto& field : fields)
+            width = std::max(width, ListView_GetStringWidth(list, field.label.c_str()) + MulDiv(28, windowDpi(list), 96));
+        ListView_SetColumnWidth(list, 0, width);
         arranging = false;
     }
     void buttons(HWND hwnd, HWND list) const {
@@ -296,7 +300,7 @@ INT_PTR CALLBACK columnsProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             ListView_SetItemState(list, a, ListView_GetItemState(list, b, LVIS_STATEIMAGEMASK), LVIS_STATEIMAGEMASK);
             ListView_SetItemState(list, b, state, LVIS_STATEIMAGEMASK);
             std::swap(editor->ordered[a], editor->ordered[b]);
-            for (auto i : {a,b}) ListView_SetItemText(list, i, 0, const_cast<wchar_t*>(findColumn(editor->fields, editor->ordered[i])->label));
+            for (auto i : {a,b}) ListView_SetItemText(list, i, 0, const_cast<wchar_t*>(findColumn(editor->fields, editor->ordered[i])->label.c_str()));
             ListView_SetItemState(list, b, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
             ListView_EnsureVisible(list, b, FALSE);
             editor->arranging = false;
@@ -307,8 +311,8 @@ INT_PTR CALLBACK columnsProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
 }
 }
 
-bool editLibraryView(ViewEditorHost host, HWND owner, BrowseKind kind, bool supportsResults, ViewOptions& options, int& size) {
-    LayoutEditor editor{{host, layoutProc, IDD_VIEW_FORM, L"Edit View"}, options, filterFields(kind), supportsResults, size, musicPresets(kind)};
+bool editLibraryView(ViewEditorHost host, HWND owner, BrowseKind kind, bool supportsResults, ViewOptions& options, int& size, const Columns& fields) {
+    LayoutEditor editor{{host, layoutProc, IDD_VIEW_FORM, L"Edit View"}, options, fields, supportsResults, size, musicPresets(kind)};
     if (DialogBoxParamW(host.instance, MAKEINTRESOURCEW(IDD_VIEW_EDITOR), owner, frameProc,
                         reinterpret_cast<LPARAM>(static_cast<Editor*>(&editor))) != IDOK) return false;
     options = std::move(editor.options);

@@ -689,7 +689,7 @@ bool hasList(Prepare prepare, Id server, const BrowseLocation& location) {
 
 template<class Prepare>
 BrowsePage readPage(Prepare prepare, Id server, const BrowseLocation& location, const std::string& query,
-                    int offset, int limit) {
+                    int offset, int limit, CustomTagFields* customTags = nullptr) {
     const auto kind = location.kind;
     const auto filter = wide(query);
     BrowsePage result;
@@ -699,6 +699,21 @@ BrowsePage readPage(Prepare prepare, Id server, const BrowseLocation& location, 
     if (!policy.row()) return result;
     const bool scoped = !location.library.empty() || policy.integer(0);
     if (scoped && !policy.integer(1)) return result;
+    if (customTags) {
+        // Read field names and rows from the same snapshot with the same library grants.
+        auto collect = [&](std::string from, const char* albumColumn, std::set<std::string>& names) {
+            if (scoped) from += std::string(" AND ") + albumColumn +
+                " IN (SELECT album_id FROM accessible_albums WHERE server=?1 AND (?2='' OR library_id=?2))";
+            const auto sql = "SELECT DISTINCT value FROM (SELECT DISTINCT tag_names FROM " + from + "),json_each(tag_names)";
+            auto fields = prepare(sql.c_str());
+            fields.bind(server);
+            if (scoped) fields.bind(location.library);
+            while (fields.row()) names.insert(fields.text(0));
+        };
+        collect("tracks WHERE server=?1 AND tag_names IS NOT NULL", "album_id", customTags->tracks);
+        collect("catalog WHERE server=?1 AND tag_names IS NOT NULL AND kind=" +
+                std::to_string(static_cast<int>(BrowseKind::albumTracks)), "id", customTags->albums);
+    }
     const auto trackSource = scoped ? "accessible_tracks" : "numbered_tracks";
     const auto libraryFilter = location.library.empty() ? "" : " AND library_id=?";
     const bool fromSongs = (kind == BrowseKind::albumTracks || kind == BrowseKind::song) &&
@@ -755,6 +770,11 @@ BrowsePage readPage(Prepare prepare, Id server, const BrowseLocation& location, 
         }
     } else {
         std::set<std::pair<BrowseKind, std::string>> seen;
+        // Folder and favorite rows can come from OpenSubsonic while the native catalog owns their tags.
+        auto songTags = prepare("SELECT CASE WHEN tag_names IS NOT NULL THEN sort_tags END"
+                                " FROM tracks WHERE server=? AND remote_id=?");
+        auto albumTags = prepare("SELECT CASE WHEN tag_names IS NOT NULL THEN sort_tags END"
+                                 " FROM catalog WHERE server=? AND id=? AND parent_kind=? AND parent_id='' AND kind=? AND slot=0");
         auto addItem = [&](LibraryItem item) {
             if ((!matches(item.target.title, filter) && !matches(item.subtitle, filter)) ||
                 !seen.emplace(item.target.kind, item.target.id).second) return;
@@ -762,7 +782,17 @@ BrowsePage readPage(Prepare prepare, Id server, const BrowseLocation& location, 
             item.target.server = server;
             if (offset > 0) --offset;
             else if (result.items.size() == static_cast<size_t>(limit)) result.more = true;
-            else result.items.push_back(std::move(item));
+            else {
+                const bool song = item.target.kind == BrowseKind::song;
+                if (song || (item.target.kind == BrowseKind::albumTracks && kind != BrowseKind::albums)) {
+                    auto& metadata = song ? songTags : albumTags;
+                    metadata.bind(server).bind(item.target.id);
+                    if (!song) metadata.bind(static_cast<int>(BrowseKind::albums)).bind(static_cast<int>(BrowseKind::albumTracks));
+                    if (metadata.row()) item.metadata.customTags = decodeMediaMetadata(metadata.text(0)).customTags;
+                    metadata.rewind();
+                }
+                result.items.push_back(std::move(item));
+            }
         };
         auto sql = std::string("SELECT kind,id,title,subtitle,cover_id,coalesce(songs,-1),coalesce(duration_seconds,0),sort_tags"
             " FROM catalog LEFT JOIN catalog_totals USING(server,kind,id) WHERE server=? AND ");
@@ -897,7 +927,7 @@ BrowsePage Store::cachedPage(Id server, const BrowseLocation& location, const st
 }
 
 BrowsePage Store::browseList(Id server, const BrowseLocation& location, const std::string& query,
-                            bool* serverHasDiscNumbers) {
+                            bool* serverHasDiscNumbers, CustomTagFields* customTags) {
     // A large projection gets one consistent WAL snapshot without holding the playback store's mutex.
     sqlite3* reader = nullptr;
     const int status = sqlite3_open_v2(utf8(databasePath().wstring()).c_str(), &reader, SQLITE_OPEN_READONLY, nullptr);
@@ -920,7 +950,7 @@ BrowsePage Store::browseList(Id server, const BrowseLocation& location, const st
                                " AND (?2='' OR library_id=?2) LIMIT 1");
         *serverHasDiscNumbers = disc.bind(server).bind(location.library).row();
     }
-    return readPage([reader](const char* sql) { return Statement(reader, sql); }, server, location, query, 0, INT_MAX);
+    return readPage([reader](const char* sql) { return Statement(reader, sql); }, server, location, query, 0, INT_MAX, customTags);
 }
 
 std::string Store::albumCover(Id server, const std::string& albumId) {

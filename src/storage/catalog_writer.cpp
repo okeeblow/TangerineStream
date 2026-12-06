@@ -49,9 +49,9 @@ CatalogWriter::CatalogWriter(const std::filesystem::path& path) {
 CatalogWriter::~CatalogWriter() { sqlite3_close(db_); }
 
 CatalogCheck CatalogWriter::lastCheck(Id server, const BrowseLocation& location) {
-    Statement check(db_, "SELECT checked_at_ms,scan FROM catalog_lists WHERE server=? AND parent_kind=? AND parent_id=?");
+    Statement check(db_, "SELECT checked_at_ms,scan,custom_tags_checked FROM catalog_lists WHERE server=? AND parent_kind=? AND parent_id=?");
     check.bind(server).bind(static_cast<int>(location.kind)).bind(location.id);
-    return check.row() ? CatalogCheck{check.integer(0), check.text(1)} : CatalogCheck{};
+    return check.row() ? CatalogCheck{check.integer(0), check.text(1), check.integer(2) != 0} : CatalogCheck{};
 }
 
 AlbumVersions CatalogWriter::albumVersions(Id server) {
@@ -148,7 +148,8 @@ bool CatalogWriter::writeList(const Server& profile, const BrowseLocation& locat
     Statement account(db_, "SELECT 1 FROM servers WHERE id=? AND url=? AND user=? AND connection_revision=? AND configured=1");
     account.bind(server).bind(profile.url).bind(profile.user).bind(profile.connectionRevision);
     if (!account.row()) throw Error("The library account changed during synchronization.");
-    bool changed = !lastCheck(server, location).checkedMs;
+    const auto previous = lastCheck(server, location);
+    bool changed = !previous.checkedMs;
     if (onlyIfMissing && !changed) return false;
 
     std::set<std::string> changedAlbums;
@@ -259,8 +260,9 @@ bool CatalogWriter::writeList(const Server& profile, const BrowseLocation& locat
             version.rewind();
         }
     }
-    Statement(db_, "INSERT OR REPLACE INTO catalog_lists VALUES(?,?,?,?,?)")
-        .bind(server).bind(kind).bind(location.id).bind(nowMs()).bind(scan).run();
+    Statement(db_, "INSERT OR REPLACE INTO catalog_lists VALUES(?,?,?,?,?,?)")
+        .bind(server).bind(kind).bind(location.id).bind(nowMs()).bind(scan)
+        .bind(previous.customTagsChecked || (profile.isNavidrome() && mode == CatalogUpdate::replaceList)).run();
     if (changed && partialSongs) {
         collectAlbums("remote_id IN (SELECT remote_id FROM incoming_tracks)");
         for (const auto& album : changedAlbums) if (!album.empty()) refreshAlbumNumbering(db_, server, &album);

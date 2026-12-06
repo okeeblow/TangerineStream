@@ -57,6 +57,7 @@ struct EventsFixture {
     std::deque<std::string> frames;
     std::map<std::string,std::string> songs{{"a","Original title"},{"b","Control title"}};
     std::map<std::string,std::string> names{{"album","Album"},{"artist","Artist"},{"playlist","Playlist"}};
+    std::string sessionWriter;
     std::string imported="2025-01-01T00:00:00Z";
     std::string mixEntries=R"([{"id":"b","title":"Second"},{"id":"a","title":"First"}])";
     Counts calls;
@@ -87,6 +88,8 @@ struct EventsFixture {
                 object="{\"id\":"+jsonString(key)+",\"name\":\"Record\",\"songCount\":1,\"libraryId\":"+key+
                     ",\"importedAt\":\"2026-01-02T00:00:00Z\"}";
             } else return Handler::Unhandled;
+            if (key=="2" && (path=="/api/song" || path=="/api/album"))
+                object.insert(object.size()-1,R"(,"tags":{"venue":["Live room"]})");
             if (!rows.empty()) rows+=",";
             rows+=object;
         }
@@ -167,6 +170,8 @@ struct EventsFixture {
                 rows+=R"({"id":"mix","name":"Recent listens","songCount":2,"rules":{"all":[{"gt":{"playCount":0}}],"sort":"-lastPlayed"}})";
             }
             reply.set_content("["+rows+"]","application/json");
+        } else if (path=="/api/album" && id=="metadata") {
+            reply.set_content(R"([{"id":"metadata","name":"Singles","artist":"Various Artists","tags":{"pressing":["Blue Vinyl"]}}])","application/json");
         } else if (entity!=names.end()) {
             const bool found=id.empty() || id==entity->first;
             reply.set_header("x-total-count",found?"1":"0");
@@ -198,7 +203,10 @@ struct EventsFixture {
             for (const auto& [key,title]:songs) {
                 if (!id.empty() && (id==wrongId ? key!="b" : key!=id)) continue;
                 if (rows.size()>1) rows+=',';
-                rows+="{\"id\":"+jsonString(key)+",\"title\":"+jsonString(title)+",\"albumId\":\"album\"}";
+                rows+="{\"id\":"+jsonString(key)+",\"title\":"+jsonString(title)+",\"albumId\":\"album\"";
+                if (key=="a" && !sessionWriter.empty())
+                    rows+=",\"tags\":{\"session writer\":["+jsonString(sessionWriter)+"]}";
+                rows+="}";
             }
             reply.set_content(rows+"]","application/json");
         } else return Handler::Unhandled;
@@ -261,9 +269,28 @@ void checkCatalog(EventsFixture& fixture,Store& store,HttpClient& http,Id id) {
     until("the initial native catalog and event subscription",[&] {
         return cached()==fixture.songs && fixture.counts()["events"]==1 && !sync.state(id,tracks).pending;
     });
+    // An existing catalog has current album timestamps but predates the custom tag index.
+    {
+        Database db(store.databasePath(),SQLITE_OPEN_READWRITE);
+        db.exec("PRAGMA busy_timeout=5000");
+        db.exec("UPDATE catalog_lists SET custom_tags_checked=0");
+        std::lock_guard lock(fixture.mutex);
+        fixture.sessionWriter="First credit";
+    }
+    auto reads=fixture.counts()["/api/song"];
+    sync.request(id,tracks);
+    until("the tag index on an existing catalog",[&] {
+        auto page=store.browseList(id,tracks,{});
+        return std::any_of(page.tracks.begin(),page.tracks.end(),[](const Track& t) {
+            return browseField(t,"tag:session writer")=="First credit";
+        });
+    });
+    require(fixture.counts()["/api/song"]==reads+1,"Updating a pre-tag catalog fetched the song list more than once");
+    std::cout<<"PASS custom tags added to an existing catalog with unchanged album timestamps"<<std::endl;
     auto before=fixture.counts();
     {
         std::lock_guard lock(fixture.mutex);
+        fixture.sessionWriter.clear();
         fixture.songs["a"]="Renamed title";
         fixture.songs["c"]="Added title";
     }
@@ -281,6 +308,9 @@ void checkCatalog(EventsFixture& fixture,Store& store,HttpClient& http,Id id) {
             after["/api/song/b"]==before["/api/song/b"] && after["/api/song"]==before["/api/song"] &&
             after["/api/album"]==before["/api/album"] && after["subsonic search"]==before["subsonic search"],
             "Partial events requested the wrong IDs or enumerated the collection");
+    CustomTagFields fields;
+    store.browseList(id,tracks,{},nullptr,&fields);
+    require(!fields.tracks.count("session writer"),"An incremental update kept a removed custom tag");
     std::cout<<"PASS Navidrome partial update: rename, add, delete; 3 ID lookups, 0 collection reads; control song preserved"<<std::endl;
 
     auto original=cached();
@@ -431,6 +461,14 @@ void checkLibraries(EventsFixture& fixture,HttpClient& http,Server account) {
         albums.kind=BrowseKind::albums;
         auto records=store.browseList(account.id,albums,{}).items;
         require(records.size()==1 && records[0].target.id=="1","Same-titled albums crossed library boundaries");
+        CustomTagFields mainFields, concertFields;
+        auto mainLibrary=second;
+        mainLibrary.library="1";
+        store.browseList(account.id,mainLibrary,{},nullptr,&mainFields);
+        store.browseList(account.id,second,{},nullptr,&concertFields);
+        require(!mainFields.tracks.count("venue") && !mainFields.albums.count("venue") &&
+                concertFields.tracks.count("venue") && concertFields.albums.count("venue"),
+                "The tag picker mixed fields from two music libraries");
         BrowseLocation list{BrowseKind::playlistTracks,"playlist",{},account.id,"2"};
         auto queue=resolveCollectionTracks(store,http,list,OfflineTracks::all);
         require(queue.size()==1 && queue[0].key==key,"Mixed-library playlist lost its scope during collection playback");
@@ -453,6 +491,10 @@ void checkLibraries(EventsFixture& fixture,HttpClient& http,Server account) {
         until("library removal and rename",[&] {return store.servers().front().libraries==MusicLibraries{{"1","Main collection"}};});
         require(!store.track(key).key && store.browseList(account.id,second,{}).tracks.empty() &&
                 store.browseList(account.id,tracks,{}).tracks.size()==1,"Revoked tracks are still playable or searchable");
+        CustomTagFields remainingFields;
+        store.browseList(account.id,tracks,{},nullptr,&remainingFields);
+        require(!remainingFields.tracks.count("venue") && !remainingFields.albums.count("venue"),
+                "A revoked library still supplied custom fields");
         store.expireLibraries(nowMs()+metadataRecheckInterval.count()-60000);
         {
             std::lock_guard lock(fixture.mutex);

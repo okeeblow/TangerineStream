@@ -27,12 +27,13 @@ void setting(Database& db, const std::string& name, const std::string& value) {
 void saveTrack(Database& db, const Entry& entry, bool favorite) {
     Query(db,R"SQL(WITH source(j) AS (VALUES(?))
         INSERT INTO tracks(server,remote_id,title,artist,album,suffix,mime,duration_seconds,favorite,
-                           cover_id,album_id,artist_id,album_artist,genre,disc_number,track_number,year)
+                           cover_id,album_id,artist_id,album_artist,genre,disc_number,track_number,year,sort_tags)
         SELECT 1,j->>'$.id',j->>'$.title',coalesce(j->>'$.artist',''),coalesce(j->>'$.album',''),
                j->>'$.suffix',j->>'$.contentType',coalesce(j->>'$.duration',0),?,
                coalesce(j->>'$.coverArt',''),coalesce(j->>'$.albumId',''),coalesce(j->>'$.artistId',''),
                coalesce(j->>'$.albumArtist',''),coalesce(j->>'$.genre',''),coalesce(j->>'$.discNumber',0),
-               coalesce(j->>'$.trackNumber',j->>'$.track',0),coalesce(j->>'$.year',0) FROM source)SQL")
+               coalesce(j->>'$.trackNumber',j->>'$.track',0),coalesce(j->>'$.year',0),
+               CASE WHEN json_type(j,'$.tags')='object' THEN json_object('tags',j->'$.tags') ELSE '' END FROM source)SQL")
         .bind(entry.data).bind(favorite).next();
 }
 void saveCatalogItem(Database& db, const Entry& entry) {
@@ -77,16 +78,17 @@ void loadCatalog(Fixture& fixture, Database& db) {
             const bool numeric=key=="year" || key=="maxYear" || key=="releaseYear" || key=="albumCount" || key=="playCount" ||
                                key=="discNumber" || key=="track" || key=="trackNumber";
             const bool literal=(numeric && !value.empty() && value.find_first_not_of("0123456789")==value.npos) ||
+                               (key=="tags" && !value.empty() && value.front()=='{') ||
                                (key=="isDir" && (value=="true" || value=="false"));
             e.data+=","+jsonString(key)+":"+(literal?value:jsonString(value));
         }
         e.data+='}';
         fixture.objects.emplace(ObjectKey{e.kind,e.id},e);
     }
-    Query songs(db,R"SQL(SELECT remote_id,title,cover_id,json_object('id',remote_id,'title',title,'artist',artist,
+    Query songs(db,R"SQL(SELECT remote_id,title,cover_id,json_patch(json_object('id',remote_id,'title',title,'artist',artist,
         'album',album,'albumArtist',album_artist,'albumId',album_id,'artistId',artist_id,'genre',genre,'year',year,
         'coverArt',cover_id,'duration',duration_seconds,'track',track_number,'trackNumber',track_number,'discNumber',disc_number,
-        'suffix',suffix,'contentType',mime) FROM tracks WHERE server=1)SQL");
+        'suffix',suffix,'contentType',mime),json_object('tags',json_extract(nullif(sort_tags,''),'$.tags'))) FROM tracks WHERE server=1)SQL");
     while (songs.next()) {
         Entry song{"song",songs.bytes(),songs.bytes(1),songs.bytes(2),songs.bytes(3)};
         fixture.objects.emplace(ObjectKey{song.kind,song.id},song);

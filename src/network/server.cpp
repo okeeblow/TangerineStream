@@ -284,6 +284,18 @@ MediaMetadata mediaMetadata(const Json& node) {
         return result;
     };
     const auto mapped = node.at("tags");
+    if (auto object = mapped.value.get_object(); !object.error()) {
+        for (auto field : object.value_unsafe()) {
+            if (field.key.empty() || field.key.find('\0') != field.key.npos ||
+                field.key == "year" || field.key == "date" || field.key == "track") continue;
+            std::vector<std::string> values;
+            for (Json entry : Json(field.value).array()) {
+                auto text = entry.string();
+                if (!text.empty()) values.push_back(std::move(text));
+            }
+            if (!values.empty()) metadata.customTags.emplace(field.key, std::move(values));
+        }
+    }
     std::string year, unrecognizedYear;
     for (const Json source : {mapped.at("year"), mapped.at("date"), node.at("year"), node.at("date")}) {
         const auto date = dateText(source);
@@ -1507,7 +1519,7 @@ std::string encodeSortTags(const SortTags& tags) {
     return tags.empty() ? std::string{} : encodeStringFields(tags);
 }
 
-static SortTags decodeTags(const std::string& text, std::optional<double>* rating) {
+static SortTags decodeTags(const std::string& text, MediaMetadata* metadata) {
     if (text.empty()) return {};
     auto parsed = parseJson(text);
     SortTags tags;
@@ -1515,12 +1527,25 @@ static SortTags decodeTags(const std::string& text, std::optional<double>* ratin
     if (!object.error())
         for (auto field : object.value_unsafe()) {
             Json value(field.value);
-            if (rating && field.key == "rating_fraction") {
+            if (metadata && field.key == "tagNames") {
+                auto names = value.array();
+                auto columns = parsed.at("tagValues").array();
+                if (names.size() != columns.size()) continue;
+                auto column = columns.begin();
+                for (Json name : names) {
+                    auto values = Json(*column).array();
+                    ++column;
+                    auto& stored = metadata->customTags[name.string()];
+                    for (Json part : values) stored.push_back(part.string());
+                }
+            } else if (metadata && field.key == "tagValues") {
+                continue;
+            } else if (metadata && field.key == "rating_fraction") {
                 auto fraction = value.number();
-                if (fraction && *fraction >= 0 && *fraction <= 1) *rating = fraction;
-            } else if (rating && field.key == "bpm") {
+                if (fraction && *fraction >= 0 && *fraction <= 1) metadata->ratingFraction = fraction;
+            } else if (metadata && field.key == "bpm") {
                 readTempo(tags, value);
-            } else if (rating && (field.key == "year" || field.key == "releaseYear")) {
+            } else if (metadata && (field.key == "year" || field.key == "releaseYear")) {
                 tags.insert_or_assign(std::string(field.key), displayYearTag(value.string()));
             } else tags.insert_or_assign(std::string(field.key), value.string());
         }
@@ -1533,7 +1558,7 @@ SortTags decodeSortTags(const std::string& text) {
 
 MediaMetadata decodeMediaMetadata(const std::string& text) {
     MediaMetadata metadata;
-    metadata.tags = decodeTags(text, &metadata.ratingFraction);
+    metadata.tags = decodeTags(text, &metadata);
     return metadata;
 }
 
@@ -1549,6 +1574,23 @@ std::string encodeMediaMetadata(const MediaMetadata& metadata) {
         if (json.empty()) json = "{";
         else json.back() = ',';
         json += "\"rating_fraction\":" + decimalText(*metadata.ratingFraction) + "}";
+    }
+    if (!metadata.customTags.empty()) {
+        // SQLite indexes the ordered names independently of their per-record values.
+        std::string names, columns;
+        for (const auto& [name, values] : metadata.customTags) {
+            if (!names.empty()) { names += ','; columns += ','; }
+            names += jsonString(name);
+            columns += '[';
+            for (size_t i = 0; i < values.size(); ++i) {
+                if (i) columns += ',';
+                columns += jsonString(values[i]);
+            }
+            columns += ']';
+        }
+        if (json.empty()) json = "{";
+        else json.back() = ',';
+        json += "\"tagNames\":[" + names + "],\"tagValues\":[" + columns + "]}";
     }
     return json;
 }

@@ -8,8 +8,8 @@ namespace demo {
 using namespace tangerine;
 
 const char metadataSongs[] = R"json([
-    {"albumId":"metadata","id":"early","year":"2000\\\\2000-05-09","title":"  ","path":"Music/CD2/07 - Blue Monday.flac","artist":"New Order","album":"Singles"},
-    {"albumId":"metadata","album":"Singles","artists":[{"name":"AC/DC"}],"id":"later","year":2000,"tags":{"year":["2000","2000-10-03"]},"title":"Tagged title","path":"Music\\Disc 02\\Different name.flac","discNumber":"1/3"},
+    {"albumId":"metadata","id":"early","year":"2000\\\\2000-05-09","title":"  ","path":"Music/CD2/07 - Blue Monday.flac","artist":"New Order","album":"Singles","tags":{"writer":["AC/DC","Second Writer"],"id":["Private ID"],"pressing":["Blue Vinyl"],"edition,%":["Original"]}},
+    {"albumId":"metadata","album":"Singles","artists":[{"name":"AC/DC"}],"id":"later","year":2000,"tags":{"year":["2000","2000-10-03"],"writer":["Another Writer"]},"title":"Tagged title","path":"Music\\Disc 02\\Different name.flac","discNumber":"1/3"},
     {"albumId":"metadata","album":"Singles","id":"reissue","title":"Remix (feat. Guest Singer)","artist":"Earth, Wind & Fire","artists":[{"name":"Different spelling"}],"year":2021,"tags":{"year":["1998\\\\2021"]},"date":"2021-04-08","path":"Music\\disc 03\\Bizarre.Love.Triangle.flac","track":"2-6"},
     {"albumId":"metadata","album":"Singles","id":"unknown","displayArtist":"AC/DC feat. Guest Singer","artist":"AC/DC","artists":[{"name":"AC/DC"},{"name":"Guest Singer"}],"year":"spring","track":106,"path":"Music/CD2 Mix/106.flac"}
 ])json";
@@ -113,6 +113,45 @@ void checkCompilations(Store& cache, Id server) {
         require(artists.count("New Order") && artists.count("AC/DC"),"Compilation lost per-track performers");
     }
 }
+void checkCustomTags(Store& cache, Id server, const BrowsePage& page) {
+    CustomTagFields tags;
+    cache.browseList(server, {BrowseKind::tracks,{},{}}, {}, nullptr, &tags);
+    CustomTagFields elsewhere;
+    cache.browseList(server+1, {BrowseKind::tracks,{},{}}, {}, nullptr, &elsewhere);
+    require(elsewhere.tracks.empty() && elsewhere.albums.empty(), "Server scopes shared tag definitions");
+    const auto albumFields = viewFields(BrowseKind::albums, tags);
+    require(findColumn(albumFields, "tag:pressing") && !findColumn(albumFields, "tag:writer"),
+            "Album picker lost an album tag or acquired a track-only tag");
+    const auto fields = viewFields(BrowseKind::tracks, tags);
+    require(findColumn(fields, "tag:writer") && findColumn(fields, "tag:edition,%") &&
+            findColumn(fields, "tag:id") && findColumn(fields, "id"), "Custom or built-in column missing");
+    const auto order = savedSort(BrowseKind::tracks, "+tag:writer", defaultSort(BrowseKind::tracks));
+    const auto sorted = sortIndices(page.tracks, order, false);
+    require(page.tracks.at(sorted.at(0)).id == "early" && page.tracks.at(sorted.at(1)).id == "later",
+            "Custom tag sort lost missing-value order");
+    const auto& first = page.tracks.at(sorted.front());
+    require(browseField(first, "tag:writer") == "AC/DC / Second Writer" &&
+            browseField(first, "tag:id") == "Private ID" && browseField(first, "id") == "early",
+            "Cached custom values lost punctuation, order, or their field identity");
+
+    ViewOptions options;
+    options.mode = ViewMode::filtered;
+    options.filters = {"tag:writer"};
+    options.trackColumns = {"name", "tag:edition,%"};
+    options.columnPolicies["tracks"].pinned = {"tag:edition,%"};
+    const auto stored = writeViewOptions(BrowseKind::tracks, options);
+    const auto restored = readViewOptions(BrowseKind::tracks, stored, false);
+    require(restored.filters == options.filters && restored.trackColumns == options.trackColumns &&
+            restored.columnPolicies.at("tracks").pinned == options.columnPolicies.at("tracks").pinned,
+            "Reopening a view lost a saved custom column or filter");
+    FilterSelection selection;
+    selection[0].insert(L"Second Writer");
+    const auto filtered = projectRows(page, true, restored, selection, order, false, {}, {}, [] { return false; });
+    require(filtered.matches.size() == 1 && page.tracks[filtered.matches[0]].id == "early" &&
+            filtered.groups[0].front().songs == 4, "Custom filter lost a value or counted one song twice");
+    std::cout << "PASS custom tag columns, independent values, sorting, and saved view settings" << std::endl;
+}
+
 void checkYears(BrowsePage page) {
     for (const auto& [text, expected] : std::vector<std::pair<std::string,std::string>>{
             {"2000/2000","2000"}, {"2000-05; 2000-05-09","2000-05-09"},
@@ -181,6 +220,10 @@ void checkMusicTags(HttpClient& http, Server account) {
                 browseField(page.tracks[2],"year")=="1998 / 2021-04-08" && browseField(page.tracks[3],"year")=="spring",
                 "Server Year tags lost precision");
         cache.rememberPage(account.id,album,true,0,page);
+        auto headers=http.connect(account)->changedObject(BrowseKind::albums,album.id);
+        require(headers.items.size()==1 && browseField(headers.items.front(),"tag:pressing")=="Blue Vinyl",
+                "The native album response lost its custom tag");
+        cache.rememberPage(account.id,{BrowseKind::albums,{},{}},true,0,headers);
     }
     Store cache(directory);
     const auto byFilename=cache.browseList(account.id,album,"Blue Monday");
@@ -192,7 +235,9 @@ void checkMusicTags(HttpClient& http, Server account) {
     options.mode=ViewMode::list;
     require(projectRows(byFilename,true,options,{},defaultSort(BrowseKind::tracks),false,{},{},[]{return false;}).matches.size()==1,
             "A filename hid a missing Title tag from the music preset");
-    checkYears(cache.browseList(account.id,album,{}));
+    const auto reopened = cache.browseList(account.id,album,{});
+    checkCustomTags(cache, account.id, reopened);
+    checkYears(reopened);
     const auto guest=cache.browseList(account.id,album,"Guest Singer");
     require(guest.tracks.size()==2,"Search missed a guest credited in the Title or Artist tag");
     for (const auto& song : guest.tracks)

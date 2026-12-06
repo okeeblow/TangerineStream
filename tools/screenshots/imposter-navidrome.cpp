@@ -37,6 +37,11 @@ class Catalog {
 public:
     Catalog(const std::filesystem::path& file,bool libraryExample) : db_(file,SQLITE_OPEN_READONLY|SQLITE_OPEN_FULLMUTEX) {
         fixture_.load(db_);
+        // The screenshot library can demonstrate a configured tag even when the source server has none.
+        auto& sample = fixture_.objects.at({"song",fixture_.playback.at(0)});
+        Query shelf(db_, "SELECT json_set(?,'$.tags.library_shelf',json_array('Demo library'))");
+        shelf.bind(sample.data).next();
+        sample.data = shelf.bytes();
         auto albumWindows=fixture_.poses.find("albumWindows");
         if (albumWindows==fixture_.poses.end()) throw Error("Update the demo library with regenerate-screenshots.bat WACUP rebuild-db.");
         simdjson::dom::parser parser;

@@ -11,7 +11,7 @@ inline std::string_view untaggedFilename(const Track& track) {
     const auto& tags = track.metadata.tags;
     if (!blankTitle(track.artist) || !blankTitle(track.albumArtist) || !blankTitle(track.album) ||
         !blankTitle(track.genre) || track.year || track.trackNumber || (track.discNumber && !tags.count("folderDisc")) ||
-        tags.count("bpm")) return {};
+        tags.count("bpm") || !track.metadata.customTags.empty()) return {};
     if (auto comment = tags.find("comment"); comment != tags.end() && !blankTitle(comment->second)) return {};
     if (auto path = tags.find("path"); path != tags.end()) {
         const std::string_view file = path->second;

@@ -14,7 +14,7 @@ void setListHeader(HWND list, const Columns& fields, const std::vector<std::stri
         LVCOLUMNW column{};
         column.mask = LVCF_TEXT | LVCF_SUBITEM;
         column.iSubItem = i;
-        column.pszText = const_cast<wchar_t*>(f ? f->label : L"");
+        column.pszText = const_cast<wchar_t*>(f ? f->label.c_str() : L"");
         if (i < count)
             ListView_SetColumn(list, i, &column);
         else
@@ -297,6 +297,8 @@ ReportColumns::Layout ReportColumns::layout(const Columns& fields, const std::ve
         auto order = columnOrder(context);
         if (split && order.sortField == "name") order.sortField.clear();
         if (!policy.priority.empty()) {
+            for (const auto& field : fields)
+                if (customTagField(field.key) && contentWidth.count(field.key)) order.metadata.push_back(field.key);
             std::vector<std::string> ranked;
             for (const auto& key : policy.priority)
                 if (split && key == "name") ranked.push_back(title);
@@ -327,7 +329,7 @@ ReportColumns::Layout ReportColumns::layout(const Columns& fields, const std::ve
         };
         auto admit = [&](const std::string& key) {
             const bool descriptive = key == "artist" || key == "album" || key == "genre" || key == "albumArtist" || key == "owner" ||
-                                     key == "details" || key == "comment" || key == "path" || key == "id";
+                                     key == "details" || key == "comment" || key == "path" || key == "id" || customTagField(key);
             if (!reserve(key, descriptive)) return false;
             if (descriptive) growText();
             return true;

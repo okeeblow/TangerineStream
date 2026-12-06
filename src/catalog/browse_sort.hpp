@@ -7,8 +7,8 @@
 namespace tangerine {
 
 struct SortChoice {
-    const char* key;
-    const wchar_t* label;
+    std::string key;
+    std::wstring label;
     bool numeric = false;
     bool descending = false;
     unsigned shuffleSeed = 0;

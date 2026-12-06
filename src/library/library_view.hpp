@@ -27,8 +27,8 @@ struct ViewOptions {
 };
 
 struct Column {
-    const char* key;
-    const wchar_t* label;
+    std::string key;
+    std::wstring label;
     int width; // Relative width, also used as a readable minimum on crowded headers.
 };
 using Columns = std::vector<Column>;
@@ -38,10 +38,11 @@ struct MusicPreset {
     const char* sort = nullptr;
 };
 const std::vector<MusicPreset>& musicPresets(BrowseKind kind);
-Columns viewFields(BrowseKind kind);
-Columns filterFields(BrowseKind kind);
-Columns summaryFields(const wchar_t* valueLabel);
-ViewOptions readViewOptions(BrowseKind kind, const SortTags& values, bool textCatalog);
+Columns viewFields(BrowseKind kind, const CustomTagFields& tags = {});
+Columns filterFields(BrowseKind kind, const CustomTagFields& tags = {});
+Columns summaryFields(const std::wstring& valueLabel);
+CustomTagFields savedCustomTagFields(BrowseKind kind, const SortTags& settings);
+ViewOptions readViewOptions(BrowseKind kind, const SortTags& values, bool textCatalog, CustomTagFields* savedFields = nullptr);
 SortTags writeViewOptions(BrowseKind kind, const ViewOptions& options);
 std::vector<std::string> defaultColumns(BrowseKind kind);
 std::vector<std::string> defaultTrackColumns(BrowseKind kind, ViewMode mode = ViewMode::list);
