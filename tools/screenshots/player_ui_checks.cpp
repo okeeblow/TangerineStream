@@ -784,7 +784,11 @@ void runOnDesktop(HDESK desktop,LibraryCheck check) {
     require(SetKeyboardState(keyboard)!=FALSE,"Could not initialize test thread key state");
     const auto directory=fs::path(profile)/L"Plugins"/L"Tangerine Stream";
     fs::create_directories(directory);
-    if (check==LibraryCheck::recovery) makeFutureLibrary(directory/L"library.sqlite3",nullptr);
+    if (check==LibraryCheck::missingTable) {
+        { Store store(directory); }
+        Database db(directory/L"library.sqlite3",SQLITE_OPEN_READWRITE);
+        db.exec("DROP TABLE server_libraries");
+    } else if (check==LibraryCheck::recovery) makeFutureLibrary(directory/L"library.sqlite3",nullptr);
     else if (check==LibraryCheck::layout) seedAlbums(directory);
     else if (check==LibraryCheck::filenames) seedFilenames(directory);
     else seedJump(directory);
@@ -813,7 +817,7 @@ void runOnDesktop(HDESK desktop,LibraryCheck check) {
     plugin->hwndWinampParent=player;plugin->hwndLibraryParent=library;plugin->hDllInstance=dll;
     require(plugin->init()==0,"Plug-in initialization failed");
     try {
-        if (check==LibraryCheck::recovery) {
+        if (check==LibraryCheck::recovery || check==LibraryCheck::missingTable) {
             auto view=reinterpret_cast<HWND>(plugin->MessageProc(ML_MSG_TREE_ONCREATEVIEW,nextNavigationId,
                                              reinterpret_cast<INT_PTR>(library),0));
             require(IsWindow(view),"Missing recovery view");
@@ -824,10 +828,15 @@ void runOnDesktop(HDESK desktop,LibraryCheck check) {
             std::wstring word,message;
             while (words>>word) message+=word+L" ";
             require(IsWindowVisible(label) && IsWindowVisible(GetDlgItem(view,IDC_SEPARATE_LIBRARY)) &&
-                    message.find(L"pending listens")!=message.npos && message.find(L"to submit them")!=message.npos &&
-                    !fs::exists(directory/Store::separateLibraryDirectory),"Incorrect pending-listen recovery display");
+                    !fs::exists(directory/Store::separateLibraryDirectory),"Missing library recovery choice");
+            if (check==LibraryCheck::missingTable)
+                require(message.find(L"database layout")!=message.npos && message.find(L"newer version")==message.npos &&
+                        message.find(L"server_libraries")==message.npos,"Incorrect missing-table recovery display");
+            else
+                require(message.find(L"has pending listens")!=message.npos && message.find(L"to submit them")!=message.npos,
+                        "Incorrect pending-listen recovery display");
             DestroyWindow(view);
-            std::cout<<"PASS future library: plug-in displayed the pending-listen warning and kept the original profile"<<std::endl;
+            std::cout<<"PASS recovery view: "<<(check==LibraryCheck::missingTable ? "missing critical table" : "future library with pending listens")<<std::endl;
         } else if (check==LibraryCheck::layout) checkLayout(plugin,library);
         else if (check==LibraryCheck::filenames) checkFilenames(plugin,library);
         else checkJump(player,library,module);
@@ -863,7 +872,10 @@ void checkPlayerUI(LibraryCheck check) {
             runPrivateCheck(check,dpi);
             runPrivateCheck(LibraryCheck::filenames,dpi);
         }
-    } else runPrivateCheck(check,nullptr);
+    } else {
+        runPrivateCheck(check,nullptr);
+        if (check==LibraryCheck::recovery) runPrivateCheck(LibraryCheck::missingTable,nullptr);
+    }
 }
 
 }

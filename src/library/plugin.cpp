@@ -4968,7 +4968,7 @@ INT_PTR CALLBACK recoveryProc(HWND hwnd, UINT msg, WPARAM w, LPARAM) {
                             MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) return TRUE;
             auto services = hostApiServices(plugin.hwndWinampParent);
             try { app = std::make_unique<App>(separateProfile.parent_path(), services, ServerRecovery::confirmed); }
-            catch (const NewerLibrary&) { app = std::make_unique<App>(separateProfile, services); }
+            catch (const IncompatibleLibrary&) { app = std::make_unique<App>(separateProfile, services); }
             try { attachLibrary(); }
             catch (...) {
                 detachLibrary();
@@ -4999,11 +4999,11 @@ int init() {
             try {
                 app = std::make_unique<App>(profile, hostApiServices(plugin.hwndWinampParent));
                 break;
-            } catch (const NewerLibrary& reason) {
+            } catch (const IncompatibleLibrary& reason) {
                 profile /= Store::separateLibraryDirectory;
                 if (!std::filesystem::exists(profile / L"library.sqlite3")) {
                     separateProfile = profile;
-                    recoveryReason = L"A newer version of Tangerine Stream saved this library.\r\n\r\n" + wide(reason.what());
+                    recoveryReason = wide(reason.what());
                     break;
                 }
             }
