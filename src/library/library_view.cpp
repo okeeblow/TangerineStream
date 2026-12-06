@@ -188,6 +188,15 @@ ViewOptions readViewOptions(BrowseKind kind, const SortTags& values, bool textCa
         auto columns = decode(get(std::string("columns.") + f.key), summaryFields(f.label));
         o.filterColumns[f.key] = columns.empty() ? defaultSummaryColumns(f.key) : std::move(columns);
     }
+    auto policy = [&](const std::string& pane, const Columns& available, bool custom) {
+        const auto setting = get("autoColumns." + pane);
+        o.columnPolicies[pane] = {setting.empty() ? !custom : setting == "1",
+            decode(get("pinColumns." + pane), available), decode(get("hideColumns." + pane), available)};
+    };
+    policy("tracks", trackFields, values.count("customTrackColumns") || o.trackColumns != defaultTrackColumns(kind, o.mode));
+    policy("items", viewFields(itemKind), o.itemColumns != defaultColumns(itemKind));
+    for (const auto& f : fields)
+        policy(std::string("filter.") + f.key, summaryFields(f.label), o.filterColumns[f.key] != defaultSummaryColumns(f.key));
     return o;
 }
 SortTags writeViewOptions(BrowseKind kind, const ViewOptions& o) {
@@ -203,6 +212,11 @@ SortTags writeViewOptions(BrowseKind kind, const ViewOptions& o) {
         if (!o.previousAlbumLayout.empty()) tags["previousAlbumLayout"] = o.previousAlbumLayout;
     }
     for (const auto& [field, columns] : o.filterColumns) tags["columns." + field] = encode(columns);
+    for (const auto& [pane, policy] : o.columnPolicies) {
+        tags["autoColumns." + pane] = policy.automatic ? "1" : "0";
+        if (!policy.hidden.empty()) tags["hideColumns." + pane] = encode(policy.hidden);
+        if (!policy.pinned.empty()) tags["pinColumns." + pane] = encode(policy.pinned);
+    }
     return tags;
 }
 
