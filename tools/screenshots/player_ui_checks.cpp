@@ -3,6 +3,7 @@
 #include "resources/resources.h"
 #include "storage/store.hpp"
 #include "ui/dpi.hpp"
+#include <fstream>
 #include <sstream>
 #include <thread>
 
@@ -17,6 +18,7 @@ bool editorChecksMatched = false;
 UINT_PTR nextNavigationId=40, albumsNavigationId=0, tracksNavigationId=0;
 int nativeQueries=0;
 bool jumpRequested=false;
+std::vector<std::wstring> droppedTitles;
 
 void require(bool ok,const char* why) {if (!ok) throw Error(why);}
 std::wstring caption(HWND window) {
@@ -69,6 +71,18 @@ LRESULT CALLBACK hostProc(HWND window,UINT msg,WPARAM w,LPARAM l) {
         return 0;
     }
     if (msg==WM_ML_IPC) {
+        if (l==ML_IPC_HANDLEDRAG) {
+            reinterpret_cast<mlDropItemStruct*>(w)->result=1;
+            return 0;
+        }
+        if (l==ML_IPC_HANDLEDROP) {
+            const auto& drop=*reinterpret_cast<mlDropItemStruct*>(w);
+            if (drop.type==ML_TYPE_ITEMRECORDLISTW) {
+                const auto& tracks=*static_cast<itemRecordListW*>(drop.data);
+                for (int i=0;i<tracks.Size;++i) droppedTitles.emplace_back(tracks.Items[i].title);
+            }
+            return 0;
+        }
         if (l==ML_IPC_NAVCTRL_INSERTITEM) {
             const auto& item=reinterpret_cast<NAVINSERTSTRUCT*>(w)->item;
             ++nextNavigationId;
@@ -298,10 +312,22 @@ void seedAlbums(const fs::path& directory) {
         intro.title="! Intro "+std::to_string(i);
         intro.album=radioIntros.target.title;
         intro.albumId=radioIntros.target.id;
+        if (i<=4) {
+            intro.discNumber=(i%2) ? 2 : 1;
+            intro.trackNumber=i>2 ? 1 : 2;
+        }
         intro.suffix="flac";
         allTracks.tracks.push_back(std::move(intro));
     }
     store.rememberPage(server,{BrowseKind::tracks,{},{}},true,0,allTracks);
+    for (const auto& song : store.browseList(server,radioIntros.target,{}).tracks) {
+        if (!song.discNumber) continue;
+        auto file=store.partialPath(song.key);
+        require(store.reserve(song.key,1,false),"Could not reserve offline album fixture");
+        std::ofstream(file,std::ios::binary).put('x');
+        require(store.publish(song.key,1,{},file),"Could not cache offline album fixture");
+        store.release(song.key);
+    }
 }
 
 void CALLBACK moveLengthFirst(HWND view, UINT, UINT_PTR timer, DWORD) {
@@ -364,6 +390,20 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     resize(1050,290);
     pumpUntil("The first Albums page did not arrive",[&] {return ListView_GetItemCount(albums)==3;});
     require(!IsWindowVisible(tracks),"The compact Albums view split the pane");
+    auto dropAlbum=[&](HWND control,int row) {
+        verifyDesktop(GetWindowThreadProcessId(control,nullptr));
+        droppedTitles.clear();
+        NMLISTVIEW drag{};
+        drag.hdr={control,static_cast<UINT_PTR>(GetDlgCtrlID(control)),LVN_BEGINDRAG};
+        drag.iItem=row;
+        SendMessageW(view,WM_NOTIFY,drag.hdr.idFrom,reinterpret_cast<LPARAM>(&drag));
+        require(GetCapture()==view,"The album did not start dragging");
+        SendMessageW(view,WM_LBUTTONUP,0,MAKELPARAM(10,10));
+        pumpUntil("The playlist did not receive the album",[]{return !droppedTitles.empty();});
+        require(droppedTitles==std::vector<std::wstring>{L"! Intro 4",L"! Intro 2",L"! Intro 3",L"! Intro 1"},
+                "The playlist received the album out of disc and track order");
+    };
+    dropAlbum(albums,2);
     resize(1050,1600);
     require(IsWindowVisible(tracks) && IsWindowVisible(picker),"Roomy Albums did not show the track list and column picker");
     auto select=[&](int index) {
@@ -492,6 +532,10 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     }
     select(1);
     require(headers().at(L"Title")==titleWidth,"Changing albums discarded a manually adjusted width");
+    menu(L"Filtered View");
+    auto albumFilter=GetDlgItem(view,IDC_FILTER_FIRST);
+    pumpUntil("Missing album filter rows",[&]{return ListView_GetItemCount(albumFilter)==4;});
+    dropAlbum(albumFilter,3);
     DestroyWindow(view);
     view=reinterpret_cast<HWND>(plugin->MessageProc(ML_MSG_TREE_ONCREATEVIEW,tracksNavigationId,
                                                     reinterpret_cast<INT_PTR>(library),0));

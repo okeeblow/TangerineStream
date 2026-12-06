@@ -119,8 +119,19 @@ bool handleTouchMessage(ListScroll& state, UINT msg, WPARAM w, LPARAM l) {
             (std::abs(static_cast<short>(LOWORD(l)) - state.pressPoint.x) > systemMetricForDpi(SM_CXDRAG, windowDpi(list)) ||
              std::abs(static_cast<short>(HIWORD(l)) - state.pressPoint.y) > systemMetricForDpi(SM_CYDRAG, windowDpi(list)));
         if (moved || msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE || msg == LVM_DELETEALLITEMS || msg == WM_GESTURE) {
+            const int row = state.pressedRow;
             state.pressedRow = -1;
             if (GetCapture() == list) ReleaseCapture();
+            // Windows tags mouse messages promoted from touch with MI_WP_SIGNATURE and the touch bit.
+            const bool touch = (GetMessageExtraInfo() & 0xffffff80) == 0xff515780;
+            if (moved && (w & MK_LBUTTON) && !touch) {
+                NMLISTVIEW drag{};
+                drag.hdr = {list, static_cast<UINT_PTR>(GetDlgCtrlID(list)), LVN_BEGINDRAG};
+                drag.iItem = row;
+                drag.ptAction = {static_cast<short>(LOWORD(l)), static_cast<short>(HIWORD(l))};
+                SendMessageW(GetParent(list), WM_NOTIFY, drag.hdr.idFrom, reinterpret_cast<LPARAM>(&drag));
+                return true;
+            }
         }
     }
     if (state.touchPanning && msg == WM_GESTURE) {

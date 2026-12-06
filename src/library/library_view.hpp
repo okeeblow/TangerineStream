@@ -51,6 +51,7 @@ std::wstring formatCell(std::string_view key, const std::string& value);
 
 struct FilterSummary {
     std::wstring value;
+    std::vector<int> albumRows;
     std::string year;
     int items = 0;
     std::int64_t songs = 0, seconds = 0;
