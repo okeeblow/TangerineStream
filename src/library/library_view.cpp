@@ -11,7 +11,7 @@ namespace {
 const Column title{"name", L"Title", 160}, details{"details", L"Details", 120}, album{"album", L"Album", 150},
     artist{"artist", L"Artist", 125}, albumArtist{"albumArtist", L"Album artist", 125}, genre{"genre", L"Genre", 95},
     year{"year", L"Year", 48}, duration{"duration_seconds", L"Length", 56}, count{"songCount", L"Tracks", 55},
-    rating{"rating_fraction", L"Rating", 48}, plays{"playCount", L"Play count", 66}, added{"created", L"Date added", 135},
+    rating{"rating_fraction", L"Rating", 48}, plays{"playCount", L"Play count", 66}, added{"created", L"Date Added", 135},
     played{"played", L"Last played", 135}, favorite{"starred", L"Favorited", 120}, id{"id", L"ID", 160},
     format{"format", L"Format", 55}, channels{"channels", L"Channels", 62}, bitrate{"bit_rate_kbps", L"Bitrate (kbps)", 80},
     rate{"sample_rate_hz", L"Sample rate (Hz)", 94}, depth{"bits_per_sample", L"Bit depth", 62};

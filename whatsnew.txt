@@ -2,7 +2,7 @@ Tangerine Stream 0.73 (December 5th, 2026):
 * automatic columns keep song titles and artists in view as the Media Library narrows
 * album track lists give track numbers priority and skip the repeated album name
 * Disc gets priority in track lists when the server has disc tags, including disc 1
-* Date added uses the Windows short date
+* Date Added uses the Windows short date
 * Disc sorts tracks in playing order, including combined Track tags like 2-6 when the server supplies them
 * on albums numbered from 101, Track 106 plays as disc 1, track 6, and 201 starts disc 2
 * BPM stays out of automatic columns unless selected for sorting, and unknown tempos show up blank
