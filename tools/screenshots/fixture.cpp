@@ -22,7 +22,7 @@ void append(std::string& array, const std::string& value) {
     array+=value;
 }
 void setting(Database& db, const std::string& name, const std::string& value) {
-    Query(db,"INSERT INTO settings(name,value) VALUES(?,?)").bind("imposter."+name).bind(value).next();
+    Query(db,"INSERT INTO settings(name,value) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value").bind("imposter."+name).bind(value).next();
 }
 void saveTrack(Database& db, const Entry& entry, bool favorite) {
     Query(db,R"SQL(WITH source(j) AS (VALUES(?))
@@ -98,8 +98,17 @@ void loadCatalog(Fixture& fixture, Database& db) {
 } // namespace
 
 void Fixture::save(Database& db) const {
-    const auto& stars=collections.at("starred/song").members;
-    const std::set<ObjectKey> favorites(stars.begin(),stars.end());
+    saveEntries(db);
+    setting(db,"format","1");
+    std::string queue="[";
+    for (const auto& id:playback) append(queue,jsonString(id));
+    setting(db,"playback",queue+"]");
+}
+
+void Fixture::saveEntries(Database& db) const {
+    std::set<ObjectKey> favorites;
+    const auto stars=collections.find("starred/song");
+    if (stars!=collections.end()) favorites.insert(stars->second.members.begin(),stars->second.members.end());
     for (const auto& [key,entry]:objects) {
         if (entry.kind=="song") saveTrack(db,entry,favorites.count(key)!=0);
         else saveCatalogItem(db,entry);
@@ -114,7 +123,6 @@ void Fixture::save(Database& db) const {
     }
     // These settings describe the simulated server: visible membership, counts for
     // pagination, cover aliases and the screenshot itinerary. Library data lives in the native tables.
-    setting(db,"format","1");
     for (const auto& [name,collection]:collections) {
         if (collection.total<static_cast<int>(collection.members.size())) throw Error("Library changed during export: "+name);
         std::string members="[";
@@ -124,9 +132,6 @@ void Fixture::save(Database& db) const {
     }
     for (const auto& [name,value]:poses) setting(db,"pose."+name,value);
     for (const auto& [id,digest]:coverAliases) setting(db,"cover."+id,digest);
-    std::string queue="[";
-    for (const auto& id:playback) append(queue,jsonString(id));
-    setting(db,"playback",queue+"]");
 }
 
 void Fixture::load(Database& db) {

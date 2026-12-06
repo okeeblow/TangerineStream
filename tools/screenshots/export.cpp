@@ -115,7 +115,7 @@ std::string lyricExcerpt(const SongLyrics& lyrics,size_t first,size_t count) {
     return json+"]}]";
 }
 
-Entry project(const std::string& kind, Element node) {
+Entry project(const std::string& kind, Element node, bool primaryArtistOnly=false) {
     Entry e{kind, field(node,"id"), field(node,"name"), field(node,"coverArt"), "{"};
     if (kind == "genre") e.id = e.name = field(node,"value");
     if (e.id.empty() && kind == "folder") e.id = simdjson::minify(node["id"].value());
@@ -130,7 +130,15 @@ Entry project(const std::string& kind, Element node) {
     for (const char* key : {"artist","albumArtist","album","albumId","artistId","genre","year","maxYear",
                            "songCount","albumCount","duration","discNumber","track","trackNumber","isDir"}) {
         Element value;
-        if (!node[key].get(value) && !value.is_null()) e.data += "," + jsonString(key) + ":" + simdjson::minify(value);
+        if (node[key].get(value) || value.is_null()) continue;
+        if (primaryArtistOnly && std::string_view(key)=="artist") {
+            for (auto artist:rows(node,"artists")) {
+                if (field(artist,"id")!=field(node,"artistId") || field(artist,"name").empty()) continue;
+                value=artist["name"].value();
+                break;
+            }
+        }
+        e.data += "," + jsonString(key) + ":" + simdjson::minify(value);
     }
     if (kind=="album") {
         for (const char* key : {"playCount","createdAt"}) {
@@ -227,6 +235,59 @@ public:
         }
         keepWindow("genre",genreTotal,bestStart,sortedGenres,bestStart);
         finishWindows();
+        saveCovers();
+        fixture_.save(db_);
+        db_.exec("COMMIT; VACUUM;");
+        std::cout << allFavorites.size() << " favorites and " << covers_.size() << " cover references exported.\n";
+    }
+    void refreshPlaylists() {
+        db_.exec("PRAGMA foreign_keys=ON");
+        db_.exec("BEGIN IMMEDIATE");
+        Fixture gallery;
+        gallery.load(db_);
+        playlists(&gallery);
+        finishWindows();
+
+        auto& windows=fixture_.poses.at("textWindows");
+        Query merged(db_,"SELECT json_patch(?,?)");
+        merged.bind(gallery.poses.at("textWindows")).bind(windows).next();
+        windows=merged.bytes();
+
+        // A song used by another pose keeps its original metadata and lyrics.
+        std::set<ObjectKey> removedSongs, retainedSongs;
+        for (const auto& id:gallery.playback) retainedSongs.emplace("song",id);
+        for (const auto& [name,list]:gallery.collections) {
+            const bool replaced=name.rfind("playlist/",0)==0 &&
+                replacePlaylist(gallery.objects.at({"playlist",name.substr(9)}).name);
+            auto& songs=replaced?removedSongs:retainedSongs;
+            songs.insert(list.members.begin(),list.members.end());
+        }
+        for (const auto& key:removedSongs) {
+            if (retainedSongs.count(key)) continue;
+            Query(db_,"DELETE FROM lyrics WHERE track=(SELECT key FROM tracks WHERE server=1 AND remote_id=?)").bind(key.second).next();
+            Query(db_,"DELETE FROM tracks WHERE server=1 AND remote_id=?").bind(key.second).next();
+        }
+        for (const auto& key:gallery.collections.at("playlist").members) {
+            if (!replacePlaylist(gallery.objects.at(key).name)) {
+                fixture_.objects.erase(key);
+                continue;
+            }
+            const int kind=static_cast<int>(tangerine::BrowseKind::playlistTracks);
+            Query(db_,"DELETE FROM catalog WHERE server=1 AND kind=? AND id=?").bind(kind).bind(key.second).next();
+            Query(db_,"DELETE FROM catalog_totals WHERE server=1 AND kind=? AND id=?").bind(kind).bind(key.second).next();
+            Query(db_,"DELETE FROM settings WHERE name=?").bind("imposter.collection.playlist/"+key.second).next();
+        }
+        for (const auto& key:retainedSongs) {
+            if (key.first!="song") continue;
+            fixture_.objects.erase(key);
+            fixture_.lyrics.erase(key.second);
+        }
+        saveCovers();
+        fixture_.saveEntries(db_);
+        db_.exec("COMMIT");
+    }
+private:
+    void saveCovers() {
         for (const auto& id : covers_) {
             auto data = source_.sub("getCoverArt",{{"id",id},{"size","200"}});
             if (data.size()<12 || (data.compare(0,2,"\xff\xd8") && data.compare(0,4,"\x89PNG") && data.compare(0,4,"RIFF")))
@@ -248,11 +309,7 @@ public:
                 if (!albumId.empty()) fixture_.coverAliases.emplace("al-"+albumId,cover->second);
             }
         }
-        fixture_.save(db_);
-        db_.exec("COMMIT; VACUUM;");
-        std::cout << allFavorites.size() << " favorites and " << covers_.size() << " cover references exported.\n";
     }
-private:
     Database& db_;
     Fixture fixture_;
     Source& source_;
@@ -359,6 +416,7 @@ private:
         for (const auto& view:textWindows_) {
             auto& section=fixture_.collections.at(view.list);
             int earlier=0;
+            if (view.ordered && static_cast<int>(section.members.size())==section.total) earlier=view.start;
             if (!view.ordered)
                 for (const auto& key:section.members) if (byName(fixture_.objects.at(key),view.first)) ++earlier;
             section.leadingBlanks=std::clamp(view.start-earlier,0,section.total-static_cast<int>(section.members.size()));
@@ -369,38 +427,68 @@ private:
         }
         pose("textWindows",windows+"}");
     }
-    bool havePlaylist_=false;
-    void playlists() {
-        int total=0;
-        nativeWindow("playlist","playlist");
-        // Prefer a playlist visible in the catalogue, then look beyond it for a populated one.
-        const auto& playlistView=fixture_.collections.at("playlist");
-        if (!playlistView.total) {pose("playlist","");return;}
-        const int visibleStart=textWindows_.back().start;
-        for (int pageNumber=-1; ; ++pageNumber) {
-            const int start=pageNumber<0?visibleStart:pageNumber*listRows;
-            if (start>=playlistView.total) break;
-            Document page(source_.list("playlist",listRows,{},total,"name",false,start));
-            for (auto node : page.array()) {
-                const auto entry=project("playlist",node);
-                int64_t count=0;
-                if (havePlaylist_ || (!node["songCount"].get_int64().get(count) && count==0)) continue;
-                Document detail(source_.sub("getPlaylist",{{"id",entry.id}}));
-                auto songs=rows(detail.root["playlist"].value(),"entry");
-                if (songs.empty()) continue;
-                havePlaylist_=true;
-                add("playlist",entry);
-                pose("playlist",entry.name);
-                const int countSongs=static_cast<int>(songs.size());
-                const int first=std::max(0,countSongs-listRows)/2;
-                std::vector<Entry> selected;
-                for (int i=first;i<std::min(countSongs,first+listRows);++i) selected.push_back(project("song",songs[i]));
-                keepWindow("playlist/"+entry.id,countSongs,first,selected,0,true);
+    static std::string gameName(const std::string& name) {
+        return name.substr(0,std::min(name.find(" - EA TRAX"),name.find(" — EA TRAX")));
+    }
+    static bool replacePlaylist(const std::string& name) {
+        const auto game=gameName(name);
+        return game=="Burnout Revenge" || game=="Burnout Paradise Remastered";
+    }
+    void playlists(const Fixture* gallery=nullptr) {
+        Document headers(source_.sub("getPlaylists"));
+        std::vector<Entry> playlists;
+        if (gallery) {
+            for (const auto& key:gallery->collections.at("playlist").members) {
+                const auto& entry=gallery->objects.at(key);
+                if (!replacePlaylist(entry.name)) playlists.push_back(entry);
             }
-            if (havePlaylist_) break;
         }
-        if (!havePlaylist_) pose("playlist","");
-        std::cout << "playlist: " << total << '\n';
+        for (auto node:rows(headers.root["playlists"].value(),"playlist")) {
+            auto entry=project("playlist",node);
+            const auto game=gameName(entry.name);
+            if (game=="Burnout Revenge" || (!gallery && game!="Burnout Paradise Remastered"))
+                playlists.push_back(std::move(entry));
+        }
+        std::stable_sort(playlists.begin(),playlists.end(),byName);
+        const auto revenge=std::find_if(playlists.begin(),playlists.end(),[&](const Entry& e) {
+            return gameName(e.name)=="Burnout Revenge";
+        });
+        if (revenge==playlists.end()) throw Error("The example library needs the Burnout Revenge playlist.");
+        const int total=static_cast<int>(playlists.size());
+        const int start=std::clamp(static_cast<int>(revenge-playlists.begin())-listRows/2,0,std::max(0,total-listRows));
+        keepWindow("playlist",total,start,playlists,start);
+        pose("playlist",revenge->name);
+
+        for (const auto& entry:playlists) {
+            const bool featured=entry.id==revenge->id;
+            if (!featured && (gallery || gameName(entry.name)!="Burnout 3")) continue;
+            Document detail(source_.sub("getPlaylist",{{"id",entry.id}}));
+            auto songs=rows(detail.root["playlist"].value(),"entry");
+            const int count=static_cast<int>(songs.size());
+            const auto list="playlist/"+entry.id;
+            collection(list,count);
+            if (!featured) {
+                // Retain the existing Burnout 3 excerpt for browsing and server tests.
+                const int first=std::max(0,count-listRows)/2;
+                fixture_.collections.at(list).leadingBlanks=first;
+                for (int i=first;i<std::min(count,first+listRows);++i) add(list,project("song",songs[i]));
+                continue;
+            }
+            int cky=-1, redFlag=-1;
+            for (int i=0;i<count;++i) {
+                const auto song=project("song",songs[i],true);
+                add(list,song);
+                const auto artist=field(songs[i],"artist");
+                if (song.name=="As The Tables Turn" && artist=="CKY") cky=i;
+                else if (song.name=="Red Flag" && artist.rfind("Billy Talent",0)==0) redFlag=i;
+                else continue;
+                wantCover(song);
+                fixture_.lyrics.emplace(song.id,lyricExcerpt(songLyrics(source_,song),0,12));
+            }
+            if (cky<0 || redFlag<0) throw Error("The Burnout Revenge example needs CKY and Billy Talent.");
+            const int first=std::clamp(cky-listRows/2,0,std::max(0,count-listRows));
+            textWindows_.push_back({list,first,project("song",songs[first]),true});
+        }
     }
     void pose(const std::string& key,const std::string& value) {
         fixture_.poses.emplace(key,value);
@@ -442,7 +530,7 @@ private:
     void playbackQueue(const std::vector<Entry>& favorites,const std::string& openingTrack,const std::string& featuredAlbumId) {
         std::vector<Entry> queue;
         std::set<std::string> titles;
-        const size_t required=havePlaylist_?19:18;
+        constexpr size_t required=19;
         auto choose=[&](const Entry& song) {
             Document doc(song.data);
             double seconds=0;
@@ -518,7 +606,7 @@ private:
             add("song",song);
             std::string excerpt="[]";
             // Add Server precedes connection, and the two editors fill their own frame.
-            const size_t firstEditor = havePlaylist_ ? 12 : 11;
+            constexpr size_t firstEditor=12;
             if (i>=1 && i<required && i!=firstEditor && i!=firstEditor+1) {
                 wantCover(song);
                 size_t first=0, count=i==olive?26:12;
@@ -562,15 +650,19 @@ private:
 };
 } // namespace
 
-void exportLibrary(const std::filesystem::path& destination,const std::string& user,const std::string& password) {
+void exportLibrary(const std::filesystem::path& destination,const std::string& user,const std::string& password,
+                   const std::filesystem::path& gallery) {
     Source source(user,password);
     // Publish only after the transaction, integrity checks and final close succeed.
     auto staging=destination;
     staging+=L"."+tangerine::wide(tangerine::randomHex())+L".tmp";
     try {
         {
+            if (!gallery.empty()) std::filesystem::copy_file(gallery,staging);
             Database db(staging,SQLITE_OPEN_CREATE|SQLITE_OPEN_READWRITE);
-            Export(db,source).run();
+            Export exporter(db,source);
+            if (gallery.empty()) exporter.run();
+            else exporter.refreshPlaylists();
             Query integrity(db,"PRAGMA integrity_check");
             if (!integrity.next() || integrity.bytes()!="ok") throw Error("Demo database failed its integrity check.");
         }
