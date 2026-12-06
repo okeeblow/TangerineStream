@@ -98,5 +98,7 @@ struct Fixture {
 };
 
 void addAlbumViews(Fixture& fixture, const std::vector<Entry>& library, std::set<std::string>& covers);
+void makeFutureLibrary(const std::filesystem::path& database,const tangerine::Server* account);
+void checkRecovery(const std::string& origin,const std::string& user,const std::string& password);
 void exportLibrary(const std::filesystem::path& destination, const std::string& user, const std::string& password);
 } // namespace demo

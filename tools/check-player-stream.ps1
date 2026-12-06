@@ -1,4 +1,4 @@
-param([ValidateSet('All','Stream','Navidrome')][string]$Scenario='All')
+param([ValidateSet('All','Stream','Recovery','Navidrome')][string]$Scenario='All')
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 . (Join-Path $PSScriptRoot 'screenshots\demo-session.ps1')
@@ -20,6 +20,10 @@ function Invoke-NativeCheck($arguments,$username,$password) {
 }
 $checkCatalog={
     param($api,$token,$demoUser,$demoPassword)
+    if ($Scenario -in 'All','Recovery') {
+        Invoke-NativeCheck ('check-recovery '+([uri]$api).Port+$familyFlag) $demoUser $demoPassword
+    }
+    if ($Scenario -notin 'All','Stream') {return}
     $fixture=Invoke-RestMethod ($api+'/api/pose') -Headers @{'x-nd-authorization'='Bearer '+$token}
     $song=$fixture.queue[0]
     $client=Start-PrivateProcess $imposter ('check-stream '+([uri]$api).Port+$familyFlag) $root $true $true $true

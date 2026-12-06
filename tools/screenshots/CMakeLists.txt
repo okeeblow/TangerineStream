@@ -4,7 +4,7 @@ hunter_private_data(
     SHA1 4da8f9964b05a3fd13f7ad2588b667547ac74a68
     LOCATION httplib_source
 )
-add_executable(imposter-navidrome imposter-navidrome.cpp export.cpp album_views.cpp fixture.cpp navidrome_checks.cpp)
+add_executable(imposter-navidrome imposter-navidrome.cpp export.cpp album_views.cpp fixture.cpp recovery_checks.cpp navidrome_checks.cpp)
 target_include_directories(imposter-navidrome PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_BINARY_DIR}/generated")
 target_include_directories(imposter-navidrome SYSTEM PRIVATE "${httplib_source}")
 target_link_libraries(imposter-navidrome PRIVATE tangerine_catalog simdjson::simdjson tangerine_migrations ws2_32)
