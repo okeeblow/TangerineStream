@@ -58,6 +58,7 @@ private:
     api_service* const services_;
     std::mutex mutex_;
     std::condition_variable ready_;
+    std::condition_variable trackCoverReady_;
     std::vector<std::thread> workers_;
     std::deque<Request> requests_;
     std::deque<Request> rechecks_;
@@ -68,7 +69,7 @@ private:
     unsigned backgroundLoads_ = 0;
     struct TrackRequest { Id key; bool priority; };
     std::deque<TrackRequest> tracks_;
-    std::set<Id> pendingTracks_;
+    std::map<Id, bool> pendingTracks_; // True once this request's cover lookup has finished.
     std::map<Id, bool> prefetchingTracks_; // Promote a running prefetch after it finishes.
     std::vector<Thumbnail> complete_;
     HWND view_ = nullptr;
