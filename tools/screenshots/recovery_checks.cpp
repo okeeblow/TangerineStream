@@ -6,7 +6,7 @@
 
 namespace demo {
 namespace fs = std::filesystem;
-using tangerine::NewerLibrary;
+using tangerine::IncompatibleLibrary;
 using tangerine::ServerRecovery;
 using tangerine::Store;
 
@@ -40,9 +40,9 @@ std::string contents(const fs::path& path) {
     return {std::istreambuf_iterator<char>(input),{}};
 }
 
-void expectNewer(const fs::path& directory,ServerRecovery mode,const char* message) {
+void expectIncompatible(const fs::path& directory,ServerRecovery mode,const char* message) {
     try { Store store(directory,mode); }
-    catch (const NewerLibrary& reason) {
+    catch (const IncompatibleLibrary& reason) {
         require(std::string(reason.what()).find(message)!=std::string::npos,
                 std::string("Expected '")+message+"', got '"+reason.what()+"'");
         return;
@@ -74,6 +74,68 @@ constexpr RecoveryCase cases[]{
     {"invalid encrypted password","UPDATE servers SET password='deadbeef' WHERE configured=1","Windows could not read a saved server password"},
     {"unreadable account schema","ALTER TABLE servers RENAME COLUMN name TO future_name","could not read the server settings or listen queue"},
 };
+
+void checkSupportedLayouts(const fs::path& root,const tangerine::Server& account) {
+    const auto seed=root/L"current";
+    {
+        Store store(seed);
+        std::vector<tangerine::Server> accounts{account};
+        store.saveProfiles(accounts,256,false);
+    }
+    const struct {const char* name; const char* edit;} mismatches[]{
+        {"missing critical table","DROP TABLE server_libraries"},
+        {"renamed setting","ALTER TABLE settings RENAME COLUMN value TO old_value"},
+        {"missing search trigger","DROP TRIGGER track_search_insert"},
+        {"missing search index","DROP INDEX tracks_linguistic"},
+        {"incompatible view","DROP VIEW numbered_tracks; CREATE VIEW numbered_tracks AS SELECT 1 AS replacement"},
+        {"earlier migration collision","PRAGMA user_version=12"},
+    };
+    for (const auto& test:mismatches) {
+        const auto directory=root/test.name;
+        fs::create_directory(directory);
+        const auto file=directory/L"library.sqlite3";
+        fs::copy_file(seed/L"library.sqlite3",file);
+        { Database db(file,SQLITE_OPEN_READWRITE); db.exec(test.edit); }
+        const auto original=contents(file);
+        expectIncompatible(directory,ServerRecovery::automatic,"database layout");
+        const auto separate=directory/Store::separateLibraryDirectory;
+        require(!fs::exists(separate),"Created a separate library without confirmation");
+        expectIncompatible(directory,ServerRecovery::confirmed,"database layout");
+        require(Store(separate).server(1).user==account.user,"Lost account during separate library recovery");
+        require(contents(file)==original,"Modified the mismatched library");
+        std::cout<<"PASS recovery: "<<test.name<<std::endl;
+    }
+
+    const auto runtime=root/L"runtime";
+    {
+        Store store(runtime);
+        (void)store.pendingListenCount(1);
+        Database editor(store.databasePath(),SQLITE_OPEN_READWRITE);
+        editor.exec("DROP TABLE pending_listens");
+        bool handled=false;
+        try { (void)store.pendingListenCount(1); }
+        catch (const Error& error) {
+            const std::string message=error.what();
+            handled=message.find("Restart the player")!=message.npos && message.find("pending_listens")==message.npos;
+        }
+        require(handled,"A late schema error escaped the storage error handler");
+    }
+    expectIncompatible(runtime,ServerRecovery::automatic,"database layout");
+    std::cout<<"PASS recovery: changed schema on an open connection and restart"<<std::endl;
+
+    Database writer(seed/L"library.sqlite3",SQLITE_OPEN_READWRITE);
+    writer.exec("BEGIN IMMEDIATE");
+    bool busy=false;
+    try { Store blocked(seed,ServerRecovery::automatic); }
+    catch (const IncompatibleLibrary&) { throw Error("A busy library was mistaken for an incompatible library"); }
+    catch (const Error& error) {
+        busy=std::string(error.what()).find("library is busy")!=std::string::npos;
+    }
+    require(busy,"Expected the busy-library message while another connection held its write lock");
+    writer.exec("ROLLBACK");
+    require(Store(seed).servers().size()==1,"Could not reopen the library after releasing its write lock");
+}
+
 }
 
 void checkRecovery(const std::string& origin,const std::string& user,const std::string& password) {
@@ -86,6 +148,7 @@ void checkRecovery(const std::string& origin,const std::string& user,const std::
     account.metered={"mp3",96};
     const auto root=fs::temp_directory_path()/("TangerineRecovery-"+tangerine::randomHex());
     require(fs::create_directory(root),"Expected a new test directory");
+    checkSupportedLayouts(root,account);
     const auto seed=root/L"library.sqlite3";
     makeFutureLibrary(seed,&account);
     for (const auto& test:cases) {
@@ -96,11 +159,11 @@ void checkRecovery(const std::string& origin,const std::string& user,const std::
             fs::copy_file(seed,file);
             { Database db(file,SQLITE_OPEN_READWRITE); db.exec(test.sql); }
             const auto original=contents(file);
-            expectNewer(directory,ServerRecovery::automatic,test.message);
+            expectIncompatible(directory,ServerRecovery::automatic,test.message);
             const auto separate=directory/Store::separateLibraryDirectory;
             require(!fs::exists(separate),"Partial separate library appeared without confirmation");
             if (test.message==pending) {
-                expectNewer(directory,ServerRecovery::confirmed,"newer version");
+                expectIncompatible(directory,ServerRecovery::confirmed,"newer version");
                 Store recovered(separate);
                 require(recovered.servers().size()==1 && recovered.pendingListenCount(1)==0 &&
                         recovered.pendingListenCount(10)==0,"Confirmed recovery copied the wrong accounts or listens");
@@ -110,7 +173,7 @@ void checkRecovery(const std::string& origin,const std::string& user,const std::
         } catch (const std::exception& error) {throw Error(std::string(test.name)+": "+error.what());}
     }
     const auto original=contents(seed);
-    expectNewer(root,ServerRecovery::automatic,"newer version");
+    expectIncompatible(root,ServerRecovery::automatic,"newer version");
     const auto separate=root/Store::separateLibraryDirectory;
     {
         Store recovered(separate);
@@ -127,7 +190,7 @@ void checkRecovery(const std::string& origin,const std::string& user,const std::
         require(!page.items.empty(),"Recovered credentials could not browse the imposter");
         recovered.setOfflineMode(true);
     }
-    expectNewer(root,ServerRecovery::automatic,"newer version");
+    expectIncompatible(root,ServerRecovery::automatic,"newer version");
     require(Store(separate).offlineMode(),"Restart overwrote the existing separate profile");
     require(contents(seed)==original,"Automatic recovery changed the original library");
     std::cout<<"PASS recovery: empty queue, authenticated browse with recovered settings, and restart"<<std::endl;

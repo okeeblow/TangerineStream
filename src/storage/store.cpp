@@ -113,24 +113,24 @@ void checkListenQueue(sqlite3* source) {
         object.bind(std::string(table));
         if (!object.row()) continue;
         if (object.text(0) != "table")
-            throw NewerLibrary("This version cannot check the pending listens in your original library.");
+            throw IncompatibleLibrary("This version cannot check the pending listens in your original library.");
         // Even a removed account may still have listens waiting for submission.
         const auto sql = std::string("SELECT 1 FROM ") + table + " LIMIT 1";
         if (Statement(source, sql.c_str()).row())
-            throw NewerLibrary("Your original library has pending listens. Reinstall the version that saved it to submit them.");
+            throw IncompatibleLibrary("Your original library has pending listens. Reinstall the version that saved it to submit them.");
         recognized = true;
     }
     if (!recognized)
-        throw NewerLibrary("This version cannot check the pending listens in your original library.");
+        throw IncompatibleLibrary("This version cannot check the pending listens in your original library.");
 }
 
 void copyServerSettings(sqlite3* source, sqlite3* destination) {
     if (!hasColumn(source, "servers", "url") || !hasColumn(source, "servers", "user") ||
         !hasColumn(source, "servers", "password"))
-        throw NewerLibrary("This version cannot read the saved server addresses or sign-in details.");
+        throw IncompatibleLibrary("This version cannot read the saved server addresses or sign-in details.");
     if (!hasColumn(source, "servers", "configured") ||
         Statement(source, "SELECT 1 FROM servers WHERE configured IS NULL OR configured NOT IN (0,1) LIMIT 1").row())
-        throw NewerLibrary("This version cannot tell which server accounts are enabled.");
+        throw IncompatibleLibrary("This version cannot tell which server accounts are enabled.");
 
     // Project only fields this build knows. A missing optional preference takes its current default.
     const struct { const char* name; const char* fallback; } preferences[] = {
@@ -150,13 +150,13 @@ void copyServerSettings(sqlite3* source, sqlite3* destination) {
         const auto user = accounts.blob(3);
         const auto password = accounts.blob(4);
         if (accounts.integer(0) <= 0 || user.empty() || user.find('\0') != user.npos || password.empty())
-            throw NewerLibrary("This version cannot read all of your server sign-in details.");
+            throw IncompatibleLibrary("This version cannot read all of your server sign-in details.");
         try { normalizeUrl(url); }
-        catch (const Error&) { throw NewerLibrary("This version cannot read a saved server address."); }
+        catch (const Error&) { throw IncompatibleLibrary("This version cannot read a saved server address."); }
         std::string decoded;
         try { decoded = unprotect(password); }
-        catch (const Error&) { throw NewerLibrary("Windows could not read a saved server password."); }
-        if (decoded.empty()) throw NewerLibrary("This version cannot read a saved server password.");
+        catch (const Error&) { throw IncompatibleLibrary("Windows could not read a saved server password."); }
+        if (decoded.empty()) throw IncompatibleLibrary("This version cannot read a saved server password.");
         SecureZeroMemory(decoded.data(), decoded.size());
         save.bind(accounts.integer(0)).bind(accounts.text(1)).bind(url).bind(user).bind(password)
             .bind(accounts.integer(5)).bind(accounts.integer(6)).bind(accounts.text(7)).bind(accounts.integer(8))
@@ -186,9 +186,10 @@ void recoverServerLibrary(sqlite3* source, const std::filesystem::path& director
     try {
         if (mode == ServerRecovery::automatic) checkListenQueue(source);
         copyServerSettings(source, db);
-    } catch (const NewerLibrary&) { throw; }
-    catch (const Error&) {
-        throw NewerLibrary("This version could not read the server settings or listen queue in your original library.");
+    } catch (const DatabaseError& error) {
+        if (error.result != SQLITE_ERROR && error.result != SQLITE_SCHEMA && error.result != SQLITE_CONSTRAINT)
+            throw;
+        throw IncompatibleLibrary("This version could not read the server settings or listen queue in your original library.");
     }
     // Publish only a complete database. The original profile lock serializes recovery attempts.
     std::filesystem::create_directories(directory);
@@ -222,8 +223,18 @@ Store::Store(const std::filesystem::path& directory, ServerRecovery recovery) : 
         Statement(db_, "PRAGMA foreign_keys=ON").run();
         Statement(db_, "PRAGMA synchronous=FULL").run();
         try { migrateLibrary(db_); }
-        catch (const NewerLibrary&) {
-            if (recovery != ServerRecovery::none) recoverServerLibrary(db_, directory / separateLibraryDirectory, recovery);
+        catch (const NewerLibrary& reason) {
+            if (recovery != ServerRecovery::none) {
+                try { recoverServerLibrary(db_, directory / separateLibraryDirectory, recovery); }
+                catch (const IncompatibleLibrary& detail) {
+                    throw IncompatibleLibrary(std::string(reason.what()) + "\r\n\r\n" + detail.what());
+                }
+            }
+            throw;
+        }
+        catch (const IncompatibleLibrary&) {
+            if (recovery == ServerRecovery::confirmed)
+                recoverServerLibrary(db_, directory / separateLibraryDirectory, recovery);
             throw;
         }
         Statement(db_, "PRAGMA journal_mode=WAL").run();

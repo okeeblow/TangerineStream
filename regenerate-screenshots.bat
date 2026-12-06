@@ -1057,7 +1057,7 @@ show_art=0
                 return
             }
             $form=Wait-For { Find-Form 1082 } 'library recovery'
-            if (!$ui.ControlText($ui.Item($form,1080)).Contains('has pending listens')) {
+            if ($ui.ControlText($ui.Item($form,1080)) -notmatch 'has\s+pending\s+listens') {
                 throw 'Expected a warning for pending listens on the removed account.'
             }
             $frame=Wait-For { Get-Frame 'Media Library' } 'Classic Modern Media Library'

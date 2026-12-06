@@ -1,10 +1,62 @@
 #include "storage/migrations.hpp"
 #include "storage/sqlite_statement.hpp"
 #include <iterator>
+#include <map>
+#include <memory>
+#include <tuple>
 
 namespace tangerine {
 
 namespace {
+
+constexpr const char* migrations[] = {
+#include "migrations.inc"
+};
+
+// Ignore rows, DDL formatting, and historical changes to preference defaults.
+// Include generated columns, which PRAGMA table_info omits.
+using Columns = std::map<std::string, std::string>;
+using LibrarySchema = std::map<std::tuple<std::string, std::string, std::string>, Columns>;
+
+LibrarySchema readSchema(sqlite3* db) {
+    LibrarySchema schema;
+    Statement rows(db, "SELECT s.type,s.name,s.tbl_name,c.name,c.type||':'||c.pk||':'||c.hidden||':'||c.[notnull]"
+                       " FROM main.sqlite_schema s LEFT JOIN pragma_table_xinfo("
+                       " CASE WHEN s.type IN ('table','view') THEN s.name END,'main') c ON true"
+                       " WHERE s.name NOT GLOB 'sqlite_*'");
+    while (rows.row()) {
+        auto& columns = schema[{rows.text(0), rows.text(1), rows.text(2)}];
+        const auto column = rows.text(3);
+        if (!column.empty()) columns.emplace(column, rows.text(4));
+    }
+    return schema;
+}
+
+LibrarySchema expectedSchema(size_t version) {
+    sqlite3* db = nullptr;
+    const int status = sqlite3_open(":memory:", &db);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> reference(db, sqlite3_close);
+    if (status != SQLITE_OK) databaseError(db);
+    for (size_t step = 0; step < version; ++step)
+        if (sqlite3_exec(db, migrations[step], nullptr, nullptr, nullptr) != SQLITE_OK) databaseError(db);
+    return readSchema(db);
+}
+
+void checkSchema(sqlite3* db) {
+    static const auto required = expectedSchema(std::size(migrations));
+    const auto actual = readSchema(db);
+    for (const auto& [object, columns] : required) {
+        const auto& [kind, name, table] = object;
+        const auto found = actual.find(object);
+        if (found == actual.end())
+            incompatibleSchema("Missing " + kind + " " + name + " on " + table);
+        for (const auto& [field, type] : columns) {
+            const auto column = found->second.find(field);
+            if (column == found->second.end() || column->second != type)
+                incompatibleSchema("Incompatible column " + name + "." + field);
+        }
+    }
+}
 
 bool hasColumn(sqlite3* db, const char* table, const char* column) {
     return sqlite3_table_column_metadata(db, "main", table, column, nullptr, nullptr, nullptr, nullptr, nullptr) == SQLITE_OK;
@@ -68,10 +120,7 @@ void upgradeStoredUnits(sqlite3* db) {
 
 } // namespace
 
-void migrateLibrary(sqlite3* db) {
-    static constexpr const char* migrations[] = {
-#include "migrations.inc"
-    };
+void migrateLibrary(sqlite3* db) try {
     Transaction transaction(db);
     Statement version(db, "PRAGMA user_version");
     if (!version.row()) databaseError(db);
@@ -81,8 +130,7 @@ void migrateLibrary(sqlite3* db) {
     if (schema > latest)
         throw NewerLibrary("A newer version of Tangerine Stream saved this library.");
     if (schema < 0)
-        throw Error("Unsupported library database version " + std::to_string(schema) +
-                    ". This plug-in supports versions 0 through " + std::to_string(latest) + ".");
+        incompatibleSchema("Unsupported library database version " + std::to_string(schema));
     if (hasColumn(db, "tracks", "duration")) {
         upgradeStoredUnits(db);
         // The first preview of schema 11 scheduled only event notifications.
@@ -105,13 +153,17 @@ void migrateLibrary(sqlite3* db) {
         renameArtworkColumn("pixel_size", "cached_longest_edge_px");
     }
     for (; schema < latest; ++schema) {
-        if (sqlite3_exec(db, migrations[schema], nullptr, nullptr, nullptr) != SQLITE_OK)
-            throw Error("Library database migration " + std::to_string(schema + 1) +
-                        " failed: " + sqlite3_errmsg(db));
+        const int status = sqlite3_exec(db, migrations[schema], nullptr, nullptr, nullptr);
+        if (status != SQLITE_OK) databaseError(db);
         auto update = "PRAGMA user_version=" + std::to_string(schema + 1);
         Statement(db, update.c_str()).run();
     }
+    checkSchema(db);
     transaction.commit();
+} catch (const DatabaseError& error) {
+    if (error.result == SQLITE_ERROR || error.result == SQLITE_SCHEMA)
+        incompatibleSchema("Could not apply or verify the library schema");
+    throw;
 }
 
 } // namespace tangerine

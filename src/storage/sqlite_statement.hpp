@@ -1,15 +1,17 @@
 #pragma once
 
 #include "core/model.hpp"
-#include "tangerine_product.h"
 #include <sqlite3.h>
 #include <utility>
 
 namespace tangerine {
 
-[[noreturn]] inline void databaseError(sqlite3* db) {
-    throw Error(std::string(TS_PRODUCT_NAME " storage: ") + (db ? sqlite3_errmsg(db) : "out of memory"));
-}
+class DatabaseError : public Error {
+public:
+    DatabaseError(int result, const char* message) : Error(message), result(result) {}
+    int result;
+};
+[[noreturn]] void databaseError(sqlite3* db);
 
 class Statement {
 public:

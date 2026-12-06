@@ -109,7 +109,7 @@ function(add_wacup_plugin target)
     endif()
 endfunction()
 
-add_library(tangerine_migrations STATIC src/storage/migrations.cpp)
+add_library(tangerine_migrations STATIC src/storage/migrations.cpp src/storage/database_error.cpp)
 target_include_directories(tangerine_migrations PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_features(tangerine_migrations PRIVATE cxx_std_17)
 target_link_libraries(tangerine_migrations PUBLIC tangerine_sqlite)
