@@ -132,6 +132,24 @@ public sealed partial class CaptureWindows
     public void Post(IntPtr h,uint msg,int w,int l) {
         Check(h); if (!PostMessage(h,msg,(IntPtr)w,(IntPtr)l)) throw new Win32Exception();
     }
+    [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr menu);
+    [DllImport("user32.dll")] static extern IntPtr GetSubMenu(IntPtr menu,int index);
+    [DllImport("user32.dll")] static extern uint GetMenuState(IntPtr menu,uint command,uint flags);
+    public IntPtr OpenVisibilitySubmenu(IntPtr popup) {
+        var menu=(IntPtr)Send(popup,0x1e1,0,0); // MN_GETHMENU
+        for(int i=0;i<GetMenuItemCount(menu);++i) {
+            var choices=GetSubMenu(menu,i);
+            if(choices==IntPtr.Zero) continue;
+            uint privateState=GetMenuState(choices,1126,0), publicState=GetMenuState(choices,1127,0);
+            if(privateState==UInt32.MaxValue || publicState==UInt32.MaxValue) continue;
+            if((GetMenuState(menu,(uint)i,0x400)&3)!=0 || ((privateState^publicState)&8)==0)
+                throw new InvalidOperationException("Expected an editable playlist with a checked visibility choice.");
+            Send(popup,0x1e5,i,0); // MN_SELECTITEM
+            Post(popup,0x100,0x27,0); // Right opens the selected submenu.
+            return choices;
+        }
+        throw new InvalidOperationException("Playlist visibility is missing from View options.");
+    }
     public void SetText(IntPtr h,string value) {
         Check(h); IntPtr result;
         if (SendMessageTimeout(h,12,IntPtr.Zero,value,2,5000,out result)==IntPtr.Zero) throw new Win32Exception();

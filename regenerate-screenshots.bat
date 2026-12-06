@@ -654,6 +654,24 @@ function Get-ShotFrame($window) {
         Start-Sleep -Milliseconds 100
     } while ($true)
 }
+function Open-PlaylistVisibility($form) {
+    $ui.Post($ui.Item($form,1005),0xf5,0,0)
+    $popup=Wait-For {Get-Top '#32768'} 'View options menu'
+    $choices=$ui.OpenVisibilitySubmenu($popup)
+    $submenu=Wait-For {
+        foreach ($window in $ui.Windows([IntPtr]::Zero)) {
+            if ($ui.Class($window) -eq '#32768' -and [CaptureWindows]::IsWindowVisible($window) -and
+                $ui.Send($window,0x1e1,0,0) -eq $choices.ToInt64()) {return $window}
+        }
+    } 'Private and Public submenu'
+    # On wide desktops the cascade can open beyond the photographed library.
+    $child=$ui.Rect($submenu)
+    if ($child.Right -gt $ui.Rect($ui.Root($form)).Right) {
+        $ui.Place($submenu,($ui.Rect($popup).Left-$child.Width+1),$child.Y,$child.Width,$child.Height)
+    }
+    $popup
+    $submenu
+}
 function Set-LibraryViewport($name,$slot) {
     if ($name -in 'classic-modern-album-tracks','classic-modern-playlist-tracks') {
         $form=Find-Form 1003
@@ -756,8 +774,8 @@ function Set-LibraryViewport($name,$slot) {
         }
     }
 }
-function Save-WindowLayout($name,$playbackStatus) {
-    [array]$frames=Get-Frames
+function Save-WindowLayout($name,$playbackStatus,$menuWindows) {
+    [array]$frames=Get-Frames | Where-Object {$_ -notin $menuWindows}
     if (!$frames) {throw 'WACUP has no visible frames.'}
     [array]::Reverse($frames)
     $bounds = [Drawing.Rectangle]::Empty
@@ -796,6 +814,19 @@ function Save-WindowLayout($name,$playbackStatus) {
                     $clip.Translate($x,$y); $g.Clip=$clip
                     $g.DrawImageUnscaled($image,$x,$y)
                 } finally { $clip.Dispose(); $image.Dispose() }
+            }
+            if ($menuWindows) {
+                $library=$ui.Root($tree)
+                $actual=$ui.Rect($library)
+                $placed=$boxes[$library.ToInt64()]
+                $g.ResetClip()
+                foreach ($menu in $menuWindows) {
+                    $rect=$ui.Rect($menu)
+                    $rect.Offset($placed.X-$actual.X,$placed.Y-$actual.Y)
+                    if (!$bounds.Contains($rect)) {throw "The playlist menu extends outside the gallery layout: $rect."}
+                    $image=$ui.Print($menu)
+                    try {$g.DrawImageUnscaled($image,$rect.X-$bounds.X,$rect.Y-$bounds.Y)} finally {$image.Dispose()}
+                }
             }
         } finally { $g.Dispose() }
         $canvas.Save((Join-Path $shots ($name+'.png')),[Drawing.Imaging.ImageFormat]::Png)
@@ -844,7 +875,16 @@ function Save-Shot($name,$only=[IntPtr]::Zero,$focusField=$tree,[switch]$stopped
         } finally {$dialog.Dispose()}
         return
     }
-    Save-WindowLayout $name $playbackStatus
+    if ($name -eq 'classic-modern-playlists' -and $pose.playlist) {
+        $form=Find-Form 1003
+        [void](Wait-For {$ui.SelectListItem($ui.Item($form,1006),$pose.playlist)} 'selected Burnout playlist')
+        try {
+            $menus=@(Open-PlaylistVisibility $form)
+            Save-WindowLayout $name $playbackStatus $menus
+        } finally {
+            $ui.Post($form,0x1f,0,0) # WM_CANCELMODE
+        }
+    } else {Save-WindowLayout $name $playbackStatus}
 }
 
 function Get-Frame($title) {
