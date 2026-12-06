@@ -59,6 +59,8 @@ constexpr UINT_PTR playbackTimer = 0x7151;
 constexpr UINT_PTR viewTimer = 1;
 constexpr UINT_PTR searchTimer = 2;
 constexpr UINT_PTR splitTimer = 4;
+constexpr UINT_PTR coverSettleTimer = 5;
+constexpr UINT coverSettleMs = 100;
 constexpr UINT_PTR playerSubclass = 0x7151;
 using Clock = std::chrono::steady_clock;
 HostPlayer hostPlayer;
@@ -1526,6 +1528,7 @@ public:
     ~View() {
         KillTimer(hwnd, viewTimer);
         KillTimer(hwnd, searchTimer);
+        KillTimer(hwnd, coverSettleTimer);
         if (app) app->artwork.cancel(artGeneration);
         if (touchRowHeight) {
             for (int id : {IDC_TRACKS, IDC_RESULTS, IDC_FILTER_FIRST, IDC_FILTER_SECOND, IDC_FILTER_THIRD}) {
@@ -1562,6 +1565,11 @@ public:
             artworkUpdatePosted = PostMessageW(hwnd, artworkViewportChanged, 0, 0) != FALSE;
     }
     void updateArtworkViewport(bool coversChanged = false);
+    void settleCoverScroll() {
+        if (fastCoverScroll && Clock::now() - lastCoverScroll < std::chrono::milliseconds(coverSettleMs)) return;
+        KillTimer(hwnd, coverSettleTimer);
+        if (std::exchange(fastCoverScroll, false)) updateArtworkViewport(true);
+    }
     void fillTiles();
     void readList(std::optional<ViewOptions> layout = {});
     void searchChanged();
@@ -1688,6 +1696,9 @@ private:
     std::uint64_t artRead = 0;
     bool artworkUpdatePosted = false;
     TileRange visibleArt, nearbyArt;
+    Clock::time_point lastCoverScroll{};
+    int predictedCoverOffset = 0;
+    bool fastCoverScroll = false;
     TileRange visibleTileRows() const;
     int imageBudget() const {
         return std::min(192, static_cast<int>(24 * MiB / (tileSize * tileSize * 4)));
@@ -2431,8 +2442,26 @@ void View::updateArtworkViewport(bool coversChanged) {
     const auto visible = visibleTileRows();
     artworkUpdatePosted = false;
     const int margin = std::min(visible.count(), std::max(1, (imageBudget() - visible.count()) / 2));
-    const TileRange nearby{std::max(0, visible.first - margin),
-                           visible.end + std::min(margin, rowCount() - visible.end)};
+    if (!visible.count() || !visibleArt.count()) {
+        predictedCoverOffset = 0;
+        fastCoverScroll = false;
+        lastCoverScroll = Clock::now();
+    } else if (visible.first != visibleArt.first) {
+        const auto time = Clock::now();
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(time - lastCoverScroll).count();
+        lastCoverScroll = time;
+        const int delta = visible.first - visibleArt.first;
+        // A scrollbar jump establishes a new position. Project only recent, continuous motion.
+        const bool continuous = elapsedMs <= 250 && std::abs(delta) <= 2 * visible.count();
+        predictedCoverOffset = continuous ? static_cast<int>(std::clamp<std::int64_t>(
+            std::int64_t(delta) * 150 / std::max<std::int64_t>(16, elapsedMs), -2 * margin, 2 * margin)) :
+            (delta > 0 ? 1 : -1);
+        fastCoverScroll = continuous && std::abs(predictedCoverOffset) >= std::max(2, visible.count() / 2);
+        if (fastCoverScroll && !SetTimer(hwnd, coverSettleTimer, coverSettleMs, nullptr)) fastCoverScroll = false;
+    }
+    const int bias = std::clamp(predictedCoverOffset, -margin, margin);
+    const TileRange nearby{visible.first - std::min(visible.first, margin - bias),
+                           visible.end + std::min(margin + bias, rowCount() - visible.end)};
     if (!coversChanged && visible.first == visibleArt.first && visible.end == visibleArt.end &&
         nearby.first == nearbyArt.first && nearby.end == nearbyArt.end) return;
     visibleArt = visible;
@@ -2448,9 +2477,13 @@ void View::updateArtworkViewport(bool coversChanged) {
     };
     for (int row = visible.first; row < visible.end; ++row) add(row);
     const auto visibleCount = rows.size();
-    for (int i = 0; i < margin; ++i) {
-        if (i < visible.first - nearby.first) add(visible.first - 1 - i);
-        if (i < nearby.end - visible.end) add(visible.end + i);
+    const int shift = std::clamp(predictedCoverOffset, nearby.first - visible.first, nearby.end - visible.end);
+    const TileRange predicted{visible.first + shift, visible.end + shift};
+    for (int row = predicted.first; row < predicted.end; ++row)
+        if (!visible.contains(row)) add(row);
+    for (int i = 0; i < std::max(visible.first - nearby.first, nearby.end - visible.end); ++i) {
+        if (i < visible.first - nearby.first && !predicted.contains(visible.first - 1 - i)) add(visible.first - 1 - i);
+        if (i < nearby.end - visible.end && !predicted.contains(visible.end + i)) add(visible.end + i);
     }
     app->artwork.setViewport(artGeneration, tileSize, [this](int row) -> LibraryItem {
         if (showTracks()) {
@@ -2459,21 +2492,23 @@ void View::updateArtworkViewport(bool coversChanged) {
         }
         const auto& item = itemAt(row);
         return {item.target, {}, item.coverId};
-    }, rows, visibleCount);
+    }, rows, visibleCount, fastCoverScroll);
 }
 
 void View::receiveArtwork() {
     const auto maxImages = static_cast<std::size_t>(std::max(imageBudget(), nearbyArt.count()));
     ArtworkLoader::CoverKeys changed;
+    bool demandChanged = false;
     for (const auto& thumbnail : app->artwork.take(artGeneration, &changed)) {
         if (!images || !nearbyArt.contains(thumbnail.row)) continue;
+        if (thumbnail.cacheOnly && !fastCoverScroll && visibleArt.contains(thumbnail.row)) demandChanged = true;
         auto bitmap = thumbnailBitmap(tileSize, thumbnail.pixels);
         if (!bitmap) {
-            if (!slotForRow.count(thumbnail.row)) missingArt[thumbnail.row] = thumbnail.cover;
+            if (!thumbnail.cacheOnly && !slotForRow.count(thumbnail.row)) missingArt[thumbnail.row] = thumbnail.cover;
             continue;
         }
         int index = -1;
-        ImageSlot slot{thumbnail.row, ++artRead, thumbnail.cover, thumbnail.nextCheckMs};
+        ImageSlot slot{thumbnail.row, ++artRead, thumbnail.cover, thumbnail.cacheOnly ? 0 : thumbnail.nextCheckMs};
         auto existing = slotForRow.find(thumbnail.row);
         if (existing != slotForRow.end()) {
             if (ImageList_Replace(images, existing->second, bitmap, nullptr)) {
@@ -2510,8 +2545,8 @@ void View::receiveArtwork() {
             if (changed.count(it->second)) it = missingArt.erase(it);
             else ++it;
         }
-        updateArtworkViewport(true);
     }
+    if (demandChanged || !changed.empty()) updateArtworkViewport(true);
 }
 
 void View::sizeReportRows() {
@@ -3822,6 +3857,7 @@ INT_PTR CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         }
         case WM_TIMER:
             if (w == viewTimer) view->refresh();
+            if (w == coverSettleTimer) view->settleCoverScroll();
             if (w == searchTimer) { KillTimer(hwnd, searchTimer); view->searchChanged(); }
             if (w == splitTimer) { KillTimer(hwnd, splitTimer); view->saveOptions(); }
             return TRUE;

@@ -83,9 +83,11 @@ std::optional<int> coverLongestEdgePx(IWICImagingFactory* factory, api_service* 
 }
 
 std::string loadArtwork(Store& store, HttpClient& http, IWICImagingFactory* factory, api_service* services,
-                        Id server, const LibraryItem& item, int targetEdgePx, std::int64_t& nextCheckMs) {
+                        Id server, const LibraryItem& item, int targetEdgePx, std::int64_t& nextCheckMs,
+                        bool cacheOnly = false) {
     auto cached = store.artwork(server, item);
     nextCheckMs = cached.nextCheckMs;
+    if (cacheOnly) return std::move(cached.data);
     if (!cached.data.empty() && metadataCheckDue(nextCheckMs, nowMs())) return std::move(cached.data);
     if (!cached.canReuseFor(targetEdgePx) && !cached.data.empty() && !cached.cachedLongestEdgePx) {
         cached.cachedLongestEdgePx = coverLongestEdgePx(factory, services, cached.data).value_or(0);
@@ -197,7 +199,7 @@ void ArtworkLoader::cancel(Generation generation) {
 }
 
 void ArtworkLoader::setViewport(Generation generation, int size, const std::function<LibraryItem(int)>& itemAt,
-                                const std::vector<int>& rowsInPriorityOrder, std::size_t visibleCount) {
+                                const std::vector<int>& rowsInPriorityOrder, std::size_t visibleCount, bool scrollingFast) {
     {
         std::scoped_lock lock(mutex_);
         if (!view_ || generation != generation_) return;
@@ -207,6 +209,7 @@ void ArtworkLoader::setViewport(Generation generation, int size, const std::func
         for (int row : rowsInPriorityOrder) {
             if (startedRows_.count(row)) continue;
             requests_.push_back({generation, row, size, itemAt(row)});
+            requests_.back().cacheOnly = scrollingFast && visibleRows_.count(row);
         }
     }
     ready_.notify_all();
@@ -379,7 +382,7 @@ void ArtworkLoader::loadArtist(const Request& request, IWICImagingFactory* facto
         item.target.server = server;
         std::int64_t due = 0;
         try {
-            auto bytes = loadArtwork(store_, http_, factory, services_, server, item, request.size, due);
+            auto bytes = loadArtwork(store_, http_, factory, services_, server, item, request.size, due, request.cacheOnly);
             if (!bytes.empty()) {
                 if (metadataCheckDue(due, nowMs())) {
                     rechecks.push_back({request.generation, request.row, request.size, item, 0, thumbnail.cover.second});
@@ -398,7 +401,7 @@ void ArtworkLoader::loadArtist(const Request& request, IWICImagingFactory* facto
         thumbnail.pixels = decode(factory, bytes, request.size);
         if (!thumbnail.pixels.empty()) return;
     }
-    if (albums.empty() && !localLocation(artist.target) && store_.networkAvailable(server))
+    if (!request.cacheOnly && albums.empty() && !localLocation(artist.target) && store_.networkAvailable(server))
         albums = http_.connect(store_.server(server))->browse(artist.target, {}, 0).items;
     const int edge = request.size;
     const int gutter = std::max(2, edge / 40);
@@ -437,8 +440,8 @@ void ArtworkLoader::loadArtist(const Request& request, IWICImagingFactory* facto
 bool ArtworkLoader::workAvailable() const {
     if (!tracks_.empty() && tracks_.front().priority) return true;
     if (!requests_.empty() && visibleRows_.count(requests_.front().row)) return true;
-    return visibleRows_.empty() && backgroundLoads_ < maxBackgroundLoads &&
-           (!requests_.empty() || !tracks_.empty() || !rechecks_.empty());
+    return backgroundLoads_ < maxBackgroundLoads &&
+           (!requests_.empty() || (visibleRows_.empty() && (!tracks_.empty() || !rechecks_.empty())));
 }
 
 void ArtworkLoader::load() {
@@ -504,13 +507,15 @@ void ArtworkLoader::load() {
             }
             const Id server = request.item.target.server;
             Thumbnail thumbnail{request.row, {}, {server, artworkKey(request.item)}};
+            thumbnail.cacheOnly = request.cacheOnly;
             bool hasData = false;
             std::vector<Request> artistRechecks;
             try {
                 if (factory && request.item.target.kind == BrowseKind::artistAlbums)
                     loadArtist(request, factory.Get(), thumbnail, artistRechecks);
                 else if (factory) {
-                    auto bytes = loadArtwork(store_, http_, factory.Get(), services_, server, request.item, request.size, thumbnail.nextCheckMs);
+                    auto bytes = loadArtwork(store_, http_, factory.Get(), services_, server, request.item, request.size,
+                                             thumbnail.nextCheckMs, request.cacheOnly);
                     hasData = !bytes.empty();
                     thumbnail.pixels = decode(factory.Get(), bytes, request.size);
                 }
@@ -526,10 +531,10 @@ void ArtworkLoader::load() {
                     else requests_.push_back(std::move(request));
                     ready_.notify_one();
                 } else {
-                    if (visibleRows_.count(request.row))
+                    if (!request.cacheOnly && visibleRows_.count(request.row))
                         for (auto& check : artistRechecks) rechecks_.push_back(std::move(check));
                     const auto now = nowMs();
-                    if (hasData && visibleRows_.count(request.row) && metadataCheckDue(thumbnail.nextCheckMs, now)) {
+                    if (!request.cacheOnly && hasData && visibleRows_.count(request.row) && metadataCheckDue(thumbnail.nextCheckMs, now)) {
                         rechecks_.push_back(std::move(request));
                         thumbnail.nextCheckMs = now + metadataRetryInterval.count();
                     }
