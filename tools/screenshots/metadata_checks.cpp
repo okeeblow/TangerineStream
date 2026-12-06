@@ -8,14 +8,49 @@ using namespace tangerine;
 
 const char metadataSongs[] = R"([
     {"albumId":"metadata","id":"early","year":"2000\\\\2000-05-09","title":"  ","path":"Music/CD2/07 - Blue Monday.flac","artist":"New Order","album":"Singles"},
-    {"albumId":"metadata","id":"later","year":2000,"tags":{"year":["2000","2000-10-03"]},"title":"Tagged title","path":"Music\\Disc 02\\Different name.flac","discNumber":"1/3"},
-    {"albumId":"metadata","id":"reissue","year":"1998\\\\2021","path":"Music\\disc 03\\Bizarre.Love.Triangle.flac","track":"2-6"},
-    {"albumId":"metadata","id":"unknown","year":"spring","track":106,"path":"Music/CD2 Mix/106.flac"}
+    {"albumId":"metadata","album":"Singles","artist":"AC/DC","id":"later","year":2000,"tags":{"year":["2000","2000-10-03"]},"title":"Tagged title","path":"Music\\Disc 02\\Different name.flac","discNumber":"1/3"},
+    {"albumId":"metadata","album":"Singles","id":"reissue","year":"1998\\\\2021","path":"Music\\disc 03\\Bizarre.Love.Triangle.flac","track":"2-6"},
+    {"albumId":"metadata","album":"Singles","id":"unknown","year":"spring","track":106,"path":"Music/CD2 Mix/106.flac"}
 ])";
 
 namespace {
 void require(bool ok, const char* message) {
     if (!ok) throw Error(message);
+}
+void checkCompilations(Store& cache, Id server) {
+    const BrowseLocation tracks{BrowseKind::tracks,{},{}};
+    Track other;
+    other.server=server;
+    other.id="other-pressing-song";
+    other.albumId="other-pressing";
+    other.album="Singles";
+    other.artist="Solo performer";
+    other.albumArtist="Album credit";
+    BrowsePage page;
+    page.tracks.push_back(other);
+    cache.rememberPage(server,tracks,true,0,page);
+    const auto albums=cache.browseList(server,{BrowseKind::albums,{},{}},{});
+    require(albums.items.size()==2,"Cached albums merged two releases with the same title");
+    for (const auto& item : albums.items)
+        require(item.subtitle==(item.target.id=="metadata" ? "Various Artists" : "Album credit"),
+                "Cached compilations attributed the album to one song's performer");
+    page=cache.browseList(server,tracks,{});
+    auto remote=other;
+    ++remote.server;
+    remote.albumId="metadata";
+    page.tracks.push_back(remote);
+    ViewOptions options;
+    options.mode=ViewMode::covers;
+    const auto covers=projectRows(page,true,options,{},defaultSort(BrowseKind::tracks),false,{},{},[]{return false;});
+    require(covers.albums.size()==3,"Cover view merged same-titled releases or mixed servers");
+    for (const auto& group : covers.albums) {
+        if (group.item.target.server!=server || group.item.target.id!="metadata") continue;
+        require(group.rows.size()==4 && browseField(group.item,"albumArtist")=="Various Artists",
+                "Compilation cover lost tracks or used the first track's credit");
+        std::set<std::string> artists;
+        for (const int row : group.rows) artists.insert(browseField(page.tracks[row],"artist"));
+        require(artists.count("New Order") && artists.count("AC/DC"),"Compilation lost per-track performers");
+    }
 }
 void checkYears(BrowsePage page) {
     for (const auto& [text, expected] : std::vector<std::pair<std::string,std::string>>{
@@ -86,6 +121,8 @@ void checkMusicTags(HttpClient& http, Server account) {
     require(projectRows(byFilename,true,options,{},defaultSort(BrowseKind::tracks),false,{},{},[]{return false;}).matches.size()==1,
             "A filename hid a missing Title tag from the music preset");
     checkYears(cache.browseList(account.id,album,{}));
+    checkCompilations(cache,account.id);
+    std::cout<<"PASS compilation credits, per-track performers, and same-titled releases on multiple servers"<<std::endl;
     std::cout<<"PASS filename titles, offline search, disc folders, and explicit tag precedence"<<std::endl;
     std::cout<<"PASS compound Year display, sorting, year filters, and decade presets after reopening the cache"<<std::endl;
 }

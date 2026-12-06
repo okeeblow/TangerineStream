@@ -308,7 +308,7 @@ ViewProjection projectRows(const BrowsePage& source, bool songs, const ViewOptio
                          t.albumId.empty() ? t.album : ""};
             auto [it, fresh] = albums.emplace(std::move(key), out.albums.size());
             if (fresh) out.albums.push_back({{{BrowseKind::albumTracks, t.albumId, t.album.empty() ? "(no album)" : t.album,
-                t.server}, t.albumArtist.empty() ? t.artist : t.albumArtist, t.coverId, 0, 0, t.metadata}, {}});
+                t.server}, {}, t.coverId, 0, 0, t.metadata}, {}});
             auto& group = out.albums[it->second];
             if (group.item.coverId.empty()) group.item.coverId = t.coverId;
             ++group.item.songCount;
@@ -352,8 +352,22 @@ ViewProjection projectRows(const BrowsePage& source, bool songs, const ViewOptio
         }
         if (match) out.matches.push_back(row);
     }
-    if (!albumOrder && std::string_view(sort.key) != "sequence") {
-        for (auto& group : out.albums)
+    for (auto& group : out.albums) {
+        std::string albumCredit, performer;
+        for (int row : group.rows) {
+            const auto& track = source.tracks[row];
+            if (!track.albumArtist.empty()) {
+                albumCredit = track.albumArtist;
+                break;
+            }
+            if (performer.empty()) performer = track.artist;
+            else if (!track.artist.empty() && performer != track.artist) performer = "Various Artists";
+        }
+        group.item.subtitle = albumCredit.empty() ? performer : albumCredit;
+        // An album assembled from songs must not inherit the first song's credit.
+        group.item.metadata.tags.erase("artist");
+        group.item.metadata.tags.erase("albumArtist");
+        if (!albumOrder && std::string_view(sort.key) != "sequence")
             std::stable_sort(group.rows.begin(), group.rows.end(), [&](int a, int b) {
                 return albumPosition(source.tracks[a]) < albumPosition(source.tracks[b]);
             });
