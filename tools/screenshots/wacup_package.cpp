@@ -100,7 +100,13 @@ std::wstring manifest(const Path& run,const Path& installer,const Path& sevenZip
     std::memcpy(result.data(),header.data()+4,length);
     return result;
 }
-Path component(const Path& run,const std::wstring& header,const wchar_t* filename,const std::wstring& route) {
+Path component(const Path& run,const Path& packageDir,const std::wstring& header,const wchar_t* filename,const std::wstring& route) {
+    if (!packageDir.empty()) {
+        auto file=packageDir/filename;
+        if (!fs::is_regular_file(file) || header.find(sha256(file))==header.npos)
+            throw std::runtime_error("Missing or incorrect offline component: "+pathText(file));
+        return file;
+    }
     if (const auto* local=_wgetenv(L"LOCALAPPDATA")) {
         auto cached=Path(local)/L"WACUP"/filename;
         if (fs::is_regular_file(cached) && header.find(sha256(cached))!=header.npos) return cached;
@@ -151,13 +157,14 @@ void patchClassicFrame(const Path& file) {
 }
 } // namespace
 
-void installWacup(const Path& run,const Path& installer,const Path& sevenZip) {
+void installWacup(const Path& run,const Path& installer,const Path& sevenZip,bool offline) {
+    const Path packageDir=offline?installer.parent_path():Path{};
     const auto header=manifest(run,installer,sevenZip);
     std::wsmatch link;
     if (!std::regex_search(header,link,std::wregex(LR"(https://getwacup\.com(/files/wacup_modern_skins_[0-9]+\.7z))")))
         throw std::runtime_error("The installer did not identify a Modern skin archive.");
-    const auto skins=component(run,header,L"wacup_default_modern_skins.7z",link[1].str());
-    const auto redux=component(run,header,L"winamp_5666_full_redux_files.7z",L"/get_redux.php");
+    const auto skins=component(run,packageDir,header,L"wacup_default_modern_skins.7z",link[1].str());
+    const auto redux=component(run,packageDir,header,L"winamp_5666_full_redux_files.7z",L"/get_redux.php");
     const auto app=run/L"WACUP", profile=run/L"profile", plugins=app/L"Plugins";
     extract(sevenZip,installer,app,LR"(*.dll wacup.exe winamp.exe Microsoft.VC*.CRT System Plugins\in_wave.dll Plugins\in_wav.dll Plugins\gen_jumpex.dll Plugins\gen_lyrics.dll Plugins\ml_ll.dll Plugins\ml_playlists.dll Plugins\ml_bookmarks.dll Plugins\ml_history.dll Plugins\gen_ff.patch)");
     extract(sevenZip,redux,app,LR"(Plugins\gen_ff.dll Plugins\freeform Microsoft.VC90.CRT)");

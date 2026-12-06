@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cmath>
 #include <map>
+#include <mutex>
 
 namespace demo {
 namespace {
@@ -223,6 +224,8 @@ void rest(Catalog& db,const Request& request,Reply& reply) {
 void serve(const std::filesystem::path& file,const std::string& user,const std::string& password) {
     Catalog catalog(file);
     httplib::Server http;
+    std::mutex streamMutex;
+    std::string lastStream;
     http.set_keep_alive_max_count(1);
     auto token=tangerine::randomHex();
     http.new_task_queue=[] {return new httplib::ThreadPool(12);};
@@ -233,9 +236,13 @@ void serve(const std::filesystem::path& file,const std::string& user,const std::
             reply.status=401;
         else json(reply,"{"+property("token",jsonString(token))+"}");
     });
-    http.Get(R"(/api/(album|artist|playlist|song|pose))",[&](const Request& request,Reply& reply) {
+    http.Get(R"(/api/(album|artist|playlist|song|pose|lastStream))",[&](const Request& request,Reply& reply) {
         if (request.get_header_value("x-nd-authorization")!="Bearer "+token) {reply.status=401;return;}
         std::string kind=request.matches[1];
+        if (kind=="lastStream") {
+            std::lock_guard lock(streamMutex);
+            return json(reply,"{"+property("id",jsonString(lastStream))+"}");
+        }
         if (kind=="pose") return json(reply,"{"+property("album",jsonString(catalog.pose("album")))+","+
             property("song",jsonString(catalog.pose("song")))+","+property("playlist",jsonString(catalog.pose("playlist")))+","+
             property("albums",std::to_string(catalog.total("album")))+","+property("filter",jsonString(catalog.pose("filter")))+","+
@@ -258,6 +265,10 @@ void serve(const std::filesystem::path& file,const std::string& user,const std::
         if (param(request,"u")!=user || salt.empty() || param(request,"t")!=tangerine::md5(password+salt))
             return subsonic(reply,"\"error\":{\"code\":40,\"message\":\"Wrong credentials\"}",false);
         rest(catalog,request,reply);
+        if (request.matches[1]=="stream" && reply.status!=404) {
+            std::lock_guard lock(streamMutex);
+            lastStream=param(request,"id");
+        }
     });
     int port=http.bind_to_any_port("127.0.0.1");
     if (port<=0) throw Error("Could not bind a loopback port.");
@@ -265,6 +276,45 @@ void serve(const std::filesystem::path& file,const std::string& user,const std::
     if (!http.listen_after_bind()) throw Error("The loopback listener failed.");
 }
 } // namespace demo
+
+// Exercise the same x86 catalog and stream adapters used by the WACUP plug-in.
+static void checkStream(const std::wstring& port,const std::string& user,const std::string& password) {
+    if (port.empty() || port.find_first_not_of(L"0123456789")!=port.npos || std::stoul(port)>65535)
+        throw demo::Error("Expected a loopback port.");
+    tangerine::Server account;
+    account.url="http://127.0.0.1:"+tangerine::utf8(port);
+    account.user=user;
+    account.password=password;
+    tangerine::HttpClient http;
+    account.softwareType=http.connect(account)->querySoftwareType();
+    if (!account.isNavidrome()) throw demo::Error("Failed to identify the imposter as Navidrome.");
+    auto server=http.connect(account);
+    std::string title,id;
+    if (!std::getline(std::cin,title) || !std::getline(std::cin,id) || title.empty() || id.empty())
+        throw demo::Error("Expected a fixture track title and ID.");
+    auto page=server->browse({tangerine::BrowseKind::tracks,{},{}},title,0);
+    auto match=std::find_if(page.tracks.begin(),page.tracks.end(),[&](const auto& song) {
+        return song.id==id && song.title==title;
+    });
+    if (match==page.tracks.end()) throw demo::Error("Track missing from authenticated catalog: "+title);
+    const auto& track=*match;
+    auto stream=server->stream(track,{}, {track.suffix});
+    tangerine::Response response(http,stream.url,L"GET",L"");
+    if (response.status!=200) throw demo::Error("Stream HTTP status "+std::to_string(response.status));
+    char data[32768];
+    std::string header;
+    size_t bytes=0;
+    while (DWORD count=response.read(data,sizeof(data))) {
+        header.append(data,std::min<size_t>(count,44-header.size()));
+        bytes+=count;
+    }
+    if (header.size()!=44 || header.compare(0,4,"RIFF") || header.compare(8,4,"WAVE") || header.compare(36,4,"data"))
+        throw demo::Error("Expected the imposter's WAVE header.");
+    uint32_t dataSize;
+    std::memcpy(&dataSize,header.data()+40,sizeof(dataSize));
+    if (!dataSize || bytes-44!=dataSize) throw demo::Error("Incomplete PCM stream.");
+    std::cout<<track.id<<"\n"<<track.title<<" ("<<bytes<<" bytes)\n";
+}
 
 int wmain(int argc,wchar_t** argv) {
     try {
@@ -295,11 +345,12 @@ int wmain(int argc,wchar_t** argv) {
             db.exec(("PRAGMA user_version="+std::to_string(future)).c_str());
             return 0;
         }
-        if (argc!=3) throw tangerine::Error("Usage: imposter-navidrome serve|refresh <database> (username and password on stdin)");
+        if (argc!=3) throw tangerine::Error("Expected serve|refresh <database> or check-stream <port>.");
         std::string user,password;
         if (!std::getline(std::cin,user) || !std::getline(std::cin,password) || user.empty() || password.empty())
             throw tangerine::Error("Missing credentials on standard input.");
-        if (std::wstring_view(argv[1])==L"refresh") demo::exportLibrary(argv[2],user,password);
+        if (std::wstring_view(argv[1])==L"check-stream") checkStream(argv[2],user,password);
+        else if (std::wstring_view(argv[1])==L"refresh") demo::exportLibrary(argv[2],user,password);
         else if (std::wstring_view(argv[1])==L"serve") demo::serve(argv[2],user,password);
         else throw tangerine::Error("Unknown imposter-navidrome command.");
         return 0;

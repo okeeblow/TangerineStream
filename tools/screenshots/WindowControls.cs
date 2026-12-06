@@ -62,8 +62,9 @@ public sealed partial class CaptureWindows
     }
     public CaptureWindows(int pid,string desktop) {
         this.pid=pid; this.desktop=desktop;
-        if (!desktop.StartsWith("TangerineShots-",StringComparison.Ordinal) || DesktopName(GetCurrentThreadId())!=desktop)
-            throw new InvalidOperationException("The capture worker must run on its own desktop.");
+        var actualDesktop=DesktopName(GetCurrentThreadId());
+        if (!desktop.StartsWith("TangerineShots-",StringComparison.Ordinal) || actualDesktop!=desktop)
+            throw new InvalidOperationException("Expected private desktop "+desktop+", found "+actualDesktop+".");
     }
     bool Owned(IntPtr window) {
         int owner;

@@ -33,7 +33,7 @@ inline void writeFile(const Path& file,const std::string& bytes) {
     out.write(bytes.data(),bytes.size());
     out.close();
 }
-void installWacup(const Path& run,const Path& installer,const Path& sevenZip);
+void installWacup(const Path& run,const Path& installer,const Path& sevenZip,bool offline);
 void removeOwnedTree(const Path& path,const Path& parent);
 void restoreGallery(const Path& root);
 void publish(const Path& root,const Path& run,bool refresh,bool fullGallery);
