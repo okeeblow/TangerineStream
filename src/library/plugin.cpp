@@ -57,6 +57,7 @@ constexpr auto filtersChanged = WM_APP + 8;
 constexpr auto populateTiles = WM_APP + 9;
 constexpr auto dividerReleased = WM_APP + 10;
 constexpr auto inputDevicesChanged = WM_APP + 11;
+constexpr auto albumHeaderChanged = WM_APP + 12;
 constexpr UINT_PTR playbackTimer = 0x7151;
 constexpr UINT_PTR viewTimer = 1;
 constexpr UINT_PTR searchTimer = 2;
@@ -1524,16 +1525,31 @@ LRESULT CALLBACK albumCaptionProc(HWND label, UINT message, WPARAM w, LPARAM l, 
         SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(reinterpret_cast<HWND>(data), WM_GETFONT, 0, 0)));
         SetBkMode(dc, TRANSPARENT);
         const auto title = dialogText(parent, GetDlgCtrlID(label));
-        DrawTextW(dc, title.c_str(), -1, &area, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        DrawTextW(dc, title.c_str(), -1, &area, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX | DT_END_ELLIPSIS);
         RestoreDC(dc, saved);
     }
     if (!w) EndPaint(label, &paint);
     return 0;
 }
 
+LRESULT CALLBACK touchAlbumHeaderProc(HWND header, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR minimum) {
+    const auto result = DefSubclassProc(header, message, w, l);
+    if (message == HDM_LAYOUT && result) {
+        const auto layout = reinterpret_cast<HDLAYOUT*>(l);
+        const int extra = std::max(0, static_cast<int>(minimum) - layout->pwpos->cy);
+        layout->pwpos->cy += extra;
+        layout->prc->top += extra;
+    }
+    return result;
+}
+
 LRESULT CALLBACK columnHeaderProc(HWND header, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR parent) {
     if (message == WM_CONTEXTMENU)
         return SendMessageW(reinterpret_cast<HWND>(parent), message, reinterpret_cast<WPARAM>(header), l);
+    const bool widthChanged = (message == HDM_SETITEMW || message == HDM_SETITEMA) && l &&
+        (reinterpret_cast<const HDITEMW*>(l)->mask & HDI_WIDTH);
+    if (widthChanged || message == WM_LBUTTONUP || (message == WM_MOUSEMOVE && (w & MK_LBUTTON)))
+        PostMessageW(reinterpret_cast<HWND>(parent), albumHeaderChanged, reinterpret_cast<WPARAM>(header), 0);
     return DefSubclassProc(header, message, w, l);
 }
 
@@ -1646,6 +1662,7 @@ public:
     void saveOptions() { app->store.saveViewSettings(location.kind, writeViewOptions(location.kind, options)); }
     void displayOther(NMLVDISPINFOW& display);
     bool headerMenu(HWND target, POINT point);
+    void positionAlbumHeader(HWND changedHeader = nullptr);
     void filterEvent(int pane) {
         if (!fillingFilters && filtered()) PostMessageW(hwnd, filtersChanged, pane, 0);
     }
@@ -1787,6 +1804,8 @@ private:
     bool previewFocus = false, fillingFilters = false, projecting = false;
     SplitPanePreview panePreview;
     RECT paneBounds{};
+    RECT albumTableBounds{};
+    int albumCaptionPane = -1;
     int paneGap = 0;
     void layoutPanes(int dividerPosition, bool dragging);
     static void CALLBACK dividerMoved(HWND divider, INT pos, LPARAM param);
@@ -2471,6 +2490,7 @@ void View::updatePreview() {
     previewSelection = selected;
     SetDlgItemTextW(hwnd, IDC_COLUMN_CAPTION + 1, selected.size() == 1 ?
         wide(itemAt(selected.front()).target.title).c_str() : L"Tracks");
+    positionAlbumHeader();
     if (groupedAlbums()) {
         auto preview = std::make_shared<AlbumResultTracks>();
         preview->source = projectionSource;
@@ -3777,16 +3797,32 @@ void View::layoutPanes(int dividerPosition, bool dragging) {
         }
         place(GetDlgItem(hwnd, right ? IDC_DIVIDER_V : IDC_DIVIDER_H), divider);
     }
+    const auto previousAlbumPane = albumCaptionPane;
+    albumCaptionPane = -1;
     std::array<bool, 5> showPicker{};
     auto report = [&](int pane, HWND control, RECT bounds, const std::wstring& caption) {
         const int edge = MulDiv(touch ? 48 : 22, windowDpi(hwnd), 96);
         if (bounds.bottom - bounds.top > edge && bounds.right - bounds.left >= edge) {
             auto label = GetDlgItem(hwnd, IDC_COLUMN_CAPTION + pane);
-            if (pane == 1 || (pane == 0 && location.kind == BrowseKind::albumTracks))
+            const bool albumCaption = pane == 1 || (pane == 0 && location.kind == BrowseKind::albumTracks);
+            if (albumCaption) {
+                albumCaptionPane = pane;
+                albumTableBounds = bounds;
                 SetWindowSubclass(label, albumCaptionProc, 1, reinterpret_cast<DWORD_PTR>(control));
-            else
+            } else {
                 RemoveWindowSubclass(label, albumCaptionProc, 1);
+            }
             if (dialogText(hwnd, IDC_COLUMN_CAPTION + pane) != caption) SetWindowTextW(label, caption.c_str());
+            if (albumCaption) {
+                // Fit the columns at the new width before deciding where the caption belongs.
+                RECT current{};
+                GetWindowRect(control, &current);
+                MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&current), 2);
+                if (current.left != bounds.left || current.right != bounds.right || current.bottom != bounds.bottom ||
+                    current.top < bounds.top || current.top > bounds.top + edge) place(control, bounds);
+                showPicker[pane] = true;
+                return;
+            }
             place(label, {bounds.left, bounds.top, bounds.right - edge, bounds.top + edge});
             place(GetDlgItem(hwnd, IDC_CHOOSE_COLUMNS + pane),
                   {bounds.right - edge, bounds.top, bounds.right, bounds.top + edge});
@@ -3832,6 +3868,11 @@ void View::layoutPanes(int dividerPosition, bool dragging) {
             ShowWindow(GetDlgItem(hwnd, IDC_CHOOSE_COLUMNS + i), SW_HIDE);
             ShowWindow(GetDlgItem(hwnd, IDC_COLUMN_CAPTION + i), SW_HIDE);
         }
+    if (previousAlbumPane >= 0 && albumCaptionPane != previousAlbumPane) {
+        HWND oldTable = GetDlgItem(hwnd, previousAlbumPane ? IDC_RESULTS : IDC_TRACKS);
+        if (RemoveWindowSubclass(ListView_GetHeader(oldTable), touchAlbumHeaderProc, 1))
+            SetWindowPos(oldTable, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
     resizeColumns();
     if (dragging) panePreview.present(hwnd, paneBounds);
     scheduleArtwork();
@@ -3925,6 +3966,65 @@ void View::setColumns() {
     resizeColumns();
 }
 
+void View::positionAlbumHeader(HWND changedHeader) {
+    if (albumCaptionPane < 0) return;
+    HWND table = albumCaptionPane ? GetDlgItem(hwnd, IDC_RESULTS) : list;
+    HWND header = ListView_GetHeader(table);
+    if (changedHeader && header != changedHeader) return;
+    HWND label = GetDlgItem(hwnd, IDC_COLUMN_CAPTION + albumCaptionPane);
+    HWND button = GetDlgItem(hwnd, IDC_CHOOSE_COLUMNS + albumCaptionPane);
+    const int dpi = windowDpi(table);
+    const int gap = MulDiv(4, dpi, 96);
+    const RECT bounds = albumTableBounds;
+    RECT heading{};
+    GetWindowRect(header, &heading);
+    int height = heading.bottom - heading.top;
+    RECT client{};
+    GetClientRect(table, &client);
+    int fieldsWidth = 0;
+    const int count = Header_GetItemCount(header);
+    for (int i = 0; i < count; ++i) fieldsWidth += ListView_GetColumnWidth(table, i);
+    const auto title = dialogText(hwnd, GetDlgCtrlID(label));
+    const int titleWidth = ListView_GetStringWidth(table, title.c_str());
+    const int edge = MulDiv(touch ? 48 : 22, dpi, 96);
+    const bool wantTouchHeight = touch && count > 0 && fieldsWidth + gap * 2 + titleWidth + edge <= client.right;
+    DWORD_PTR currentMinimum = 0;
+    GetWindowSubclass(header, touchAlbumHeaderProc, 1, &currentMinimum);
+    if (currentMinimum != static_cast<DWORD_PTR>(wantTouchHeight ? edge : 0)) {
+        if (wantTouchHeight) SetWindowSubclass(header, touchAlbumHeaderProc, 1, edge);
+        else RemoveWindowSubclass(header, touchAlbumHeaderProc, 1);
+        SetWindowPos(table, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        GetWindowRect(header, &heading);
+        height = heading.bottom - heading.top;
+    }
+    const bool inlineCaption = count > 0 && height >= (touch ? edge : MulDiv(16, dpi, 96)) &&
+        fieldsWidth + gap * 2 + titleWidth + height <= client.right;
+    auto place = [&](HWND child, RECT rect, bool overlay) {
+        RECT current{};
+        GetWindowRect(child, &current);
+        MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&current), 2);
+        if (EqualRect(&current, &rect) && (GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE)) return;
+        SetWindowPos(child, HWND_TOP, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW | (overlay ? 0 : SWP_NOZORDER));
+    };
+    RECT tableRect = bounds;
+    if (!inlineCaption) tableRect.top += edge;
+    place(table, tableRect, false);
+    int right = bounds.right, top = bounds.top, size = edge;
+    if (inlineCaption) {
+        GetClientRect(table, &client);
+        MapWindowPoints(table, hwnd, reinterpret_cast<POINT*>(&client), 2);
+        GetWindowRect(header, &heading);
+        MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&heading), 2);
+        right = std::min<LONG>(bounds.right, client.right);
+        top = heading.top;
+        size = height;
+    }
+    const int left = inlineCaption ? client.left + fieldsWidth + gap : bounds.left;
+    place(label, {left, top, std::max<LONG>(left, right - size - gap), top + size}, true);
+    place(button, {right - size, top, right, top + size}, true);
+}
+
 void View::resizeColumns() {
     if (narrowAlbums && !detailRows) {
         LVTILEVIEWINFO tile{};
@@ -3975,6 +4075,7 @@ void View::resizeColumns() {
                                          !(pane == 1 ? sort.descending : descending));
         }
     }
+    positionAlbumHeader();
 }
 
 LRESULT CALLBACK searchProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR view) {
@@ -4191,6 +4292,7 @@ INT_PTR CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         case ArtworkLoader::readyMessage: view->receiveArtwork(); return TRUE;
         case artworkViewportChanged: view->updateArtworkViewport(); return TRUE;
         case populateTiles: view->fillTiles(); return TRUE;
+        case albumHeaderChanged: view->positionAlbumHeader(reinterpret_cast<HWND>(w)); return TRUE;
         case selectionChanged: view->updateSelection(); return TRUE;
         case WM_DESTROY:
             if (app && app->activeView == hwnd) {
