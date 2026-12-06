@@ -7,10 +7,10 @@ namespace demo {
 using namespace tangerine;
 
 const char metadataSongs[] = R"([
-    {"albumId":"metadata","id":"early","year":"2000\\\\2000-05-09"},
-    {"albumId":"metadata","id":"later","year":2000,"tags":{"year":["2000","2000-10-03"]}},
-    {"albumId":"metadata","id":"reissue","year":"1998\\\\2021"},
-    {"albumId":"metadata","id":"unknown","year":"spring"}
+    {"albumId":"metadata","id":"early","year":"2000\\\\2000-05-09","title":"  ","path":"Music/CD2/07 - Blue Monday.flac","artist":"New Order","album":"Singles"},
+    {"albumId":"metadata","id":"later","year":2000,"tags":{"year":["2000","2000-10-03"]},"title":"Tagged title","path":"Music\\Disc 02\\Different name.flac","discNumber":"1/3"},
+    {"albumId":"metadata","id":"reissue","year":"1998\\\\2021","path":"Music\\disc 03\\Bizarre.Love.Triangle.flac","track":"2-6"},
+    {"albumId":"metadata","id":"unknown","year":"spring","track":106,"path":"Music/CD2 Mix/106.flac"}
 ])";
 
 namespace {
@@ -65,13 +65,28 @@ void checkMusicTags(HttpClient& http, Server account) {
         cache.saveProfiles(accounts,128,false);
         account=accounts.front();
         auto page=http.connect(account)->albumSongs(album.id,0);
+        require(page.tracks.size()==4 && page.tracks[0].title=="07 - Blue Monday" && page.tracks[0].discNumber==2 &&
+                page.tracks[1].title=="Tagged title" && page.tracks[1].discNumber==1 &&
+                page.tracks[2].title=="Bizarre.Love.Triangle" && page.tracks[2].discNumber==2 &&
+                page.tracks[3].trackNumber==106 && page.tracks[3].discNumber==0,
+                "Title or disc fallback overwrote a tag or misread a path");
         require(page.tracks.size()==4 && browseField(page.tracks[0],"year")=="2000-05-09" &&
                 page.tracks[1].year==2000 && browseField(page.tracks[1],"year")=="2000-10-03" &&
                 browseField(page.tracks[2],"year")=="1998 / 2021","Server Year tags lost precision");
         cache.rememberPage(account.id,album,true,0,page);
     }
     Store cache(directory);
+    const auto byFilename=cache.browseList(account.id,album,"Blue Monday");
+    require(byFilename.tracks.size()==1 && byFilename.tracks.front().title=="07 - Blue Monday" &&
+            byFilename.tracks.front().discNumber==2 && byFilename.tracks.front().metadata.tags.count("filenameTitle"),
+            "Filename search or disc inference failed after reopening the cache");
+    ViewOptions options;
+    options.musicPreset="missing";
+    options.mode=ViewMode::list;
+    require(projectRows(byFilename,true,options,{},defaultSort(BrowseKind::tracks),false,{},{},[]{return false;}).matches.size()==1,
+            "A filename hid a missing Title tag from the music preset");
     checkYears(cache.browseList(account.id,album,{}));
+    std::cout<<"PASS filename titles, offline search, disc folders, and explicit tag precedence"<<std::endl;
     std::cout<<"PASS compound Year display, sorting, year filters, and decade presets after reopening the cache"<<std::endl;
 }
 }

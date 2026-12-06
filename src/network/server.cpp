@@ -1,5 +1,6 @@
 #include "network/server.hpp"
 #include "catalog/year_tag.hpp"
+#include "catalog/path_tags.hpp"
 #include "network/event_stream.hpp"
 #include "tangerine_product.h"
 
@@ -369,6 +370,7 @@ void appendTrack(std::vector<Track>& result, Id server, const Json& item) {
     track.server = server;
     track.id = std::move(id);
     track.title = item.at("title").string();
+    if (blankTitle(track.title)) track.title.clear();
     track.artist = item.at("artist").string();
     track.album = item.at("album").string();
     track.suffix = trackSuffix(item);
@@ -389,6 +391,13 @@ void appendTrack(std::vector<Track>& result, Id server, const Json& item) {
     track.genre = item.at("genre").string();
     readTrackPosition(track, item);
     track.metadata = mediaMetadata(item);
+    if (auto path = track.metadata.tags.find("path"); path != track.metadata.tags.end()) {
+        if (blankTitle(track.title)) {
+            track.title = filenameStem(path->second);
+            if (!track.title.empty()) track.metadata.tags["filenameTitle"] = "1";
+        }
+        if (!track.discNumber) track.discNumber = folderDiscNumber(path->second);
+    }
     if (auto it = track.metadata.tags.find("year"); it != track.metadata.tags.end()) track.year = firstTagYear(it->second);
     result.push_back(std::move(track));
 }
@@ -404,6 +413,7 @@ std::string itemCount(int count, const char* singular, const char* plural) {
 void appendItem(std::vector<LibraryItem>& result, const Json& node, BrowseKind kind, const std::wstring& query) {
     auto name = node.at("name").string();
     if (name.empty()) name = node.at("title").string();
+    if (kind == BrowseKind::song && blankTitle(name)) name = filenameStem(node.at("path").string());
     if (kind == BrowseKind::genreAlbums) name = node.at("value").string();
     auto id = kind == BrowseKind::genreAlbums ? name : node.at("id").string();
     if (!usableId(id)) throw Error("The server returned a library entry without a usable ID.");
@@ -913,9 +923,10 @@ private:
             auto title = node.at("title").string();
             auto artist = node.at("artist").string();
             if (!usableId(id)) throw Error("The server returned a directory entry without a usable ID.");
-            if (!matches(title, query) && !matches(artist, query)) continue;
-            if (title.empty()) title = id;
             auto kind = node.at("isDir").boolean().value_or(false) ? BrowseKind::directory : BrowseKind::song;
+            if (kind == BrowseKind::song && blankTitle(title)) title = filenameStem(node.at("path").string());
+            if (title.empty()) title = id;
+            if (!matches(title, query) && !matches(artist, query)) continue;
             result.push_back({{kind, std::move(id), std::move(title)}, std::move(artist),
                               node.at("coverArt").string(), kind == BrowseKind::song ? 1 : -1,
                               node.at("duration").seconds(), mediaMetadata(node)});
