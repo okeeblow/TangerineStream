@@ -2,6 +2,7 @@
 #include "demo.hpp"
 #include "storage/migrations.hpp"
 #include "storage/store.hpp"
+#include "navidrome_checks.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cctype>
@@ -221,9 +222,10 @@ void rest(Catalog& db,const Request& request,Reply& reply) {
 }
 } // namespace
 
-void serve(const std::filesystem::path& file,const std::string& user,const std::string& password) {
+void serve(const std::filesystem::path& file,Loopback loopback,const std::string& user,const std::string& password,bool checkNative) {
     Catalog catalog(file);
     httplib::Server http;
+    http.set_address_family(loopback.ipv6?AF_INET6:AF_INET);
     std::mutex streamMutex;
     std::string lastStream;
     http.set_keep_alive_max_count(1);
@@ -270,7 +272,8 @@ void serve(const std::filesystem::path& file,const std::string& user,const std::
             lastStream=param(request,"id");
         }
     });
-    int port=http.bind_to_any_port("127.0.0.1");
+    if (checkNative) return checkNavidrome(http,loopback,user,password,token);
+    int port=http.bind_to_any_port(loopback.address());
     if (port<=0) throw Error("Could not bind a loopback port.");
     std::cout<<port<<std::endl;
     if (!http.listen_after_bind()) throw Error("The loopback listener failed.");
@@ -278,11 +281,9 @@ void serve(const std::filesystem::path& file,const std::string& user,const std::
 } // namespace demo
 
 // Exercise the same x86 catalog and stream adapters used by the WACUP plug-in.
-static void checkStream(const std::wstring& port,const std::string& user,const std::string& password) {
-    if (port.empty() || port.find_first_not_of(L"0123456789")!=port.npos || std::stoul(port)>65535)
-        throw demo::Error("Expected a loopback port.");
+static void checkStream(const std::string& origin,const std::string& user,const std::string& password) {
     tangerine::Server account;
-    account.url="http://127.0.0.1:"+tangerine::utf8(port);
+    account.url=origin;
     account.user=user;
     account.password=password;
     tangerine::HttpClient http;
@@ -345,13 +346,21 @@ int wmain(int argc,wchar_t** argv) {
             db.exec(("PRAGMA user_version="+std::to_string(future)).c_str());
             return 0;
         }
-        if (argc!=3) throw tangerine::Error("Expected serve|refresh <database> or check-stream <port>.");
+        demo::Loopback loopback{argc==4 && std::wstring_view(argv[3])==L"--ipv6"};
+        if (argc!=3 && !loopback.ipv6) throw tangerine::Error("Expected a command, a database or port, and optionally --ipv6.");
         std::string user,password;
         if (!std::getline(std::cin,user) || !std::getline(std::cin,password) || user.empty() || password.empty())
             throw tangerine::Error("Missing credentials on standard input.");
-        if (std::wstring_view(argv[1])==L"check-stream") checkStream(argv[2],user,password);
+        const std::wstring_view command(argv[1]);
+        if (command==L"check-stream") {
+            const std::wstring port(argv[2]);
+            if (port.empty() || port.find_first_not_of(L"0123456789")!=port.npos) throw demo::Error("Expected a loopback port.");
+            auto origin=loopback.origin(std::stoul(port));
+            checkStream(origin,user,password);
+        }
         else if (std::wstring_view(argv[1])==L"refresh") demo::exportLibrary(argv[2],user,password);
-        else if (std::wstring_view(argv[1])==L"serve") demo::serve(argv[2],user,password);
+        else if (std::wstring_view(argv[1])==L"serve" || std::wstring_view(argv[1])==L"check-navidrome")
+            demo::serve(argv[2],loopback,user,password,command==L"check-navidrome");
         else throw tangerine::Error("Unknown imposter-navidrome command.");
         return 0;
     } catch (const std::exception& error) {
