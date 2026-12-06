@@ -1,3 +1,13 @@
+Tangerine Stream 0.72 (December 5th, 2026):
+* Albums shows one cover per album and adds a track list when there's room for two rows of covers and a dozen songs
+* the Albums view menu can keep either layout or undo the last layout choice
+* list columns fit their first batch of results, including full dates in the Year column
+* extra columns appear as the library gets wider, with a switch in each table's column menu to keep the visible set
+* offscreen covers load ahead in the direction of scrolling on unmetered connections
+* retry missing covers while they're still on screen
+* Jump To Song gives song titles first dibs on search matches and can switch back to Jump To File for the playlist
+* added x86 functional tests for playback, Navidrome sync, library recovery, Jump To Song, and the Albums view
+
 Tangerine Stream 0.71 (December 5th, 2026):
 * added a Touch layout to the library's view options for usability in my Framework Laptop 12's Slate mode
 * better layouts in narrow Media Library windows
