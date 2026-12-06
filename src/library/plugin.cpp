@@ -60,6 +60,7 @@ constexpr UINT_PTR viewTimer = 1;
 constexpr UINT_PTR searchTimer = 2;
 constexpr UINT_PTR splitTimer = 4;
 constexpr UINT_PTR coverSettleTimer = 5;
+constexpr UINT_PTR coverRetryTimer = 6;
 constexpr UINT coverSettleMs = 100;
 constexpr UINT_PTR playerSubclass = 0x7151;
 using Clock = std::chrono::steady_clock;
@@ -1529,6 +1530,7 @@ public:
         KillTimer(hwnd, viewTimer);
         KillTimer(hwnd, searchTimer);
         KillTimer(hwnd, coverSettleTimer);
+        KillTimer(hwnd, coverRetryTimer);
         if (app) app->artwork.cancel(artGeneration);
         if (touchRowHeight) {
             for (int id : {IDC_TRACKS, IDC_RESULTS, IDC_FILTER_FIRST, IDC_FILTER_SECOND, IDC_FILTER_THIRD}) {
@@ -1692,7 +1694,12 @@ private:
     ArtworkLoader::Generation artGeneration = 0;
     std::vector<ImageSlot> slots;
     std::map<int, int> slotForRow;
-    std::map<int, std::pair<Id, std::string>> missingArt;
+    struct MissingCover {
+        std::pair<Id, std::string> cover;
+        Clock::time_point retryAt;
+        std::chrono::milliseconds delay{0};
+    };
+    std::map<int, MissingCover> missingArt;
     std::uint64_t artRead = 0;
     bool artworkUpdatePosted = false;
     TileRange visibleArt, nearbyArt;
@@ -2070,6 +2077,10 @@ void View::refreshInputLayout() {
 
 void View::refresh() {
     refreshInputLayout();
+    const auto now = Clock::now();
+    if (images) updateArtworkViewport(std::any_of(missingArt.begin(), missingArt.end(), [&](const auto& entry) {
+            return visibleArt.contains(entry.first) && now >= entry.second.retryAt;
+        }));
     auto request = location;
     request.kind = sourceKind();
     if (!loading && !projecting) {
@@ -2466,16 +2477,33 @@ void View::updateArtworkViewport(bool coversChanged) {
         nearby.first == nearbyArt.first && nearby.end == nearbyArt.end) return;
     visibleArt = visible;
     nearbyArt = nearby;
+    for (auto it = missingArt.begin(); it != missingArt.end();) {
+        if (!nearby.contains(it->first)) it = missingArt.erase(it);
+        else ++it;
+    }
     std::vector<int> rows;
     rows.reserve(nearby.count());
     const auto now = nowMs();
+    const auto retryTime = Clock::now();
+    auto nextRetry = Clock::time_point::max();
     auto add = [&](int row) {
-        if (missingArt.count(row)) return;
+        auto miss = missingArt.find(row);
+        if (miss != missingArt.end()) {
+            if (!visible.contains(row)) return;
+            if (retryTime < miss->second.retryAt) {
+                nextRetry = std::min(nextRetry, miss->second.retryAt);
+                return;
+            }
+        }
         auto existing = slotForRow.find(row);
         if (existing == slotForRow.end() ||
             (visible.contains(row) && metadataCheckDue(slots[existing->second - 1].nextCheckMs, now))) rows.push_back(row);
     };
     for (int row = visible.first; row < visible.end; ++row) add(row);
+    if (nextRetry != Clock::time_point::max()) {
+        const auto delay = std::chrono::ceil<std::chrono::milliseconds>(nextRetry - retryTime);
+        SetTimer(hwnd, coverRetryTimer, static_cast<UINT>(delay.count()), nullptr);
+    } else KillTimer(hwnd, coverRetryTimer);
     const auto visibleCount = rows.size();
     const int shift = std::clamp(predictedCoverOffset, nearby.first - visible.first, nearby.end - visible.end);
     const TileRange predicted{visible.first + shift, visible.end + shift};
@@ -2499,12 +2527,20 @@ void View::receiveArtwork() {
     const auto maxImages = static_cast<std::size_t>(std::max(imageBudget(), nearbyArt.count()));
     ArtworkLoader::CoverKeys changed;
     bool demandChanged = false;
+    auto recordMiss = [&](const Thumbnail& thumbnail) {
+        auto& miss = missingArt[thumbnail.row];
+        miss.cover = thumbnail.cover;
+        miss.delay = std::clamp(miss.delay * 2, std::chrono::milliseconds(500), std::chrono::milliseconds(120000));
+        const bool visible = visibleArt.contains(thumbnail.row);
+        miss.retryAt = visible ? Clock::now() + miss.delay : Clock::time_point{};
+        if (visible) demandChanged = true;
+    };
     for (const auto& thumbnail : app->artwork.take(artGeneration, &changed)) {
         if (!images || !nearbyArt.contains(thumbnail.row)) continue;
         if (thumbnail.cacheOnly && !fastCoverScroll && visibleArt.contains(thumbnail.row)) demandChanged = true;
         auto bitmap = thumbnailBitmap(tileSize, thumbnail.pixels);
         if (!bitmap) {
-            if (!thumbnail.cacheOnly && !slotForRow.count(thumbnail.row)) missingArt[thumbnail.row] = thumbnail.cover;
+            if (!thumbnail.cacheOnly && !slotForRow.count(thumbnail.row)) recordMiss(thumbnail);
             continue;
         }
         int index = -1;
@@ -2534,15 +2570,16 @@ void View::receiveArtwork() {
         DeleteObject(bitmap);
         if (index > 0) {
             slotForRow[thumbnail.row] = index;
-            if (visibleArt.contains(thumbnail.row)) ListView_RedrawItems(list, thumbnail.row, thumbnail.row);
+            missingArt.erase(thumbnail.row);
+            ListView_RedrawItems(list, thumbnail.row, thumbnail.row);
         } else if (existing == slotForRow.end()) {
-            missingArt[thumbnail.row] = thumbnail.cover;
+            recordMiss(thumbnail);
         }
     }
     if (!changed.empty()) {
         for (auto& slot : slots) if (changed.count(slot.cover)) slot.nextCheckMs = 0;
         for (auto it = missingArt.begin(); it != missingArt.end();) {
-            if (changed.count(it->second)) it = missingArt.erase(it);
+            if (changed.count(it->second.cover)) it = missingArt.erase(it);
             else ++it;
         }
     }
@@ -3858,6 +3895,7 @@ INT_PTR CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         case WM_TIMER:
             if (w == viewTimer) view->refresh();
             if (w == coverSettleTimer) view->settleCoverScroll();
+            if (w == coverRetryTimer) { KillTimer(hwnd, coverRetryTimer); view->updateArtworkViewport(true); }
             if (w == searchTimer) { KillTimer(hwnd, searchTimer); view->searchChanged(); }
             if (w == splitTimer) { KillTimer(hwnd, splitTimer); view->saveOptions(); }
             return TRUE;
