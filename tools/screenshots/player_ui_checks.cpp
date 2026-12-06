@@ -219,7 +219,7 @@ void seedAlbums(const fs::path& directory) {
     BrowsePage albums;
     for (const auto number : {1,2}) {
         const auto id=std::to_string(number);
-        LibraryItem album{{BrowseKind::albumTracks,id,number==1 ? "&TWICE" : "Album "+id,server},"Artist",{},number};
+        LibraryItem album{{BrowseKind::albumTracks,id,number==1 ? "&TWICE" : std::string(200,'W'),server},"Artist",{},number};
         albums.items.push_back(album);
         BrowsePage songs;
         for (int track=1; track<=number; ++track) {
@@ -282,8 +282,12 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     };
     select(0);
     HWND label=GetDlgItem(view,IDC_COLUMN_CAPTION+1);
-    RECT albumName{};
-    GetWindowRect(label,&albumName);
+    auto rect=[](HWND child) {RECT box{}; GetWindowRect(child,&box); return box;};
+    const auto heading=rect(ListView_GetHeader(tracks));
+    const auto albumName=rect(label), button=rect(picker);
+    require(caption(label)==L"&TWICE" && albumName.top==heading.top && button.top==heading.top &&
+            albumName.right<=button.left && button.bottom<=heading.bottom,
+            "The album name and column picker did not share the native header");
     auto textPixels=[&](UINT cueState) {
         SendMessageW(view,WM_CHANGEUISTATE,MAKEWPARAM(cueState,UISF_HIDEACCEL),0);
         const int width=albumName.right-albumName.left, height=albumName.bottom-albumName.top;
@@ -307,6 +311,7 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     require(first.count(L"Year") && first.at(L"Year")>=ListView_GetStringWidth(tracks,LR"(2026\\2026-12-01)"),
             "The initial Year column clipped a compound date");
     select(1);
+    require(rect(picker).bottom<=rect(ListView_GetHeader(tracks)).top,"Long album name overlapped the columns");
     require(headers()==first,"Changing albums refitted the existing track table");
     menuChoice=L"Automatically show and hide columns";
     SendMessageW(picker,BM_CLICK,0,0);
@@ -331,6 +336,8 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     require(!IsWindowVisible(tracks),"Automatic split ignored Touch row heights");
     resize(950,1600);
     require(IsWindowVisible(tracks),"Roomy Touch view did not show tracks");
+    select(0);
+    require(rect(picker).top==rect(ListView_GetHeader(tracks)).top,"Touch controls did not share a roomy header");
     RECT hit{};
     GetWindowRect(picker,&hit);
     require(hit.right-hit.left>=MulDiv(48,dpi,96) && hit.bottom-hit.top>=MulDiv(48,dpi,96),

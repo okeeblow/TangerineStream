@@ -723,7 +723,8 @@ function Set-LibraryViewport($name,$slot) {
             }
         }
     }
-    if ($browser) {
+    # This album's columns already fit its nine tracks. Preserve the header space for its title.
+    if ($browser -and $name -ne 'classic-modern-album-tracks') {
         foreach ($list in $ui.Windows($browser)) {
             if ($ui.Class($list) -ne 'SysListView32' -or ![CaptureWindows]::IsWindowVisible($list)) {continue}
             $columns=$ui.FitPopulatedColumns($list,@('Cache','Length','Tracks','Albums','Year','Disc','#'))
