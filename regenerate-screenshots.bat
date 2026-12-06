@@ -510,12 +510,17 @@ function Click-First($list) {
     if (!$ui.Send($list,0x1032,0,0)) { throw 'WACUP did not select the first row.' }
 }
 function Wait-Library([bool]$empty=$false) {
-    $form = Wait-For { Find-Form 1003 } 'Tangerine Stream library'
-    [void](Wait-For {
-        $status = $ui.ControlText($ui.Item($form,1013))
-        $status -and $status -notmatch 'Loading|Server offline|error|failed|Wrong credentials' -and ($empty -or $ui.Send($ui.Item($form,1006),0x1004,0,0) -gt 0)
-    } 'finished library page' 150)
-    return $form
+    return Wait-For {
+        # Saving a server can replace the entire browse dialog while its rows load.
+        $form = Find-Form 1003
+        if (!$form) {return}
+        $statusLabel = $ui.Item($form,1013)
+        $list = $ui.Item($form,1006)
+        if ($statusLabel -eq [IntPtr]::Zero -or $list -eq [IntPtr]::Zero) {return}
+        $status = $ui.ControlText($statusLabel)
+        if ($status -and $status -notmatch 'Loading|Server offline|error|failed|Wrong credentials' -and
+            ($empty -or $ui.Send($list,0x1004,0,0) -gt 0)) {return $form}
+    } 'finished library page' 150
 }
 function Get-Frames {
     foreach ($window in $ui.Windows([IntPtr]::Zero)) {
@@ -865,6 +870,7 @@ function Set-DemoQueue([int]$trackCount,[switch]$queueOnly) {
     if ($queueOnly) {return}
     Select-View 'Albums'
     $view=Wait-For {Find-Form 1003} 'album grid'
+    Command $view 1101 # These four gallery poses use the full pane for album covers.
     $list=$ui.Item($view,1006)
     if ($skin -eq 'WACUP Classic') {
         Command $view 1050
