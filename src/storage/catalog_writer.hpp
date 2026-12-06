@@ -7,6 +7,8 @@ struct sqlite3;
 
 namespace tangerine {
 
+void refreshAlbumNumbering(sqlite3* db, std::int64_t server, const std::string* album = nullptr);
+
 using AlbumVersions = std::map<std::string, std::string, std::less<>>;
 enum class CatalogUpdate { replaceList, replaceObjects, replaceAlbumSongs };
 

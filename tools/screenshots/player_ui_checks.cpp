@@ -239,7 +239,7 @@ void seedAlbums(const fs::path& directory) {
             song.album=album.target.title;
             song.albumId=id;
             song.duration=210;
-            song.trackNumber=track;
+            song.trackNumber=number==1 ? track : (track==1 ? 101 : 110);
             song.artist="The Orchestra with a Very Long Recording Credit";
             song.genre="Pop";
             // Only the other album tags disc 1. The open album has no disc tags.
@@ -376,6 +376,8 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     require(headers()==first,"Widening the album did not restore its measured columns");
     select(1);
     require(cellText(L"Year")==L"2026","The Year column kept an exact duplicate year");
+    require(cellText(L"Disc")==L"1" && cellText(L"Track")==L"1" && cellText(L"Track",1)==L"10",
+            "The native track table lost the tens digit of a track numbered from 101");
     require(rect(picker).bottom<=rect(ListView_GetHeader(tracks)).top,"Long album name overlapped the columns");
     require(headers()==first,"Changing albums refitted the existing track table");
     menuChoice=L"Automatically show and hide columns";

@@ -613,8 +613,8 @@ void App::sendTrackRecords(const std::vector<Track>& tracks, SelectionAction act
         record.artist = tag.artist.data();
         record.album = tag.album.data();
         record.length = t.duration;
-        record.track = t.trackNumber;
-        record.disc = t.discNumber;
+        record.track = t.playingTrack();
+        record.disc = t.playingDisc();
         record.year = t.year;
     }
     const int count = static_cast<int>(records.size());

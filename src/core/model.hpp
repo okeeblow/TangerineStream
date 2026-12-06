@@ -84,6 +84,9 @@ struct Track {
     MediaMetadata metadata{};
     // Empty for an original file. Source tags always describe the server's library.
     std::string cachedFormat{};
+    bool discInTrackNumber = false;
+    int playingDisc() const { return discInTrackNumber ? trackNumber / 100 : discNumber; }
+    int playingTrack() const { return discInTrackNumber ? trackNumber % 100 : trackNumber; }
 };
 
 // These values are also stored in the catalog database.
