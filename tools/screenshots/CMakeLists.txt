@@ -5,7 +5,7 @@ hunter_private_data(
     LOCATION httplib_source
 )
 add_executable(imposter-navidrome imposter-navidrome.cpp export.cpp album_views.cpp fixture.cpp recovery_checks.cpp navidrome_checks.cpp player_ui_checks.cpp)
-target_sources(imposter-navidrome PRIVATE metadata_checks.cpp ${PROJECT_SOURCE_DIR}/src/library/library_view.cpp)
+target_sources(imposter-navidrome PRIVATE metadata_checks.cpp smart_playlists.cpp ${PROJECT_SOURCE_DIR}/src/library/library_view.cpp)
 target_include_directories(imposter-navidrome PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_BINARY_DIR}/generated")
 target_include_directories(imposter-navidrome SYSTEM PRIVATE "${httplib_source}" "${sdk_directory}")
 set_property(SOURCE player_ui_checks.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/SDKs/Winamp-5.55/Wasabi")
