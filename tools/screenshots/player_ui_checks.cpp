@@ -12,6 +12,8 @@ namespace fs=std::filesystem;
 using namespace tangerine;
 constexpr int queryId=1206, playlistId=1122, jumpId=4918, modeId=4933, resultsId=0x7155;
 std::wstring profile, desktopName, menuChoice;
+std::map<std::wstring, bool> mutedChecks;
+bool editorChecksMatched = false;
 UINT_PTR nextNavigationId=40, albumsNavigationId=0, tracksNavigationId=0;
 int nativeQueries=0;
 bool jumpRequested=false;
@@ -39,6 +41,23 @@ UINT selectedMenuCommand(HMENU menu) {
     return 0;
 }
 
+bool menuCheckIsMuted(const MLSKINNEDPOPUP& popup, UINT id) {
+    const auto screen=GetDC(popup.hwnd);
+    const auto dc=CreateCompatibleDC(screen);
+    const auto bitmap=CreateCompatibleBitmap(screen,48,24);
+    const auto previous=SelectObject(dc,bitmap);
+    DRAWITEMSTRUCT item{};
+    item.CtlType=ODT_MENU; item.itemID=id; item.hwndItem=reinterpret_cast<HWND>(popup.hmenu);
+    item.hDC=dc; item.rcItem={0,0,48,24}; item.itemState=ODS_CHECKED;
+    FillRect(dc,&item.rcItem,GetSysColorBrush(COLOR_WINDOW));
+    const auto ink=GetSysColor(COLOR_WINDOWTEXT);
+    SetPixelV(dc,16,12,ink);
+    SendMessageW(popup.hwnd,WM_DRAWITEM,0,reinterpret_cast<LPARAM>(&item));
+    const bool muted=GetPixel(dc,16,12)!=ink;
+    SelectObject(dc,previous); DeleteObject(bitmap); DeleteDC(dc); ReleaseDC(popup.hwnd,screen);
+    return muted;
+}
+
 LRESULT CALLBACK hostProc(HWND window,UINT msg,WPARAM w,LPARAM l) {
     if (msg==WM_COMMAND && LOWORD(w)==40194) {
         jumpRequested=true;
@@ -63,7 +82,19 @@ LRESULT CALLBACK hostProc(HWND window,UINT msg,WPARAM w,LPARAM l) {
             return TRUE;
         }
         if (l==ML_IPC_TRACKSKINNEDPOPUPEX) {
-            return selectedMenuCommand(reinterpret_cast<MLSKINNEDPOPUP*>(w)->hmenu);
+            const auto& popup=*reinterpret_cast<MLSKINNEDPOPUP*>(w);
+            auto menu=popup.hmenu;
+            mutedChecks.clear();
+            for (int i=0;i<GetMenuItemCount(menu);++i) {
+                wchar_t text[128]{};
+                MENUITEMINFOW item{};
+                item.cbSize=sizeof(item);
+                item.fMask=MIIM_STATE|MIIM_CHECKMARKS;
+                if (GetMenuItemInfoW(menu,i,TRUE,&item) && (item.fState&MFS_CHECKED) &&
+                    GetMenuStringW(menu,i,text,128,MF_BYPOSITION))
+                    mutedChecks[text]=item.hbmpChecked && menuCheckIsMuted(popup,GetMenuItemID(menu,i));
+            }
+            return selectedMenuCommand(menu);
         }
         return 0;
     }
@@ -273,6 +304,35 @@ void seedAlbums(const fs::path& directory) {
     store.rememberPage(server,{BrowseKind::tracks,{},{}},true,0,allTracks);
 }
 
+void CALLBACK moveLengthFirst(HWND view, UINT, UINT_PTR timer, DWORD) {
+    KillTimer(view,timer);
+    HWND frame=GetActiveWindow();
+    verifyDesktop(GetWindowThreadProcessId(frame,nullptr));
+    HWND form=FindWindowExW(frame,nullptr,L"#32770",nullptr);
+    HWND list=GetDlgItem(form,IDC_COLUMNS);
+    std::map<std::wstring,int> states;
+    int length=-1, year=-1;
+    for (int row=0;row<ListView_GetItemCount(list);++row) {
+        wchar_t field[64]{};
+        ListView_GetItemText(list,row,0,field,64);
+        states[field]=ListView_GetItemState(list,row,LVIS_STATEIMAGEMASK)>>12;
+        if (std::wstring_view(field)==L"Length") length=row;
+        if (std::wstring_view(field)==L"Year") year=row;
+    }
+    editorChecksMatched=states[L"Artist"]>2 && states[L"Format"]==2 && states[L"BPM"]==1 && states[L"Length"]>2;
+    if (year>=0) {
+        ListView_SetItemState(list,year,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+        SendMessageW(list,WM_KEYDOWN,VK_SPACE,1);
+        editorChecksMatched &= ListView_GetCheckState(list,year)==0;
+    }
+    if (length>=0) {
+        ListView_SetItemState(list,length,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+        for (int i=0;i<length;++i) SendMessageW(form,WM_COMMAND,IDC_MOVE_UP,0);
+        editorChecksMatched &= (ListView_GetItemState(list,0,LVIS_STATEIMAGEMASK)>>12)>2;
+    }
+    SendMessageW(frame,WM_COMMAND,IDOK,0);
+}
+
 void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     HWND view=reinterpret_cast<HWND>(plugin->MessageProc(ML_MSG_TREE_ONCREATEVIEW,albumsNavigationId,
                                                          reinterpret_cast<INT_PTR>(library),0));
@@ -391,12 +451,13 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     select(1);
     menuChoice=L"Automatically show and hide columns";
     SendMessageW(picker,BM_CLICK,0,0);
+    require(mutedChecks.at(L"Artist") && !mutedChecks.at(menuChoice),"The popup did not distinguish automatically visible fields");
     select(0);
     require(headers()==second,"A new album changed manually fixed columns");
     resize(260,1600);
     require(headers().size()==second.size(),"The column menu did not freeze visible fields");
     SendMessageW(header,WM_CONTEXTMENU,reinterpret_cast<WPARAM>(header),MAKELPARAM(-1,-1));
-    require(headers().size()<second.size(),"Automatic columns did not respond to a narrow window");
+    require(!mutedChecks.at(L"Artist") && headers().size()<second.size(),"Manual checkmarks or restored automatic sizing failed");
     resize(1050,1600);
     require(headers()==first,"Resuming automatic columns did not measure the current album");
     menu(L"Album covers");
@@ -480,8 +541,27 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     menuChoice=L"Name";
     SendDlgItemMessageW(view,IDC_SORT_MENU,BM_CLICK,0,0);
     pumpUntil("BPM remained automatic after leaving the tempo sort",[&] {return !headers().count(L"BPM");});
+    require(SetTimer(view,45,100,moveLengthFirst)!=0,"Could not schedule the column editor check");
+    SendMessageW(view,WM_COMMAND,IDC_EDIT_COLUMNS,0);
+    require(editorChecksMatched,"The editor did not preserve automatic, explicit, and unchecked states while reordering");
+    DestroyWindow(view);
+    view=reinterpret_cast<HWND>(plugin->MessageProc(ML_MSG_TREE_ONCREATEVIEW,tracksNavigationId,
+                                                    reinterpret_cast<INT_PTR>(library),0));
+    tracks=GetDlgItem(view,IDC_TRACKS);
+    picker=GetDlgItem(view,IDC_CHOOSE_COLUMNS);
+    resize(245,760);
+    pumpUntil("Reopened Tracks did not load",[&] {return ListView_GetItemCount(tracks)==153;});
+    wchar_t firstHeading[64]{};
+    LVCOLUMNW column{};
+    column.mask=LVCF_TEXT; column.pszText=firstHeading; column.cchTextMax=64;
+    ListView_GetColumn(tracks,0,&column);
+    require(std::wstring_view(firstHeading)==L"Length" && !headers().count(L"Album") && headers().count(L"Format"),
+            "Reopening the pane lost its automatic admission priority or pinned format");
+    resize(1600,760);
+    require(!headers().count(L"Year"),"The editor did not save the automatic column unchecked with Space");
     menuChoice=L"BPM";
     SendMessageW(picker,BM_CLICK,0,0);
+    require(mutedChecks.at(L"Length") && !mutedChecks.at(L"Format"),"The popup lost automatic or explicit checkmarks");
     require(headers().count(L"BPM"),"The column picker did not show BPM");
     auto search=[&](const wchar_t* query) {
         SetDlgItemTextW(view,IDC_QUERY,query);

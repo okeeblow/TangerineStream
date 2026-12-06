@@ -16,6 +16,8 @@ struct ReportColumns {
     using Cell = std::function<std::wstring(int, std::string_view)>;
     std::vector<std::string> visible;
     void rowsChanged();
+    std::vector<std::string> defaultVisible(const Columns& fields, const ReportContext& context) const;
+    std::vector<std::string> defaultPriority(const Columns& fields, const ReportContext& context) const;
     void fit(HWND list, const Columns& fields, const std::vector<std::string>& configured, const ColumnPolicy& policy,
              int rowCount, const ReportContext& context, const Cell& cell);
 
@@ -26,7 +28,14 @@ struct ReportColumns {
         bool albumSequence = false;
     };
     void measure(HWND list, const Columns& fields, int rowCount, const ReportContext& context, const Cell& cell);
-    Order columnOrder(const ReportContext& context) const;
+    Order columnOrder(const ReportContext& context, bool allFields = false) const;
+    struct Layout {
+        std::vector<std::string> keys;
+        std::map<std::string, int> widths;
+    };
+    Layout layout(const Columns& fields, const std::vector<std::string>& configured, const ColumnPolicy& policy,
+                  const ReportContext& context) const;
+    int viewportWidth = 0;
     UINT dpi = 0;
     HFONT font = nullptr;
     bool measured = false;

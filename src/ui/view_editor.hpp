@@ -11,5 +11,6 @@ bool editLibraryView(ViewEditorHost host, HWND owner, BrowseKind kind, bool supp
                      ViewOptions& options, int& coverSize);
 bool editLibraryColumns(ViewEditorHost host, HWND owner, const std::wstring& caption,
                         const Columns& fields, const std::vector<std::string>& defaults,
-                        std::vector<std::string>& selected);
+                        std::vector<std::string>& selected, ColumnPolicy* automatic = nullptr,
+                        const std::vector<std::string>& defaultVisible = {});
 }

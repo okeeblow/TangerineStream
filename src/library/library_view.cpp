@@ -200,7 +200,8 @@ ViewOptions readViewOptions(BrowseKind kind, const SortTags& values, bool textCa
     auto policy = [&](const std::string& pane, const Columns& available, bool custom) {
         const auto setting = get("autoColumns." + pane);
         o.columnPolicies[pane] = {setting.empty() ? !custom : setting == "1",
-            decode(get("pinColumns." + pane), available), decode(get("hideColumns." + pane), available)};
+            decode(get("pinColumns." + pane), available), decode(get("hideColumns." + pane), available),
+            decode(get("columnPriority." + pane), available)};
     };
     policy("tracks", trackFields, values.count("customTrackColumns") || o.trackColumns != defaultTrackColumns(kind, o.mode));
     policy("items", viewFields(itemKind), o.itemColumns != defaultColumns(itemKind));
@@ -225,6 +226,7 @@ SortTags writeViewOptions(BrowseKind kind, const ViewOptions& o) {
         tags["autoColumns." + pane] = policy.automatic ? "1" : "0";
         if (!policy.hidden.empty()) tags["hideColumns." + pane] = encode(policy.hidden);
         if (!policy.pinned.empty()) tags["pinColumns." + pane] = encode(policy.pinned);
+        if (!policy.priority.empty()) tags["columnPriority." + pane] = encode(policy.priority);
     }
     return tags;
 }
