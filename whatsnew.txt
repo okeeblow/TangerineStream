@@ -8,7 +8,7 @@ Tangerine Stream 0.72 (December 5th, 2026):
 * Jump To Song gives song titles first dibs on search matches and can switch back to Jump To File for the playlist
 * added x86 functional tests for playback, Navidrome sync, library recovery, Jump To Song, and the Albums view
 
-Tangerine Stream 0.71 (December 5th, 2026):
+Tangerine Stream 0.71 (December 4th, 2026):
 * added a Touch layout to the library's view options for usability in my Framework Laptop 12's Slate mode
 * better layouts in narrow Media Library windows
 * Artists and Album Artists show a collage of up to four album covers when there's no artist photo
