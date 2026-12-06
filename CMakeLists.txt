@@ -11,7 +11,7 @@ HunterGate(
     SHA1 6498c5d0dec25d7fffb2b0574ebaf265179b894d
     LOCAL
 )
-project(ml_tangerinestream VERSION 0.70 LANGUAGES C CXX RC)
+project(ml_tangerinestream VERSION 0.71 LANGUAGES C CXX RC)
 set(TANGERINE_PRODUCT_NAME "Tangerine Stream")
 # Use decimal fields in VERSIONINFO. Each extra six after .66 is one revision.
 string(SUBSTRING "${PROJECT_VERSION_MINOR}" 0 2 release_minor)

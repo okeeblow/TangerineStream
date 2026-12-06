@@ -1,3 +1,8 @@
+Tangerine Stream 0.71 (December 5th, 2026):
+* added a Touch layout to the library's view options for usability in my Framework Laptop 12's Slate mode
+* better layouts in narrow Media Library windows
+* Artists and Album Artists show a collage of up to four album covers when there's no artist photo
+
 Tangerine Stream 0.70 (December 2nd, 2026):
 * hit J in the library to search your servers in Jump To Song, even for songs you haven't put in the playlist yet
 * Jump To Song puts exact song titles first and keeps the album matches further down
