@@ -8,6 +8,7 @@
 #include <cmath>
 #include <map>
 #include <mutex>
+#include <sstream>
 
 namespace demo {
 namespace {
@@ -139,8 +140,24 @@ public:
     }
     std::string object(const std::string& kind,const std::string& id) {
         auto found=fixture_.objects.find({kind,id});
-        if (found==fixture_.objects.end()) return "{}";
-        return kind=="playlist" ? playlistHeader(found->second) : found->second.data;
+        if (found!=fixture_.objects.end())
+            return kind=="playlist" ? playlistHeader(found->second) : found->second.data;
+        // The demo's unphotographed songs still have playable IDs in lists and playlists.
+        constexpr std::string_view prefix="padding-";
+        const auto separator=id.rfind('-');
+        if (kind!="song" || id.compare(0,prefix.size(),prefix)!=0 || separator<prefix.size()) return "{}";
+        const auto name=id.substr(prefix.size(),separator-prefix.size());
+        const auto collection=fixture_.collections.find(name);
+        if (collection==fixture_.collections.end()) return "{}";
+        const auto& rows=collection->second;
+        if (name!="song" && (rows.members.empty() || rows.members.front().first!="song")) return "{}";
+        int slot=0;
+        const auto end=id.data()+id.size();
+        const auto parsed=std::from_chars(id.data()+separator+1,end,slot);
+        if (parsed.ec!=std::errc{} || parsed.ptr!=end || slot<0 || slot>=rows.total ||
+            (slot>=rows.leadingBlanks && static_cast<size_t>(slot-rows.leadingBlanks)<rows.members.size())) return "{}";
+        const auto page=list(name,slot,1);
+        return page.substr(1,page.size()-2);
     }
     bool setPlaylistPublic(const std::string& id,bool visible) {
         if (!fixture_.objects.count({"playlist",id})) return false;
@@ -234,9 +251,75 @@ std::string playlistPage(Catalog& catalog,SmartPlaylists& smart,int start,int co
     return page+existing.substr(1);
 }
 
-void rest(Catalog& db,SmartPlaylists& smart,const Request& request,Reply& reply) {
+struct Jukebox {
+    std::mutex mutex;
+    std::atomic_bool allowed{true};
+    std::vector<std::string> entries;
+    int current = -1;
+    bool playing = false;
+    double gain = 1;
+
+    void control(Catalog& db, const Request& request, Reply& reply) {
+        auto fail = [&](const char* reason) {
+            subsonic(reply, "\"error\":{\"code\":50,\"message\":" + jsonString(reason) + "}", false);
+        };
+        std::lock_guard lock(mutex);
+        if (!allowed) return fail("Jukebox is unavailable for this account");
+        const auto action = param(request, "action");
+        if (action == "add") {
+            // cpp-httplib coalesces identical parameters. A jukebox can queue the same ID twice.
+            const auto query = request.target.find('?');
+            std::istringstream fields(request.method == "POST" ? request.body :
+                query == std::string::npos ? std::string{} : request.target.substr(query + 1));
+            std::vector<std::string> added;
+            for (std::string field; std::getline(fields, field, '&');) {
+                if (field.rfind("id=", 0) != 0) continue;
+                auto entry = db.object("song", httplib::detail::decode_url(field.substr(3), true));
+                if (entry == "{}") return fail("Unknown song ID");
+                added.push_back(std::move(entry));
+            }
+            entries.insert(entries.end(), added.begin(), added.end());
+            if (current < 0 && !entries.empty()) current = 0;
+        } else if (action == "skip" || action == "remove") {
+            const int row = index(request, "index", -1);
+            if (row < 0 || static_cast<size_t>(row) >= entries.size()) return fail("Invalid queue index");
+            if (action == "skip") current = row;
+            else {
+                entries.erase(entries.begin() + row);
+                if (current == row) { current = -1; playing = false; }
+                else if (current > row) --current;
+            }
+        } else if (action == "start") playing = current >= 0;
+        else if (action == "stop") playing = false;
+        else if (action == "setGain") {
+            const auto input = param(request, "gain");
+            double level = 0;
+            const auto end = input.data() + input.size();
+            const auto result = std::from_chars(input.data(), end, level);
+            if (result.ec != std::errc{} || result.ptr != end || !(level >= 0 && level <= 1))
+                return fail("Invalid jukebox gain");
+            gain = level;
+        } else if (action != "get" && action != "status") return fail("Unknown jukebox action");
+        std::string data = "{\"currentIndex\":" + std::to_string(current) + ",\"gain\":" +
+            tangerine::decimalText(gain) + ",\"position\":0,\"playing\":" + (playing ? "true" : "false");
+        if (action == "get" && !entries.empty()) {
+            data += ",\"entry\":[";
+            for (size_t i = 0; i < entries.size(); ++i) {
+                if (i) data += ',';
+                data += entries[i];
+            }
+            data += ']';
+        }
+        subsonic(reply, property(action == "get" ? "jukeboxPlaylist" : "jukeboxStatus", data + "}"));
+    }
+};
+
+void rest(Catalog& db,SmartPlaylists& smart,Jukebox& jukebox,const Request& request,Reply& reply) {
     std::string route=request.matches[1];
     auto id=param(request,"id");
+    if (route=="getUser" && param(request,"username")==param(request,"u"))
+        return subsonic(reply,property("user",std::string("{\"jukeboxRole\":")+(jukebox.allowed?"true}":"false}")));
+    if (route=="jukeboxControl") return jukebox.control(db,request,reply);
     if (route=="updatePlaylist") {
         const auto visible=param(request,"public");
         if ((visible!="true" && visible!="false") || !db.setPlaylistPublic(param(request,"playlistId"),visible=="true"))
@@ -315,6 +398,7 @@ void rest(Catalog& db,SmartPlaylists& smart,const Request& request,Reply& reply)
 void serve(const std::filesystem::path& file,Loopback loopback,const std::string& user,const std::string& password,bool checkNative,bool libraryExample) {
     Catalog catalog(file,libraryExample);
     SmartPlaylists smart(catalog.music());
+    Jukebox jukebox;
     httplib::Server http;
     http.set_address_family(loopback.ipv6?AF_INET6:AF_INET);
     std::mutex streamMutex;
@@ -377,17 +461,19 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
         }
         reply.set_header("x-total-count",std::to_string(total)); json(reply,page);
     });
-    http.Get(R"(/rest/([A-Za-z0-9]+)\.view)",[&](const Request& request,Reply& reply) {
+    auto authenticatedRest=[&](const Request& request,Reply& reply) {
         auto salt=param(request,"s");
         if (param(request,"u")!=user || salt.empty() || param(request,"t")!=tangerine::md5(password+salt))
             return subsonic(reply,"\"error\":{\"code\":40,\"message\":\"Wrong credentials\"}",false);
-        rest(catalog,smart,request,reply);
+        rest(catalog,smart,jukebox,request,reply);
         if (request.matches[1]=="stream" && reply.status!=404) {
             std::lock_guard lock(streamMutex);
             lastStream=param(request,"id");
         }
-    });
-    if (checkNative) return checkNavidrome(http,loopback,user,password,token);
+    };
+    http.Get(R"(/rest/([A-Za-z0-9]+)\.view)",authenticatedRest);
+    http.Post(R"(/rest/(jukeboxControl)\.view)",authenticatedRest);
+    if (checkNative) return checkNavidrome(http,loopback,user,password,token,jukebox.allowed,catalog.music().playback);
     int port=http.bind_to_any_port(loopback.address());
     if (port<=0) throw Error("Could not bind a loopback port.");
     std::cout<<port<<std::endl;

@@ -11,6 +11,7 @@
 #include "library/report_columns.hpp"
 #include "library/filename_columns.hpp"
 #include "library/backup_dialog.hpp"
+#include "library/jukebox_dialog.hpp"
 #include "library/smart_playlist_dialog.hpp"
 #include "ui/view_editor.hpp"
 #include "ui/dialog_form.hpp"
@@ -377,6 +378,7 @@ public:
     Playback playback;
     ArtworkLoader artwork;
     HostMetadataServices hostMetadata;
+    JukeboxController jukebox;
     HWND activeView = nullptr;
     HWND settingsForm = nullptr;
     Id selectedServer = 0;
@@ -1451,6 +1453,10 @@ bool serverContextMenu(UINT_PTR treeId, HWND owner, POINT position) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return false;
     AppendMenuW(menu, MF_STRING, IDC_SERVER_SETTINGS, L"Server &Settings...");
+    const auto accounts = app->store.servers();
+    const auto account = std::find_if(accounts.begin(), accounts.end(), [server](const Server& s) { return s.id == server; });
+    if (account != accounts.end() && account->isNavidrome())
+        AppendMenuW(menu, app->store.networkAvailable(server) ? MF_STRING : MF_GRAYED, IDC_JUKEBOX, L"&Jukebox...");
     MLSKINNEDPOPUP popup{};
     popup.cbSize = sizeof(popup);
     popup.hmenu = menu;
@@ -1462,6 +1468,8 @@ bool serverContextMenu(UINT_PTR treeId, HWND owner, POINT position) {
     const UINT chosen = hostLibrary.popup(popup);
     DestroyMenu(menu);
     if (chosen == IDC_SERVER_SETTINGS && app) configure(owner, server);
+    if (chosen == IDC_JUKEBOX && app && account != accounts.end())
+        app->jukebox.open(owner, plugin.hDllInstance, hostLibrary, app->store, app->http, *account);
     return true;
 }
 
@@ -3212,6 +3220,10 @@ void View::popup(int button) {
         auto option = [&](int id, const wchar_t* label, bool checked = false) {
             AppendMenuW(menu, MF_STRING | (checked ? MF_CHECKED : 0), id, label);
         };
+        if (sources.size() == 1 && selected() && selected()->isNavidrome()) {
+            AppendMenuW(menu, app->store.networkAvailable(currentServer) ? MF_STRING : MF_GRAYED, IDC_JUKEBOX, L"&Jukebox...");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        }
         if (location.kind == BrowseKind::playlists && !playlistAccounts().empty()) {
             const bool online = !app->store.offlineMode();
             AppendMenuW(menu, online ? MF_STRING : MF_GRAYED, IDC_NEW_SMART_PLAYLIST, L"New smart playlist...");
@@ -3393,6 +3405,21 @@ void View::command(int id, int notification) {
     }
     switch (id) {
     case directionCommand: chooseOrder(order, !descending); break;
+    case IDC_JUKEBOX: {
+        if (sources.size() != 1 || !selected() || !selected()->isNavidrome() || !app->store.networkAvailable(currentServer)) break;
+        JukeboxSelection items;
+        if (showTracks() || groupedAlbums() || (hasPreview() && previewFocus)) {
+            for (const auto& track : selection()) {
+                if (track.server != currentServer) return;
+                items.songs.push_back(track.id);
+            }
+        } else {
+            items.collections = selectedTargets();
+            for (const auto& target : items.collections) if (target.server != currentServer) return;
+        }
+        app->jukebox.open(hwnd, plugin.hDllInstance, hostLibrary, app->store, app->http, *selected(), std::move(items));
+        break;
+    }
     case IDC_PLAYLIST_PRIVATE: case IDC_MAKE_PLAYLIST_PUBLIC: {
         const auto* item = selectedPlaylist();
         if (!item || selectedPlaylist(true) || app->playlistVisibilitySave.valid() ||
@@ -4854,7 +4881,7 @@ int init() {
         closingInput = false;
         hostPlayer.attach(plugin.hwndWinampParent);
         hostLibrary.attach(plugin.hwndLibraryParent, plugin.hwndWinampParent, hostPlayer.unicode(), plugin.hDllInstance, onBranchClick);
-        INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_LISTVIEW_CLASSES};
+        INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES};
         if (!InitCommonControlsEx(&controls)) throw Error("Windows could not initialize Media Library controls.");
         const auto settings = settingsDirectory(plugin.hwndWinampParent);
         if (settings.empty()) throw Error("The player did not provide its profile directory.");

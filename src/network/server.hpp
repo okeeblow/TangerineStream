@@ -46,6 +46,13 @@ struct LibraryStatus {
     bool scanning = false;
     std::string scan;
 };
+struct JukeboxQueue {
+    std::vector<Track> entries;
+    int currentIndex = -1;
+    bool playing = false;
+    int volumePercent = 0;
+    int positionSeconds = 0;
+};
 struct AlbumIndexPage {
     std::vector<std::pair<std::string, std::string>> albums; // ID and scanner import timestamp, newest first.
     int total = -1;
@@ -99,6 +106,13 @@ public:
     virtual MusicLibraries musicLibraries() = 0;
     virtual std::vector<std::string> libraryAlbumIds(const std::string& library, int offset) = 0;
     virtual void ping() = 0;
+    virtual bool hasJukeboxRole() = 0;
+    virtual JukeboxQueue jukeboxQueue() = 0;
+    virtual void addToJukebox(const std::vector<std::string>& ids) = 0;
+    virtual void playJukebox(bool play) = 0;
+    virtual void skipJukebox(int index) = 0;
+    virtual void removeFromJukebox(int index) = 0;
+    virtual void setJukeboxVolume(int percent) = 0;
     virtual std::string querySoftwareType() = 0;
     virtual LibraryStatus libraryStatus(const std::string& previousScan) = 0;
     virtual std::optional<AlbumIndexPage> albumIndex(int) { return {}; }
