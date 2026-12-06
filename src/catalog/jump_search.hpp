@@ -21,7 +21,7 @@ class JumpSearch {
 public:
     JumpSearch(std::filesystem::path database, HWND dialog, UINT ready);
     ~JumpSearch();
-    void request(std::wstring text, Id server);
+    void request(std::wstring text, Id server, std::string library = {}, bool refreshIndex = false);
     bool take(std::vector<JumpMatch>& matches, std::wstring& error);
 private:
     void run();
@@ -35,6 +35,8 @@ private:
     unsigned completed_ = 0;
     std::wstring query_, error_;
     Id server_ = 0;
+    std::string library_;
+    bool refreshIndex_ = true;
     std::vector<JumpMatch> matches_;
     std::thread worker_;
 };

@@ -253,6 +253,7 @@ MediaMetadata mediaMetadata(const Json& node) {
         if (*stars > 0 && *stars <= 5) metadata.ratingFraction = *stars / 5.0;
         break;
     }
+    field("libraryId", {"libraryId"});
     field("playCount", {"playCount"});
     field("albumCount", {"albumCount"});
     field("channels", {"channelCount", "channels"});
@@ -447,6 +448,33 @@ void appendItem(std::vector<LibraryItem>& result, const Json& node, BrowseKind k
     if (!usableId(id)) throw Error("The server returned a library entry without a usable ID.");
     if (name.empty()) name = id;
     auto metadata = mediaMetadata(node);
+    if (kind == BrowseKind::albumTracks) {
+        auto saveValues = [&](const char* tag, const std::set<std::string>& values) {
+            if (values.empty()) return;
+            std::string array;
+            for (const auto& value : values) {
+                if (!array.empty()) array += ',';
+                array += jsonString(value);
+            }
+            metadata.tags[tag] = "[" + array + "]";
+        };
+        std::set<std::string> performers, albumArtists, genres;
+        auto collect = [](std::set<std::string>& out, const Json& entries, const char* field) {
+            for (Json entry : entries.array()) {
+                auto value = entry.at(field).string();
+                if (!value.empty()) out.insert(std::move(value));
+            }
+        };
+        collect(albumArtists, node.at("artists"), "id"); // OpenSubsonic AlbumID3 artists are album artists.
+        const auto participants = node.at("participants");
+        collect(albumArtists, participants.at("albumartist"), "id");
+        auto roles = participants.value.get_object();
+        if (!roles.error()) for (auto role : roles.value_unsafe()) collect(performers, Json(role.value), "id");
+        collect(genres, node.at("genres"), "name");
+        saveValues("participantIds", performers);
+        saveValues("albumArtistIds", albumArtists);
+        saveValues("genreNames", genres);
+    }
     auto credit = metadata.tags.find("artist");
     auto artist = credit == metadata.tags.end() ? std::string{} : credit->second;
     if (!matches(name, query) && !matches(artist, query)) return;
@@ -566,6 +594,25 @@ class Subsonic : public ServerApi {
 public:
     Subsonic(HttpClient& http, Server server, const HttpClient::SoftwareObserver& observer)
         : http_(http), server_(std::move(server)), softwareObserver_(observer) {}
+    MusicLibraries musicLibraries() override {
+        MusicLibraries libraries;
+        for (const auto& item : browse({BrowseKind::folders, {}, {}}, {}, 0).items) {
+            if (!libraries.emplace(item.target.id, item.target.title).second)
+                throw Error("The server returned a duplicate music library.");
+        }
+        return libraries;
+    }
+    std::vector<std::string> libraryAlbumIds(const std::string& library, int offset) override {
+        auto response = api("getAlbumList2", {{"type", "alphabeticalByName"}, {"musicFolderId", library},
+            {"size", std::to_string(pageSize)}, {"offset", std::to_string(offset)}});
+        std::vector<std::string> ids;
+        for (Json album : response.requiredObject("albumList2").at("album").entries()) {
+            auto id = album.at("id").string();
+            if (!usableId(id)) throw Error("The server returned an album without an ID.");
+            ids.push_back(std::move(id));
+        }
+        return ids;
+    }
     void ping() override { api("ping"); }
     void setPlaylistPublic(const std::string& id, bool visible) override {
         if (!usableId(id)) throw Error("Select a playlist to change its visibility.");
@@ -679,10 +726,11 @@ public:
             for (Json folder : folders.entries()) {
                 // Some servers encode the library ID as a JSON number.
                 auto number = folder.at("id").number();
-                auto id = number && *number >= 0 && *number <= INT_MAX
+                auto id = number && *number >= 0 && *number <= INT_MAX && *number == static_cast<int>(*number)
                     ? std::to_string(static_cast<int>(*number)) : folder.at("id").string();
                 auto name = folder.at("name").string();
                 if (!usableId(id)) throw Error("The server returned a folder without a usable ID.");
+                if (name.empty()) name = id;
                 if (matches(name, filter))
                     result.items.push_back({{BrowseKind::folderIndex, std::move(id), std::move(name)}, {}, {}});
             }

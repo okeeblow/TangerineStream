@@ -1,3 +1,8 @@
+Tangerine Stream 0.81 (December 6th, 2026):
+* separate tree branches for multiple Navidrome libraries
+* single-library searches in the Media Library and Jump To Song
+* hide inaccessible libraries but keep the index for 3.33 days
+
 Tangerine Stream 0.80 (December 6th, 2026):
 * Navidrome smart playlist editor
 * .nsp import

@@ -249,7 +249,10 @@ void rest(Catalog& db,SmartPlaylists& smart,const Request& request,Reply& reply)
         subsonic(reply,property("playlist",header+","+property("entry",db.list("playlist/"+id,0,INT_MAX))+"}"));
     }
     else if (route=="getSong") subsonic(reply,property("song",db.object("song",id)));
-    else if (route=="getMusicFolders") group("musicFolders","musicFolder",db.list("folder",0,INT_MAX));
+    else if (route=="getMusicFolders") {
+        auto folders=db.list("folder",0,INT_MAX);
+        group("musicFolders","musicFolder",folders=="[]" ? R"([{"id":1,"name":"Music"}])" : folders);
+    }
     else if (route=="getIndexes") group("indexes","index","[{\"artist\":"+db.list("folder/"+param(request,"musicFolderId"),0,INT_MAX)+"}]");
     else if (route=="getGenres") group("genres","genre",db.list("genre",0,INT_MAX));
     else if (route=="getPlaylists") {

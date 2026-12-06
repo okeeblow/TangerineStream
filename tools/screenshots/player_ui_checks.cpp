@@ -178,13 +178,22 @@ void seedJump(const fs::path& directory) {
         song.server=account.id;
         song.id="song-"+account.user;
         song.title="Test song "+account.user;
+        song.albumId="main";
         BrowsePage page;
         page.tracks.push_back(song);
         song.id="guest-"+account.user;
+        song.albumId="live";
         song.title=account.user=="0" ? "Night (feat. Guest Singer)" : "Live set";
         song.artist=account.user=="0" ? "Earth, Wind & Fire" : "AC/DC feat. Guest Singer";
         page.tracks.push_back(song);
         store.rememberPage(song.server,{BrowseKind::tracks,{},{}},true,0,page);
+        if (account.user=="0") {
+            store.rememberServerSoftware(store.server(account.id),"navidrome");
+            const auto profile=store.server(account.id);
+            store.updateLibraries(profile,{{"1","Studio"},{"2","Live & rare"}});
+            store.indexLibrary(profile,"1",{"main"});
+            store.indexLibrary(profile,"2",{"live"});
+        }
     }
 }
 void checkJump(HWND player,HWND library,HINSTANCE module) {
@@ -241,6 +250,15 @@ void checkJump(HWND player,HWND library,HINSTANCE module) {
     choose(L"First server");
     pumpUntil("Server scope did not narrow results",[&] {return matches(1);});
     require(resultTitle(0)==L"Test song 0","Search returned a track from the other server");
+    choose(L"    \u2022  Live && rare");
+    SetWindowTextW(edit,L"Guest Singer");
+    pumpUntil("Library scope did not select its recording",[&] {
+        return matches(1) && resultTitle(0)==L"Earth, Wind & Fire - Night (feat. Guest Singer)";
+    });
+    SetWindowTextW(edit,L"Test song");
+    pumpUntil("Jump to Song included a track outside the library",[&] {
+        return matches(0) && ListView_GetColumn(results(),0,&column) && std::wstring(heading)==L"0 matching tracks";
+    });
     pressJ(library);
     pumpUntil("Library J did not restore all servers",[&] {return matches(2);});
     choose(L"Current playlist");

@@ -85,8 +85,9 @@ struct Job {
 
 class AccountSync {
 public:
-    AccountSync(Store& store, HttpClient& http, Server profile)
-        : store_(store), http_(http), profile_(std::move(profile)), api_(http.connect(profile_)) {
+    AccountSync(Store& store, HttpClient& http, Server profile, std::function<void()> librariesChanged)
+        : store_(store), http_(http), profile_(std::move(profile)), api_(http.connect(profile_)),
+          librariesChanged_(std::move(librariesChanged)) {
         stopped_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!stopped_) throw Error("Could not create the library synchronization event.");
         try {
@@ -126,6 +127,7 @@ public:
         std::lock_guard lock(mutex_);
         const Key key{location.kind, location.id};
         auto state = states_[key];
+        if (location.kind == Kind::folders && !accessError_.empty()) state.error = accessError_;
         if (location.kind == Kind::tracks || location.kind == Kind::albums) {
             const auto& library = states_[{Kind::albums, {}}];
             state.pending |= library.pending;
@@ -143,6 +145,11 @@ private:
     HttpClient& http_;
     Server profile_;
     std::unique_ptr<ServerApi> api_;
+    std::function<void()> librariesChanged_;
+    std::atomic_bool accessDirty_{true};
+    Clock::time_point nextAccessCheck_{};
+    bool reconcileAccess_ = false;
+    std::string accessError_;
     HANDLE stopped_ = nullptr;
     std::mutex mutex_;
     std::condition_variable ready_;
@@ -185,7 +192,12 @@ private:
     void onEvent(const ResourceChanges& changes) {
         Key active;
         { std::lock_guard lock(mutex_); active = active_; }
+        if (changes.count("user") || changes.count("library")) {
+            accessDirty_ = true;
+            enqueue({{Kind::folders, {}}, false, false, {}}, true);
+        }
         if (changes.empty() || changes.count("*") || changes.count("library")) {
+            accessDirty_ = true;
             const bool wildcard = !changes.empty();
             for (auto kind : roots) if (kind != Kind::tracks)
                 enqueue({{kind, {}}, wildcard, kind == Kind::albums, {}});
@@ -341,6 +353,10 @@ private:
         const bool incremental = delta.versioned && albumCheck.checkedMs && trackCheck.checkedMs &&
             (!known.empty() || writer.libraryEmpty(profile_.id));
         if (!incremental) {
+            if (!delta.versioned && profile_.isNavidrome()) {
+                auto active = store_.librariesToFilter(profile_.id);
+                if (!active.empty()) readLibraryMembership(active);
+            }
             AlbumVersions versions;
             if (delta.versioned) {
                 versions = std::move(known);
@@ -368,8 +384,54 @@ private:
         if (changed.first) notify(Kind::albums);
         if (changed.second) notify(Kind::tracks);
     }
+    void readLibraryMembership(const std::vector<std::string>& libraries) {
+        for (const auto& library : libraries) {
+            std::set<std::string> albums;
+            for (int offset = 0; ; offset += pageSize) {
+                checkRunning();
+                auto page = api_->libraryAlbumIds(library, offset);
+                for (auto& id : page)
+                    if (!albums.insert(std::move(id)).second) throw CatalogMismatch("Repeated album in music library.");
+                if (page.size() < pageSize) break;
+                if (offset > INT_MAX - 2 * pageSize) throw Error("The music library exceeds the supported size.");
+            }
+            checkRunning();
+            store_.indexLibrary(profile_, library, albums);
+        }
+    }
+    void checkLibraryAccess() {
+        const auto accessible = api_->musicLibraries();
+        store_.expireLibraries(nowMs());
+        checkRunning();
+        if (store_.updateLibraries(profile_, accessible)) {
+            reconcileAccess_ = true;
+            for (auto kind : roots) {
+                notify(kind);
+                if (kind != Kind::tracks) enqueue({{kind, {}}, true, false, {}});
+            }
+            if (librariesChanged_) librariesChanged_();
+        }
+        auto pending = store_.librariesToFilter(profile_.id, true);
+        if (!pending.empty()) {
+            readLibraryMembership(pending);
+            for (auto kind : roots) notify(kind);
+            if (librariesChanged_) librariesChanged_();
+        }
+        nextAccessCheck_ = Clock::now() + 1min;
+    }
     void work(CatalogWriter& writer, const Job& job) {
         checkRunning();
+        if (profile_.isNavidrome() && (accessDirty_.exchange(false) || Clock::now() >= nextAccessCheck_)) {
+            std::string error;
+            try { checkLibraryAccess(); }
+            catch (const std::exception& e) {
+                // A proxy may allow the native catalog while getMusicFolders is unavailable.
+                nextAccessCheck_ = Clock::now() + 30s;
+                error = e.what();
+            }
+            std::lock_guard lock(mutex_);
+            accessError_ = std::move(error);
+        }
         const bool newProbe = reconnect_.exchange(false) || nextProbe_ == Clock::time_point{} ||
             (job.probe && (job.force || Clock::now() >= nextProbe_));
         if (newProbe) {
@@ -389,7 +451,7 @@ private:
             return;
         }
         if (kind == Kind::albums || kind == Kind::tracks) {
-            try { library(writer, job.force); }
+            try { library(writer, job.force || reconcileAccess_, reconcileAccess_); reconcileAccess_ = false; }
             catch (const CatalogMismatch&) {
                 probe(writer);
                 try { library(writer, true, true); }
@@ -436,6 +498,12 @@ private:
                             it = retries.erase(it);
                         } else { next = std::min(next, it->second.second); ++it; }
                     }
+                    auto nextAccess = profile_.isNavidrome() ? nextAccessCheck_ : Clock::time_point::max();
+                    if (nextAccess <= Clock::now()) {
+                        queue_.push_back({{Kind::folders, {}}, false, false, {}});
+                        nextAccessCheck_ = Clock::now() + 1min;
+                        accessDirty_ = true;
+                    }
                     if (checkWithoutPush <= Clock::now()) {
                         checkWithoutPush = Clock::now() + 30min;
                         if (!receivingEvents_) {
@@ -445,7 +513,7 @@ private:
                         }
                     }
                     if (queue_.empty()) {
-                        ready_.wait_until(lock, std::min(next, checkWithoutPush));
+                        ready_.wait_until(lock, std::min({next, checkWithoutPush, nextAccess}));
                     }
                 }
                 if (stopping_) return;
@@ -480,6 +548,7 @@ private:
 struct CatalogSync::Impl {
     Store& store;
     HttpClient& http;
+    std::function<void()> librariesChanged;
     std::mutex mutex;
     std::condition_variable ready;
     bool stopping = false, configured = true;
@@ -488,7 +557,8 @@ struct CatalogSync::Impl {
     std::map<Id, std::set<std::string>> savedPlaylists;
     std::thread manager;
 
-    Impl(Store& store, HttpClient& http) : store(store), http(http), manager([this] { manage(); }) {}
+    Impl(Store& store, HttpClient& http, std::function<void()> changed)
+        : store(store), http(http), librariesChanged(std::move(changed)), manager([this] { manage(); }) {}
     ~Impl() {
         { std::lock_guard lock(mutex); stopping = true; }
         ready.notify_one();
@@ -525,7 +595,7 @@ struct CatalogSync::Impl {
             lock.lock();
             for (auto& [id, profile] : profiles) if (!accounts.count(id) && !configured && !stopping) {
                 try {
-                    auto a = std::make_shared<AccountSync>(store, http, profile);
+                    auto a = std::make_shared<AccountSync>(store, http, profile, librariesChanged);
                     accounts.emplace(id, a);
                     auto view = wanted.find(id);
                     if (view != wanted.end()) a->request(view->second, false);
@@ -539,7 +609,8 @@ struct CatalogSync::Impl {
     }
 };
 
-CatalogSync::CatalogSync(Store& store, HttpClient& http) : impl_(std::make_unique<Impl>(store, http)) {}
+CatalogSync::CatalogSync(Store& store, HttpClient& http, std::function<void()> librariesChanged)
+    : impl_(std::make_unique<Impl>(store, http, std::move(librariesChanged))) {}
 CatalogSync::~CatalogSync() = default;
 void CatalogSync::configure() {
     { std::lock_guard lock(impl_->mutex); impl_->configured = true; }

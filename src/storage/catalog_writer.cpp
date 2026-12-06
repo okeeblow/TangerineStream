@@ -175,12 +175,27 @@ bool CatalogWriter::writeList(const Server& profile, const BrowseLocation& locat
             .bind(server).bind(playlistTracks).bind(server).bind(kind).run();
     }
 
+    if (profile.isNavidrome()) {
+        // Native album and song updates include the library even when only one object changed.
+        Statement(db_, "INSERT OR REPLACE INTO library_albums(server,album_id,library_id)"
+            " SELECT ?,i.album,l.library_id FROM (SELECT album_id AS album,sort_tags FROM incoming_tracks"
+            " UNION ALL SELECT id,sort_tags FROM incoming_entries WHERE kind=13) i"
+            " JOIN server_libraries l ON l.server=? AND l.lost_at_ms=0"
+            " AND l.library_id=CAST(json_extract(nullif(i.sort_tags,''),'$.libraryId') AS TEXT) WHERE i.album<>''")
+            .bind(server).bind(server).run();
+    }
     // Remove membership before updating tracks. A track may have moved between albums.
     std::string prune = "DELETE FROM catalog WHERE server=? AND parent_kind=? AND parent_id=? ";
     if (mode == CatalogUpdate::replaceAlbumSongs)
         prune += "AND track_key IN (SELECT key FROM tracks WHERE server=? AND album_id IN affected_ids) ";
     if (mode == CatalogUpdate::replaceObjects) prune += "AND id IN affected_ids ";
     prune += "AND NOT EXISTS (SELECT 1 FROM incoming_entries i WHERE (i.kind,i.id,i.slot)=(catalog.kind,catalog.id,catalog.slot))";
+    if (profile.isNavidrome()) {
+        prune += " AND NOT EXISTS (SELECT 1 FROM library_albums a JOIN server_libraries l USING(server,library_id)"
+            " WHERE a.server=catalog.server AND l.lost_at_ms<>0 AND a.album_id=CASE"
+            " WHEN catalog.kind=13 THEN catalog.id WHEN catalog.kind=15 THEN"
+            " (SELECT album_id FROM tracks WHERE key=catalog.track_key) END)";
+    }
     Statement removed(db_, prune.c_str());
     removed.bind(server).bind(kind).bind(location.id);
     if (mode == CatalogUpdate::replaceAlbumSongs) removed.bind(server);
@@ -191,11 +206,11 @@ bool CatalogWriter::writeList(const Server& profile, const BrowseLocation& locat
     Statement(db_, "UPDATE incoming_tracks AS i SET (suffix,mime)=(SELECT suffix,mime FROM tracks t"
         " WHERE t.server=? AND t.remote_id=i.remote_id) WHERE remote_id IN (SELECT remote_id FROM tracks"
         " WHERE server=? AND bytes>0 AND cached_format='')").bind(server).bind(server).run();
-    static const auto mergeTracks = std::string("INSERT INTO tracks(server,remote_id,") + metadata +
-        ") SELECT ?,remote_id," + metadata + " FROM incoming_tracks i WHERE ? OR NOT EXISTS"
+    static const auto mergeTracks = std::string("INSERT INTO tracks(key,server,remote_id,") + metadata +
+        ") SELECT (SELECT key FROM next_track_key)+row_number() OVER ()-1, changed.* FROM (SELECT ?,remote_id," + metadata + " FROM incoming_tracks i WHERE ? OR NOT EXISTS"
         " (SELECT 1 FROM catalog c WHERE c.server=? AND c.parent_kind=? AND c.parent_id='' AND c.kind=?"
         " AND c.id=i.remote_id AND c.slot=0) EXCEPT SELECT server,remote_id," + metadata +
-        " FROM tracks WHERE server=? AND remote_id IN (SELECT remote_id FROM incoming_tracks)"
+        " FROM tracks WHERE server=? AND remote_id IN (SELECT remote_id FROM incoming_tracks)) changed WHERE 1"
         " ON CONFLICT(server,remote_id) DO UPDATE SET (" + metadata + ")=(excluded.title,excluded.artist,"
         "excluded.album,excluded.suffix,excluded.mime,excluded.duration_seconds,excluded.cover_id,excluded.album_id,"
         "excluded.artist_id,excluded.album_artist_id,excluded.album_artist,excluded.genre,excluded.disc_number,"

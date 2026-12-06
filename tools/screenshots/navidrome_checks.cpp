@@ -4,6 +4,7 @@
 #include "catalog/browse_sort.hpp"
 #include "catalog/collection.hpp"
 #include "catalog/sync.hpp"
+#include "catalog/collection.hpp"
 #include "storage/store.hpp"
 #include <chrono>
 #include <condition_variable>
@@ -62,6 +63,42 @@ struct EventsFixture {
     std::string brokenId, wrongId, eventType="text/event-stream";
     int eventStatus=200, songStatus=200;
     bool expired=false, stopping=false, overlay=true;
+    bool multiLibrary=false, foldersFail=false;
+    MusicLibraries grants{{"1","Music & records"},{"2","Concert recordings"}};
+    Handler libraryRequest(const httplib::Request& request, httplib::Response& reply) {
+        auto envelope=[&](const std::string& data) {
+            reply.set_content("{\"subsonic-response\":{\"status\":\"ok\","+data+"}}","application/json");
+        };
+        const auto& path=request.path;
+        const auto folder=request.get_param_value("musicFolderId");
+        const auto album=request.get_param_value("album_id");
+        const auto id=request.get_param_value("id");
+        std::string rows;
+        for (const auto& [key,name]:grants) {
+            if ((!folder.empty() && key!=folder) || (!album.empty() && key!=album)) continue;
+            std::string object;
+            if (path=="/rest/getMusicFolders.view")
+                object="{\"id\":"+key+",\"name\":"+jsonString(name)+"}";
+            else if (path=="/api/song" || path=="/rest/getPlaylist.view")
+                object="{\"id\":\"t"+key+"\",\"title\":\"Recording "+key+"\",\"albumId\":"+jsonString(key)+
+                    ",\"album\":\"Record\",\"artistId\":\"shared\",\"artist\":\"Artist\",\"libraryId\":"+key+"}";
+            else if (path=="/api/album" || path=="/rest/getAlbumList2.view") {
+                if (!id.empty() && id!=key) continue;
+                object="{\"id\":"+jsonString(key)+",\"name\":\"Record\",\"songCount\":1,\"libraryId\":"+key+
+                    ",\"importedAt\":\"2026-01-02T00:00:00Z\"}";
+            } else return Handler::Unhandled;
+            if (!rows.empty()) rows+=",";
+            rows+=object;
+        }
+        if (path=="/rest/getMusicFolders.view") {
+            if (foldersFail) reply.status=503;
+            else envelope("\"musicFolders\":{\"musicFolder\":["+rows+"]}");
+        } else if (path=="/rest/getAlbumList2.view") envelope("\"albumList2\":{\"album\":["+rows+"]}");
+        else if (path=="/rest/getPlaylist.view") envelope("\"playlist\":{\"entry\":["+rows+"]}");
+        else if (path=="/api/song" || path=="/api/album") reply.set_content("["+rows+"]","application/json");
+        else return Handler::Unhandled;
+        return Handler::Handled;
+    }
     void send(std::string frame) {
         std::lock_guard lock(mutex);
         frames.push_back(std::move(frame));
@@ -76,6 +113,10 @@ struct EventsFixture {
         std::lock_guard lock(mutex);
         if (!overlay) return Handler::Unhandled;
         const auto& path=request.path;
+        if (multiLibrary && path.rfind("/rest/",0)==0) {
+            auto handled=libraryRequest(request,reply);
+            if (handled==Handler::Handled) return handled;
+        }
         if (path=="/auth/login") ++calls["login"];
         if (path=="/rest/search3.view") ++calls["subsonic search"];
         const auto id=request.get_param_value("id");
@@ -93,18 +134,19 @@ struct EventsFixture {
             reply.status=401;
             return Handler::Handled;
         }
+        if (multiLibrary && (path=="/api/album" || path=="/api/song")) return libraryRequest(request,reply);
         if (path=="/api/events") {
-            ++calls["events"];
+            const auto generation=++calls["events"];
             reply.status=eventStatus;
             if (eventStatus!=200) return Handler::Handled;
             if (eventType!="text/event-stream") reply.set_content("wrong type",eventType);
-            else reply.set_chunked_content_provider(eventType,[this](size_t offset,httplib::DataSink& sink) {
+            else reply.set_chunked_content_provider(eventType,[this,generation](size_t offset,httplib::DataSink& sink) {
                 std::string frame;
                 if (!offset) frame="event: serverStart\r\ndata: {}\r\n\r\n";
                 else {
                     std::unique_lock lock(mutex);
                     wake.wait_for(lock,200ms,[&] {return stopping || !frames.empty();});
-                    if (stopping) {sink.done();return true;}
+                    if (stopping || calls["events"]!=generation) {sink.done();return true;}
                     if (frames.empty()) frame=": heartbeat\n\n";
                     else {frame=std::move(frames.front());frames.pop_front();}
                 }
@@ -359,6 +401,88 @@ void checkCatalog(EventsFixture& fixture,Store& store,HttpClient& http,Id id) {
     std::cout<<"PASS Navidrome smart playlist reopen, direct queue, offline order, and empty results"<<std::endl;
 }
 
+void checkLibraries(EventsFixture& fixture,HttpClient& http,Server account) {
+    const auto profile=std::filesystem::temp_directory_path()/("MusicLibraries-"+randomHex());
+    const BrowseLocation second{BrowseKind::tracks,{},{},0,"2"};
+    Id key=0;
+    {
+        std::lock_guard lock(fixture.mutex);
+        fixture.multiLibrary=true;
+        fixture.frames.clear();
+    }
+    {
+        Store store(profile);
+        account.id=0;
+        std::vector<Server> accounts{account};
+        store.saveProfiles(accounts,128,false);
+        account=store.server(accounts.front().id);
+        store.rememberServerSoftware(account,"navidrome");
+        account=store.server(account.id);
+        CatalogSync sync(store,http);
+        auto first=second;
+        first.library="1";
+        until("both libraries indexed",[&] {
+            return store.servers().front().libraries.size()==2 && store.browseList(account.id,tracks,{}).tracks.size()==2;
+        });
+        auto rows=store.browseList(account.id,second,{}).tracks;
+        require(rows.size()==1 && rows[0].id=="t2","Track scope crossed library boundaries");
+        key=rows[0].key;
+        auto albums=first;
+        albums.kind=BrowseKind::albums;
+        auto records=store.browseList(account.id,albums,{}).items;
+        require(records.size()==1 && records[0].target.id=="1","Same-titled albums crossed library boundaries");
+        BrowseLocation list{BrowseKind::playlistTracks,"playlist",{},account.id,"2"};
+        auto queue=resolveCollectionTracks(store,http,list,OfflineTracks::all);
+        require(queue.size()==1 && queue[0].key==key,"Mixed-library playlist lost its scope during collection playback");
+        auto accessEvent=[&]{fixture.send("event: refreshResource\ndata: {\"user\":[\"listener\"]}\n\n");};
+        {
+            std::lock_guard lock(fixture.mutex);
+            fixture.foldersFail=true;
+        }
+        accessEvent();
+        until("a failed permissions request",[&]{return !sync.state(account.id,{BrowseKind::folders,{},{}}).error.empty();});
+        require(store.track(key).key==key && store.servers().front().libraries.size()==2,
+                "Connection failure revoked access");
+        {
+            std::lock_guard lock(fixture.mutex);
+            fixture.foldersFail=false;
+            fixture.grants.erase("2");
+            fixture.grants["1"]="Main collection";
+        }
+        accessEvent();
+        until("library removal and rename",[&] {return store.servers().front().libraries==MusicLibraries{{"1","Main collection"}};});
+        require(!store.track(key).key && store.browseList(account.id,second,{}).tracks.empty() &&
+                store.browseList(account.id,tracks,{}).tracks.size()==1,"Revoked tracks are still playable or searchable");
+        store.expireLibraries(nowMs()+metadataRecheckInterval.count()-60000);
+        {
+            std::lock_guard lock(fixture.mutex);
+            fixture.grants["2"]="Concert recordings";
+        }
+        accessEvent();
+        until("reinstated library with its original track key",[&]{return store.track(key).key==key;});
+        {
+            std::lock_guard lock(fixture.mutex);
+            fixture.grants.clear();
+        }
+        accessEvent();
+        until("revocation of all libraries",[&]{return store.servers().front().libraries.empty();});
+        require(store.browseList(account.id,tracks,{}).tracks.empty(),"An empty grant list exposed cached songs");
+    }
+    {
+        Store reopened(profile);
+        require(!reopened.track(key).key,"Restart exposed a revoked track");
+        reopened.expireLibraries(nowMs()+metadataRecheckInterval.count()+1);
+        Database db(reopened.databasePath(),SQLITE_OPEN_READONLY);
+        require(!Query(db,"SELECT 1 FROM tracks WHERE key=?").bind(key).next() &&
+                !Query(db,"SELECT 1 FROM server_libraries").next(),"Expired library rows survived cleanup");
+    }
+    {
+        std::lock_guard lock(fixture.mutex);
+        fixture.multiLibrary=false;
+    }
+    std::cout<<"PASS Navidrome library scope, failed discovery, permission changes, cached reinstatement, and expiry"<<std::endl;
+}
+
 void checkFailures(EventsFixture& fixture,Store& store,HttpClient& http,Server account) {
     auto api=http.connect(account);
     auto stop=CreateEventW(nullptr,TRUE,FALSE,nullptr);
@@ -479,6 +603,7 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
         checkDiscOrder(http,account);
         checkMusicTags(http,account);
         checkCatalog(fixture,store,http,account.id);
+        checkLibraries(fixture,http,account);
         checkFailures(fixture,store,http,account);
         {std::lock_guard lock(fixture.mutex);fixture.overlay=false;}
         checkPlaylistEditor(http,account);
