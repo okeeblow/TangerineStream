@@ -367,7 +367,7 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     wchar_t shortDate[128]{};
     require(SystemTimeToTzSpecificLocalTime(nullptr,&utc,&local) &&
             GetDateFormatW(LOCALE_USER_DEFAULT,DATE_SHORTDATE,&local,nullptr,shortDate,128) &&
-            cellText(L"Date added")==shortDate,"Date added did not use the local Windows short date");
+            cellText(L"Date Added")==shortDate,"Date Added did not use the local Windows short date");
     resize(240,1600);
     const auto narrowAlbum=headers();
     require(narrowAlbum.count(L"Title") && narrowAlbum.count(L"Artist") && !narrowAlbum.count(L"Format") &&
@@ -426,7 +426,7 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
             require(previous.count(field.first),"Shrinking introduced a lower-priority column");
         if (current.count(L"Format"))
             require(current.count(L"Genre") && current.count(L"Year"),"Format outlasted genre or year");
-        if (current.count(L"Date added")) require(current.count(L"Format"),"Date added outlasted format");
+        if (current.count(L"Date Added")) require(current.count(L"Format"),"Date Added outlasted format");
         if (current.count(L"Year")) require(current.count(L"Disc"),"Year outlasted a server's tagged disc");
         if (current.count(L"Year") || current.count(L"Genre"))
             require(current.count(L"Album") && current.count(L"Artist"),"Track metadata displaced identifying credits");
