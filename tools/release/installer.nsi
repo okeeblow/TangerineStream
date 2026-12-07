@@ -63,7 +63,7 @@ Function AddFolder
 FunctionEnd
 
 Function PlayersPage
-    !insertmacro MUI_HEADER_TEXT "Choose players" "Close each player you want to update, then check its box."
+    !insertmacro MUI_HEADER_TEXT "Choose players" "Check the players you want to update."
     nsDialogs::Create 1018
     Pop $0
     ${If} $0 == error
@@ -90,6 +90,10 @@ Function PlayersLeave
     System::Call 'player_picker::SavePlayerSelection() i .r0'
     ${If} $0 == 0
         MessageBox MB_ICONINFORMATION "Select at least one player. Use Add folder to find a portable installation."
+        Abort
+    ${EndIf}
+    System::Call 'player_picker::PlayersReady(p $HWNDPARENT) i .r0'
+    ${If} $0 == 0
         Abort
     ${EndIf}
 FunctionEnd

@@ -10,6 +10,8 @@
 #include <filesystem>
 #include <string>
 #include <vector>
+#include "running_players.hpp"
+#include "payload_names.hpp"
 
 namespace {
 namespace fs = std::filesystem;
@@ -366,6 +368,27 @@ extern "C" __declspec(dllexport) int WINAPI SavePlayerSelection() {
         if (player.checked) ++count;
     }
     return count;
+}
+
+extern "C" __declspec(dllexport) BOOL WINAPI PlayersReady(HWND owner) {
+    std::vector<PlayerUpdate> targets;
+    for (const auto& p : players) {
+        if (!p.checked || p.host == Host::wacup64) continue;
+        PlayerUpdate update{label(p.host), p.folder, {}, {}};
+        if (p.host == Host::winamp3 || p.host == Host::wasabi) {
+            update.executable_names.push_back(p.host == Host::winamp3 ? L"winamp3.exe" : L"wasabi.exe");
+            auto components = p.folder / L"Wacs";
+            if (p.host == Host::wasabi) components /= L"tangerine.stream";
+            update.destination_files.push_back(components / component_name);
+        } else {
+            update.executable_names.push_back(L"winamp.exe");
+            if (p.host == Host::wacup32) update.executable_names.push_back(L"wacup.exe");
+            for (auto name : plugin_names) update.destination_files.push_back(p.folder / L"Plugins" / name);
+        }
+        update.destination_files.push_back(p.folder / L"Tangerine Stream README.txt");
+        targets.push_back(std::move(update));
+    }
+    return players_ready_to_update(owner, targets);
 }
 
 // Return stable strings to NSIS while the DLL is loaded. Recheck the player

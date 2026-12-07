@@ -15,9 +15,9 @@ ROOT = Path(__file__).resolve().parents[2]
 INSTALL = {
     "zip": "Close 32-bit WACUP, Winamp 2.9x, or Winamp PE. Copy all the DLLs "
            "from this ZIP into the player's Plugins folder, then start the player.",
-    "installer": "Close the players you want to update. Run the Tangerine Stream "
-                 "installer, select your players, and click Install. Use Add folder "
-                 "to include a portable installation.",
+    "installer": "Run the Tangerine Stream installer, select your players, and click "
+                 "Install. Use Add folder to include a portable installation. "
+                 "If a selected player is running, Setup waits for it to close.",
 }
 
 

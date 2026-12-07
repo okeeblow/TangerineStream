@@ -101,7 +101,7 @@ function(add_wacup_plugin target)
         target_sources(${target} PRIVATE "$<$<CONFIG:Debug>:${CMAKE_CURRENT_SOURCE_DIR}/src/core/debug_heap.cpp>")
     endif()
     add_dependencies(wacup_plugins ${target})
-    set_property(GLOBAL APPEND PROPERTY tangerine_release_plugins "$<TARGET_FILE:${target}>")
+    set_property(GLOBAL APPEND PROPERTY tangerine_release_plugins ${target})
     if(plugin_destination)
         install(CODE "
             include([[${CMAKE_CURRENT_SOURCE_DIR}/cmake/WacupInstall.cmake]])
