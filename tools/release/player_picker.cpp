@@ -179,7 +179,6 @@ PCWSTR label(Host host) {
 
 void insert_row(int i) {
     const auto& player = players[i];
-    bool checked = player.checked;
     LVITEMW item{};
     item.mask = LVIF_TEXT;
     item.iItem = i;
@@ -187,7 +186,7 @@ void insert_row(int i) {
     ListView_InsertItem(list, &item);
     auto folder = player.folder.empty() ? L"Unavailable" : player.folder.c_str();
     ListView_SetItemText(list, i, 1, const_cast<PWSTR>(folder));
-    ListView_SetCheckState(list, i, checked);
+    ListView_SetCheckState(list, i, player.checked);
 }
 
 HRESULT CALLBACK wacup_link(HWND dialog, UINT message, WPARAM, LPARAM, LONG_PTR) {
@@ -230,8 +229,6 @@ LRESULT CALLBACK page_proc(HWND page, UINT message, WPARAM wp, LPARAM lp, UINT_P
     auto header = reinterpret_cast<NMHDR*>(lp);
     if (header->hwndFrom != list) return DefSubclassProc(page, message, wp, lp);
     auto change = reinterpret_cast<NMLISTVIEW*>(lp);
-    if (header->code == LVN_ITEMCHANGED && change->iItem >= 0 && (change->uChanged & LVIF_STATE))
-        players[change->iItem].checked = (change->uNewState & LVIS_STATEIMAGEMASK) == INDEXTOSTATEIMAGEMASK(2);
     if (header->code == LVN_ITEMCHANGING && change->iItem >= 0 &&
         players[change->iItem].host == Host::wacup64 && (change->uChanged & LVIF_STATE) &&
         ((change->uNewState & LVIS_SELECTED) || (change->uNewState & LVIS_STATEIMAGEMASK) > INDEXTOSTATEIMAGEMASK(1)))
@@ -310,8 +307,14 @@ extern "C" __declspec(dllexport) int WINAPI AddPlayer(PCWSTR folder) {
     return 1;
 }
 
-extern "C" __declspec(dllexport) int WINAPI SelectedCount() {
-    return std::count_if(players.begin(), players.end(), [](const Player& p){ return p.checked; });
+extern "C" __declspec(dllexport) int WINAPI SavePlayerSelection() {
+    int count = 0;
+    for (size_t i = 0; i < players.size(); ++i) {
+        auto& player = players[i];
+        player.checked = player.host != Host::wacup64 && ListView_GetCheckState(list, i) == TRUE;
+        if (player.checked) ++count;
+    }
+    return count;
 }
 
 // Return stable strings to NSIS while the DLL is loaded. Recheck the player
