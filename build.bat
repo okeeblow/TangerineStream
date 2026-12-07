@@ -30,12 +30,14 @@ if /i "%~1"=="msys2" (
     set "ts_target=screenshot-host"
 ) else if /i "%~1"=="--wasabi" (
     set "ts_target=tangerinestream_wac"
+) else if /i "%~1"=="--release-payload" (
+    set "ts_target=release_payload"
 ) else if /i "%~1"=="--winamp3" (
     set "ts_target=tangerinestream_wac"
 ) else if /i "%~1"=="--no-pause" (
     set "ts_no_pause=1"
 ) else (
-    echo Usage: %~nx0 [msys2^|vs] [x86^|x64] [--debug] [--install^|--wasabi^|--winamp3] [--screenshots^|--screenshot-host] [--no-pause]
+    echo Usage: %~nx0 [msys2^|vs] [x86^|x64] [--debug] [--install^|--wasabi^|--winamp3^|--release-payload] [--screenshots^|--screenshot-host] [--no-pause]
     goto finish
 )
 shift

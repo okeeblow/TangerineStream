@@ -101,6 +101,7 @@ function(add_wacup_plugin target)
         target_sources(${target} PRIVATE "$<$<CONFIG:Debug>:${CMAKE_CURRENT_SOURCE_DIR}/src/core/debug_heap.cpp>")
     endif()
     add_dependencies(wacup_plugins ${target})
+    set_property(GLOBAL APPEND PROPERTY tangerine_release_plugins "$<TARGET_FILE:${target}>")
     if(plugin_destination)
         install(CODE "
             include([[${CMAKE_CURRENT_SOURCE_DIR}/cmake/WacupInstall.cmake]])
@@ -166,6 +167,7 @@ target_link_libraries(ml_tangerinestream PRIVATE
 
 if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
     add_subdirectory(src/host/wasabi EXCLUDE_FROM_ALL)
+    add_subdirectory(tools/release EXCLUDE_FROM_ALL)
 endif()
 
 if(TANGERINE_SCREENSHOTS)
