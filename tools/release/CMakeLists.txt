@@ -8,7 +8,7 @@ if(MINGW)
 elseif(MSVC)
     set_property(TARGET player_picker PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     target_link_options(player_picker PRIVATE /EXPORT:BindPlayers=_BindPlayers@4 /EXPORT:AddPlayer=_AddPlayer@4
-        /EXPORT:SelectedCount=_SelectedCount@0 /EXPORT:NextFolder=_NextFolder@8)
+        /EXPORT:SavePlayerSelection=_SavePlayerSelection@0 /EXPORT:NextFolder=_NextFolder@8)
 endif()
 
 add_custom_target(release_payload DEPENDS wacup_plugins tangerinestream_wac player_picker)

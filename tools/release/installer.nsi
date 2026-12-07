@@ -87,11 +87,17 @@ Function PlayersPage
     ${NSD_CreateLink} 0 125u 100% 12u "Get 32-bit WACUP from the WACUP home page"
     Pop $0
     ${NSD_OnClick} $0 WacupHome
+    GetFunctionAddress $0 PlayersBack
+    nsDialogs::OnBack $0
     nsDialogs::Show
 FunctionEnd
 
+Function PlayersBack
+    System::Call 'player_picker::SavePlayerSelection() i'
+FunctionEnd
+
 Function PlayersLeave
-    System::Call 'player_picker::SelectedCount() i .r0'
+    System::Call 'player_picker::SavePlayerSelection() i .r0'
     ${If} $0 == 0
         MessageBox MB_ICONINFORMATION "Select at least one player. Use Add folder to find a portable installation."
         Abort
