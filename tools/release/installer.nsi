@@ -62,11 +62,6 @@ Function AddFolder
     done:
 FunctionEnd
 
-Function WacupHome
-    Pop $0
-    ExecShell "open" "https://getwacup.com/"
-FunctionEnd
-
 Function PlayersPage
     !insertmacro MUI_HEADER_TEXT "Choose players" "Close each player you want to update, then check its box."
     nsDialogs::Create 1018
@@ -76,17 +71,12 @@ Function PlayersPage
     ${EndIf}
     ; LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS. Checkboxes select
     ; independent installation targets, while a single row has keyboard focus.
-    nsDialogs::CreateControl "SysListView32" "${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}|0x000D" ${WS_EX_CLIENTEDGE} 0 0 100% 88u ""
+    nsDialogs::CreateControl "SysListView32" "${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}|0x000D" ${WS_EX_CLIENTEDGE} 0 0 100% -20u ""
     Pop $playerList
     System::Call 'player_picker::BindPlayers(p $playerList)'
-    ${NSD_CreateButton} 0 92u 62u 15u "Add &folder..."
+    ${NSD_CreateButton} 0 -15u 62u 15u "Add &folder..."
     Pop $0
     ${NSD_OnClick} $0 AddFolder
-    ${NSD_CreateLabel} 0 112u 100% 12u "WACUP 64-bit cannot load third-party plug-ins."
-    Pop $0
-    ${NSD_CreateLink} 0 125u 100% 12u "Get 32-bit WACUP from the WACUP home page"
-    Pop $0
-    ${NSD_OnClick} $0 WacupHome
     GetFunctionAddress $0 PlayersBack
     nsDialogs::OnBack $0
     nsDialogs::Show

@@ -209,16 +209,63 @@ void explain(HWND window) {
     TaskDialogIndirect(&dialog, nullptr, nullptr, nullptr);
 }
 
-LRESULT CALLBACK list_proc(HWND view, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
-    if (message == WM_NCDESTROY) RemoveWindowSubclass(view, list_proc, id);
-    if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) {
-        LVHITTESTINFO hit{};
-        hit.pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        int row = ListView_SubItemHitTest(view, &hit);
-        if (row >= 0 && players[row].host == Host::wacup64) {
+bool unavailable_at(HWND view, LPARAM position) {
+    LVHITTESTINFO hit{};
+    hit.pt = {GET_X_LPARAM(position), GET_Y_LPARAM(position)};
+    int row = ListView_SubItemHitTest(view, &hit);
+    return row >= 0 && players[row].host == Host::wacup64;
+}
+
+TOOLINFOW wacup_tip(HWND view) {
+    TOOLINFOW tool{sizeof(tool)};
+    tool.hwnd = view;
+    tool.uId = 1;
+    tool.uFlags = TTF_TRACK | TTF_ABSOLUTE;
+    tool.lpszText = const_cast<PWSTR>(L"WACUP 64-bit cannot load third-party plug-ins. Click for 32-bit WACUP.");
+    return tool;
+}
+
+LRESULT CALLBACK list_proc(HWND view, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
+    HWND tip = reinterpret_cast<HWND>(data);
+    switch (message) {
+    case WM_MOUSEMOVE:
+        if (unavailable_at(view, lp)) {
+            TRACKMOUSEEVENT track{sizeof(track), TME_HOVER | TME_LEAVE, view, HOVER_DEFAULT};
+            TrackMouseEvent(&track);
+            break;
+        }
+        [[fallthrough]];
+    case WM_MOUSELEAVE:
+    case WM_MOUSEWHEEL:
+    case WM_HSCROLL:
+    case WM_VSCROLL:
+    case WM_KEYDOWN:
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK: {
+        if (IsWindowVisible(tip)) {
+            auto tool = wacup_tip(view);
+            SendMessageW(tip, TTM_TRACKACTIVATE, FALSE, reinterpret_cast<LPARAM>(&tool));
+        }
+        if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && unavailable_at(view, lp)) {
             explain(GetParent(view));
             return 0;
         }
+        break;
+    }
+    case WM_MOUSEHOVER:
+        if (unavailable_at(view, lp)) {
+            POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ClientToScreen(view, &point);
+            SendMessageW(ListView_GetToolTips(view), TTM_POP, 0, 0);
+            SendMessageW(tip, TTM_TRACKPOSITION, 0, MAKELPARAM(point.x, point.y + GetSystemMetrics(SM_CYCURSOR) / 2));
+            auto tool = wacup_tip(view);
+            SendMessageW(tip, TTM_TRACKACTIVATE, TRUE, reinterpret_cast<LPARAM>(&tool));
+        }
+        break;
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(view, list_proc, id);
+        DestroyWindow(tip);
+        break;
     }
     return DefSubclassProc(view, message, wp, lp);
 }
@@ -291,7 +338,12 @@ extern "C" __declspec(dllexport) void WINAPI BindPlayers(HWND control) {
     column.cx = std::max(40L, bounds.right - width - GetSystemMetrics(SM_CXVSCROLL));
     ListView_InsertColumn(list, 1, &column);
     SetWindowSubclass(GetParent(list), page_proc, 1, 0);
-    SetWindowSubclass(list, list_proc, 1, 0);
+    HWND tip = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, TOOLTIPS_CLASSW, nullptr,
+        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0, 0, list, nullptr, GetModuleHandleW(nullptr), nullptr);
+    auto tool = wacup_tip(list);
+    SendMessageW(tip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+    SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0, bounds.right);
+    SetWindowSubclass(list, list_proc, 1, reinterpret_cast<DWORD_PTR>(tip));
     for (size_t i = 0; i < players.size(); ++i) insert_row(i);
 }
 
@@ -302,8 +354,7 @@ extern "C" __declspec(dllexport) int WINAPI AddPlayer(PCWSTR folder) {
     if (row == previous) insert_row(row);
     else ListView_SetItemText(list, row, 1, const_cast<PWSTR>(players[row].folder.c_str()));
     ListView_EnsureVisible(list, row, FALSE);
-    if (players[row].host == Host::wacup64) explain(GetParent(list));
-    else ListView_SetCheckState(list, row, true);
+    if (players[row].host != Host::wacup64) ListView_SetCheckState(list, row, true);
     return 1;
 }
 
