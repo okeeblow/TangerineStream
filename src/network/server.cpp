@@ -656,8 +656,12 @@ public:
             else body.emplace_back("current", ids[currentIndex]);
         }
         for (const auto& id : ids) body.emplace_back("id", id);
-        api(indexed ? "savePlayQueueByIndex" : "savePlayQueue", {}, nullptr, queryString(body).substr(1), nullptr,
-            L"Content-Type: application/x-www-form-urlencoded\r\n");
+        const auto endpoint = indexed ? "savePlayQueueByIndex" : "savePlayQueue";
+        if (server_.isNavidrome() || formPostSupport_) {
+            api(endpoint, {}, nullptr, queryString(body).substr(1), nullptr, L"Content-Type: application/x-www-form-urlencoded\r\n");
+        } else {
+            api(endpoint, std::move(body));
+        }
     }
     std::vector<RadioStation> radioStations() override {
         auto response = api("getInternetRadioStations");
@@ -1243,9 +1247,14 @@ private:
         bool supported = false;
         try {
             auto extensions = api("getOpenSubsonicExtensions");
-            for (Json item : extensions.at("openSubsonicExtensions").entries())
-                if (item.at("name").string() == "indexBasedQueue")
-                    for (Json version : item.at("versions").entries()) supported |= version.seconds() == 1;
+            for (Json item : extensions.at("openSubsonicExtensions").entries()) {
+                auto name = item.at("name").string();
+                for (Json version : item.at("versions").entries()) {
+                    if (version.seconds() != 1) continue;
+                    if (name == "indexBasedQueue") supported = true;
+                    if (name == "formPost") formPostSupport_ = true;
+                }
+            }
         } catch (const SubsonicError& error) {
             if (error.code != 0 && error.code != 70) throw;
         }
@@ -1253,6 +1262,7 @@ private:
         return supported;
     }
     std::optional<bool> indexedQueueSupport_;
+    bool formPostSupport_ = false;
     bool hasTranscoding() {
         using Clock = std::chrono::steady_clock;
         static std::mutex mutex;

@@ -66,6 +66,7 @@ struct EventsFixture {
     std::string brokenId, wrongId, eventType="text/event-stream";
     int eventStatus=200, songStatus=200;
     bool expired=false, stopping=false, overlay=true;
+    bool legacyQueue=false;
     bool multiLibrary=false, foldersFail=false;
     MusicLibraries grants{{"1","Music & records"},{"2","Concert recordings"}};
     Handler libraryRequest(const httplib::Request& request, httplib::Response& reply) {
@@ -116,6 +117,10 @@ struct EventsFixture {
     Handler handle(const httplib::Request& request,httplib::Response& reply,const std::string& token,
                    const std::string& user,const std::string& password) {
         std::lock_guard lock(mutex);
+        if (legacyQueue && request.path=="/rest/getOpenSubsonicExtensions.view") {
+            reply.set_content(R"({"subsonic-response":{"status":"ok","openSubsonicExtensions":[]}})","application/json");
+            return Handler::Handled;
+        }
         if (!overlay) return Handler::Unhandled;
         const auto& path=request.path;
         if (multiLibrary && path.rfind("/rest/",0)==0) {
@@ -799,6 +804,18 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
                 "Saved queue lost order, repeated-song index, or millisecond position");
         queues->saveQueue({},-1,0);
         require(queues->savedQueue().tracks.empty(),"Saving an empty player queue did not clear the server copy");
+        {std::lock_guard lock(fixture.mutex);fixture.legacyQueue=true;}
+        auto legacyAccount=account;
+        legacyAccount.softwareType="subsonic";
+        auto legacy=http.connect(legacyAccount);
+        legacy->saveQueue(order,1,1721);
+        auto original=legacy->savedQueue();
+        require(original.tracks.size()==3 && original.currentIndex==1 && original.positionMs==1721,
+                "The original Subsonic queue endpoints lost the selected song or time");
+        bool ambiguous=false;
+        try {legacy->saveQueue(order,2,4444);} catch (const Error&) {ambiguous=true;}
+        require(ambiguous && legacy->savedQueue().positionMs==1721,"An ambiguous song ID overwrote a saved queue");
+        {std::lock_guard lock(fixture.mutex);fixture.legacyQueue=false;}
         std::cout<<"PASS saved queue round trip with repeated tracks, resume position, and empty queue"<<std::endl;
         checkJukebox(*http.connect(account),jukeboxAllowed,songs);
         auto api=http.connect(account);
