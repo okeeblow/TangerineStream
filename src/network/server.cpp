@@ -1509,15 +1509,91 @@ public:
             for (Json node : page.array()) {
                 auto playlist = readPlaylist(node);
                 if (!seen.insert(playlist.id).second) throw Error("The server playlist list changed. Try again.");
-                if (!admin_ && (userId_.empty() || node.at("ownerId").string() != userId_)) continue;
-                if (node.at("sync").boolean().value_or(false) || node.at("rules").value.is_object() ||
-                    !node.at("validUntil").string().empty()) continue;
+                if (!canEditPlaylist(node)) continue;
                 result.push_back(std::move(playlist));
             }
             if (page.array().size() < pageSize) break;
             if (offset > INT_MAX - 2 * pageSize) throw Error("The playlist list exceeds the supported size.");
         }
         return result;
+    }
+
+    OrdinaryPlaylist ordinaryPlaylist(const std::string& id) override {
+        auto header = editableHeader(id);
+        OrdinaryPlaylist playlist{id, header.at("name").string(), header.at("updatedAt").string(), {}};
+        auto url = playlistUrl(id) + "/tracks";
+        int previous = 0;
+        for (int offset = 0;; offset += pageSize) {
+            auto response = nativeRequest(url + queryString({{"_start", std::to_string(offset)},
+                {"_end", std::to_string(offset + pageSize)}, {"_sort", "id"}, {"_order", "ASC"}}));
+            auto page = readJson(*response);
+            if (!page.value.is_array()) throw Error("Navidrome did not return playlist entries.");
+            for (Json row : page.array()) {
+                // These are server positions, not visible row numbers. Access filters may leave gaps.
+                auto pos = row.at("id").string();
+                auto song = row.at("mediaFileId").string();
+                int position = 0;
+                auto parsed = std::from_chars(pos.data(), pos.data() + pos.size(), position);
+                if (parsed.ec != std::errc{} || parsed.ptr != pos.data() + pos.size() || position <= previous || !usableId(song))
+                    throw Error("The playlist order changed. Refresh the editor.");
+                previous = position;
+                auto title = row.at("title").string();
+                if (title.empty()) title = song;
+                playlist.entries.push_back({position, std::move(song), std::move(title), row.at("artist").string()});
+            }
+            if (page.array().size() < pageSize) break;
+            if (offset > INT_MAX - 2 * pageSize) throw Error("The playlist exceeds the supported size.");
+        }
+        return playlist;
+    }
+
+    std::string editOrdinaryPlaylist(const PlaylistChange& change) override {
+        const auto action = change.action;
+        if (action == PlaylistEdit::create ? !change.id.empty() : change.id.empty())
+            throw Error("Select a server playlist first.");
+        auto url = playlistUrl(change.id);
+        if (action != PlaylistEdit::create) {
+            auto header = editableHeader(change.id);
+            if (header.at("updatedAt").string() != change.revision)
+                throw Error("The playlist changed on the server. Refresh before editing.");
+        }
+        const wchar_t* method = L"PUT";
+        std::string body, expected = change.id;
+        if (action == PlaylistEdit::create || action == PlaylistEdit::rename) {
+            if (change.name.find_first_not_of(" \t\r\n") == std::string::npos) throw Error("Enter a playlist name.");
+            body = "{\"name\":" + jsonString(change.name) + "}";
+            if (action == PlaylistEdit::create) method = L"POST";
+        } else if (action == PlaylistEdit::erase) {
+            method = L"DELETE";
+        } else {
+            auto entryUrl = [&](int position, const std::string& song) {
+                if (position <= 0 || !usableId(song)) throw Error("Select a playlist entry first.");
+                auto entry = url + "/tracks/" + std::to_string(position);
+                if (readJson(*nativeRequest(entry)).at("mediaFileId").string() != song)
+                    throw Error("The playlist order changed. Refresh before editing.");
+                return entry;
+            };
+            auto source = entryUrl(change.position, change.song);
+            expected = std::to_string(change.position);
+            if (action == PlaylistEdit::move) {
+                entryUrl(change.destination, change.neighbor);
+                body = "{\"insert_before\":" + jsonString(std::to_string(change.destination)) + "}";
+            } else {
+                method = L"DELETE";
+                // The remove endpoint takes the row ID as a repeated query parameter.
+                source = url + "/tracks" + queryString({{"id", expected}});
+            }
+            url = std::move(source);
+        }
+        auto response = nativeRequest(url, method, body);
+        if (response->status == 403 || response->status == 409)
+            throw Error("Navidrome no longer allows edits to this playlist.");
+        // deluan/rest returns an empty object for successful playlist deletion.
+        if (action == PlaylistEdit::erase && (response->status == 200 || response->status == 204)) return change.id;
+        auto result = readJson(*response).at("id").string();
+        if (!usableId(result) || (!expected.empty() && result != expected))
+            throw Error("Navidrome did not confirm the edit. Refresh before trying again.");
+        return action == PlaylistEdit::create ? result : change.id;
     }
 
     std::vector<ServerPlaylist> playlistsContaining(const std::string& song) override {
@@ -1711,6 +1787,18 @@ private:
         if (!usableId(playlist.id)) throw Error("Navidrome returned a playlist without a usable ID.");
         if (playlist.name.empty()) playlist.name = playlist.id;
         return playlist;
+    }
+    bool canEditPlaylist(const Json& node) const {
+        return (admin_ || (!userId_.empty() && node.at("ownerId").string() == userId_)) &&
+            !node.at("sync").boolean().value_or(false) && !node.at("rules").value.is_object() &&
+            node.at("validUntil").string().empty();
+    }
+    JsonDocument editableHeader(const std::string& id) {
+        if (id.empty()) throw Error("Select a server playlist first.");
+        auto header = readJson(*nativeRequest(playlistUrl(id)));
+        if (header.at("id").string() != id) throw Error("Navidrome returned a different playlist.");
+        if (!canEditPlaylist(header)) throw Error("This playlist is read-only for this account.");
+        return header;
     }
     void requireMissingAdmin() {
         if (token_.empty()) token_ = login();

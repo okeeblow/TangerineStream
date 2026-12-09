@@ -559,6 +559,37 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
     http.Put(R"(/api/share/([^/]+))",shareRequest);
     http.Delete(R"(/api/share/([^/]+))",shareRequest);
     http.Post("/api/playlist",writePlaylist);
+    const char* trackRows = R"(/api/playlist/(smart-[a-zA-Z0-9]+)/tracks)";
+    const char* trackRow = R"(/api/playlist/(smart-[a-zA-Z0-9]+)/tracks/([1-9][0-9]*))";
+    auto editRows = [&](const Request& request,Reply& reply) {
+        if (request.get_header_value("x-nd-authorization")!="Bearer "+token) {reply.status=401;return;}
+        const std::string id = request.matches[1];
+        const bool single = request.matches.size()==3;
+        try {
+            const int position = single ? std::stoi(request.matches[2]) : index(request,"id",0);
+            if (request.method=="GET") {
+                auto rows = smart.entries(id, single ? position-1 : index(request,"_start",0),
+                                          single ? position : index(request,"_end",100), single);
+                if (rows.empty()) reply.status=404;
+                else json(reply,rows);
+            } else {
+                simdjson::dom::parser parser;
+                const int target = request.method=="PUT" ? std::stoi(field(parser.parse(request.body).value(),"insert_before")) : 0;
+                smart.editEntry(id,position,target);
+                json(reply,"{\"id\":"+jsonString(std::to_string(position))+"}");
+            }
+        } catch (const std::exception&) {reply.status=404;}
+    };
+    http.Get(trackRows,editRows);
+    http.Get(trackRow,editRows);
+    http.Put(trackRow,editRows);
+    http.Delete(trackRows,editRows);
+    http.Delete(R"(/api/playlist/(smart-[a-zA-Z0-9]+))",[&](const Request& request,Reply& reply) {
+        if (request.get_header_value("x-nd-authorization")!="Bearer "+token) {reply.status=401;return;}
+        auto id=request.matches[1].str();
+        if (smart.erase(id)) json(reply,"{}");
+        else reply.status=404;
+    });
     http.Post(R"(/api/playlist/([^/]+)/tracks)",[&](const Request& request,Reply& reply) {
         if (request.get_header_value("x-nd-authorization")!="Bearer "+token) {reply.status=401;return;}
         try {json(reply,"{\"added\":"+std::to_string(smart.append(request.matches[1],request.body))+"}");}

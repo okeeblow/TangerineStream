@@ -18,6 +18,7 @@
 #include "library/share_window.hpp"
 #include "library/user_access.hpp"
 #include "library/smart_playlist_dialog.hpp"
+#include "library/ordinary_playlist.hpp"
 #include "ui/view_editor.hpp"
 #include "ui/dialog_form.hpp"
 #include "host/jump_to_file.hpp"
@@ -424,6 +425,7 @@ public:
     ArtworkLoader artwork;
     HostMetadataServices hostMetadata;
     JukeboxController jukebox;
+    OrdinaryPlaylistWindow playlistEditor;
     std::map<Id, MissingTracksWindow> missingWindows;
     std::map<Id, InternetRadioWindow> radioWindows;
     std::map<Id, ScanWindow> scanWindows;
@@ -3239,6 +3241,10 @@ void View::drag(POINT point, bool released) {
     drop.type = hostLibrary.recordType();
     drop.p = point;
     if (!ClientToScreen(hwnd, &drop.p)) { cancelDrag(); return; }
+    if (app->playlistEditor.drop(drop.p, released, draggedTargets, draggedTracks)) {
+        if (released) cancelDrag();
+        return;
+    }
     drop.flags = released ? ML_HANDLEDRAG_FLAG_NOCURSOR : 0;
     library(ML_IPC_HANDLEDRAG, reinterpret_cast<WPARAM>(&drop));
     if (released) {
@@ -3534,6 +3540,10 @@ void View::popup(int button) {
         }
         if (location.kind == BrowseKind::playlists && !playlistAccounts().empty()) {
             const bool online = !app->store.offlineMode();
+            AppendMenuW(menu, online ? MF_STRING : MF_GRAYED, IDC_NEW_PLAYLIST, L"New playlist...");
+            const auto* ordinary = selectedPlaylist();
+            AppendMenuW(menu, online && ordinary && !selectedPlaylist(true) && !playlistAccounts(ordinary->target.server).empty()
+                ? MF_STRING : MF_GRAYED, IDC_EDIT_PLAYLIST, L"Edit playlist...");
             AppendMenuW(menu, online ? MF_STRING : MF_GRAYED, IDC_NEW_SMART_PLAYLIST, L"New smart playlist...");
             AppendMenuW(menu, online && selectedPlaylist(true) ? MF_STRING : MF_GRAYED,
                         IDC_EDIT_SMART_PLAYLIST, L"Edit smart playlist...");
@@ -3775,6 +3785,16 @@ void View::command(int id, int notification) {
                 service->http.connect(profile)->setPlaylistPublic(playlist, visible);
                 service->catalog.playlistSaved(profile.id, playlist);
             });
+        break;
+    }
+    case IDC_NEW_PLAYLIST: case IDC_EDIT_PLAYLIST: {
+        if (location.kind != BrowseKind::playlists || app->store.offlineMode()) break;
+        auto item = id == IDC_EDIT_PLAYLIST ? selectedPlaylist() : nullptr;
+        if (id == IDC_EDIT_PLAYLIST && (!item || selectedPlaylist(true))) break;
+        auto profiles = playlistAccounts(item ? item->target.server : 0);
+        if (!profiles.empty())
+            app->playlistEditor.open(plugin.hwndWinampParent, hwnd, plugin.hDllInstance, hostLibrary, app->store,
+                                     app->http, app->catalog, std::move(profiles), item ? item->target.id : std::string{});
         break;
     }
     case IDC_NEW_SMART_PLAYLIST: case IDC_EDIT_SMART_PLAYLIST: {

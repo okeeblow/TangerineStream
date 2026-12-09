@@ -680,6 +680,31 @@ void checkPlaylistEditor(HttpClient& http,const Server& account,const std::vecto
             "Append did not preserve duplicates and track order");
     require(api->appendPlaylistTracks(destination,{"no-longer-accessible",second})==1,"Partial append count was lost");
     std::cout<<"PASS editable server playlist choices, ordered append, partial counts, and song membership"<<std::endl;
+    const auto created=api->editOrdinaryPlaylist({PlaylistEdit::create,{},{},"Order test"});
+    auto state=api->ordinaryPlaylist(created);
+    require(state.name=="Order test" && state.entries.empty(),"Ordinary playlist creation lost its name or returned tracks");
+    api->editOrdinaryPlaylist({PlaylistEdit::rename,created,state.revision,"Order & repeats"});
+    api->appendPlaylistTracks(created,{first,second,first});
+    state=api->ordinaryPlaylist(created);
+    require(state.entries.size()==3 && state.name=="Order & repeats" && state.entries[2].position==3 &&
+            state.entries[2].song==first,"Playlist editor did not preserve repeated tracks");
+    PlaylistChange move{PlaylistEdit::move,created,state.revision,{},3,2,first,second};
+    api->editOrdinaryPlaylist(move);
+    bool stale=false;
+    try {api->editOrdinaryPlaylist(move);} catch (const Error&) {stale=true;}
+    require(stale,"A stale edit changed another track");
+    state=api->ordinaryPlaylist(created);
+    require(state.entries[0].song==first && state.entries[1].song==first && state.entries[2].song==second,
+            "Moving a repeated track changed the wrong position");
+    api->editOrdinaryPlaylist({PlaylistEdit::remove,created,state.revision,{},2,0,first});
+    state=api->ordinaryPlaylist(created);
+    require(state.entries.size()==2 && state.entries[0].song==first && state.entries[1].song==second,
+            "Removing a duplicate removed the wrong entry");
+    api->editOrdinaryPlaylist({PlaylistEdit::erase,created,state.revision,{}});
+    auto remaining=api->editablePlaylists();
+    require(std::none_of(remaining.begin(),remaining.end(),[&](const auto& list){return list.id==created;}),
+            "A deleted playlist remained in the chooser");
+    std::cout<<"PASS ordinary playlist creation, rename, positional move and removal, stale edit refusal, and deletion"<<std::endl;
 }
 }
 

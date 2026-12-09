@@ -13,8 +13,11 @@ public:
     std::vector<std::string> headers(const std::string& filter) const;
     size_t append(const std::string& id, const std::string& body);
     std::vector<std::string> containing(const std::string& song) const;
+    std::string entries(const std::string& id, int start, int end, bool single) const;
+    void editEntry(const std::string& id, int position, int destination);
+    bool erase(const std::string& id);
 private:
-    struct Playlist { std::string id, body; std::vector<std::string> songs; };
+    struct Playlist { std::string id, body; std::vector<std::string> songs; int revision = 1; };
     std::string render(const Playlist& playlist, bool tracks) const;
     const Fixture& music_;
     mutable std::mutex mutex_;

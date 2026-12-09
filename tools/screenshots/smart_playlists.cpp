@@ -63,7 +63,7 @@ std::string SmartPlaylists::render(const Playlist& playlist, bool tracks) const 
     std::string result = simdjson::minify(body);
     result.pop_back();
     result += ",\"id\":" + jsonString(playlist.id) + ",\"ownerId\":\"fixture-owner\",\"sync\":false,\"songCount\":" +
-              std::to_string(selected.size());
+              std::to_string(selected.size()) + ",\"updatedAt\":" + jsonString(std::to_string(playlist.revision));
     if (tracks) {
         result += ",\"entry\":[";
         for (const auto& match : selected) {
@@ -79,6 +79,7 @@ std::string SmartPlaylists::save(const std::string& id, const std::string& body)
     std::lock_guard lock(mutex_);
     if (!id.empty() && !lists_.count(id)) throw Error("Unknown smart playlist.");
     Playlist playlist{id.empty() ? "smart-" + tangerine::randomHex() : id,body,id.empty() ? std::vector<std::string>{} : lists_.at(id).songs};
+    if (!id.empty()) playlist.revision = lists_.at(id).revision + 1;
     auto response = render(playlist,false);
     if (id.empty()) response = "{\"id\":" + jsonString(playlist.id) + "}";
     lists_[playlist.id] = std::move(playlist);
@@ -113,7 +114,41 @@ size_t SmartPlaylists::append(const std::string& id, const std::string& body) {
         if (music_.objects.count({"song",song})) accepted.push_back(std::move(song));
     }
     playlist.songs.insert(playlist.songs.end(),accepted.begin(),accepted.end());
+    if (!accepted.empty()) ++playlist.revision;
     return accepted.size();
+}
+
+std::string SmartPlaylists::entries(const std::string& id, int start, int end, bool single) const {
+    std::lock_guard lock(mutex_);
+    const auto& songs = lists_.at(id).songs;
+    std::string rows = "[";
+    for (int i = std::max(start,0); i < end && size_t(i) < songs.size(); ++i) {
+        simdjson::dom::parser parser;
+        auto track = parser.parse(music_.objects.at({"song",songs[i]}).data).value();
+        auto row = "{\"id\":" + jsonString(std::to_string(i+1)) + ",\"mediaFileId\":" + jsonString(songs[i]) +
+            ",\"title\":" + jsonString(field(track,"title")) + ",\"artist\":" + jsonString(field(track,"artist")) + "}";
+        if (single) return row;
+        if (rows.size() > 1) rows += ',';
+        rows += row;
+    }
+    return single ? "" : rows + "]";
+}
+
+void SmartPlaylists::editEntry(const std::string& id, int position, int destination) {
+    std::lock_guard lock(mutex_);
+    auto& playlist = lists_.at(id);
+    auto& songs = playlist.songs;
+    if (position < 1 || size_t(position)>songs.size() || destination<0 || size_t(destination)>songs.size())
+        throw Error("Invalid playlist position.");
+    auto song = songs[position-1];
+    songs.erase(songs.begin()+position-1);
+    if (destination) songs.insert(songs.begin()+destination-1,std::move(song));
+    ++playlist.revision;
+}
+
+bool SmartPlaylists::erase(const std::string& id) {
+    std::lock_guard lock(mutex_);
+    return lists_.erase(id) != 0;
 }
 
 std::vector<std::string> SmartPlaylists::containing(const std::string& song) const {
