@@ -154,6 +154,7 @@ add_wacup_plugin(ml_tangerinestream
     src/library/jukebox_dialog.cpp
     src/library/missing_tracks.cpp
     src/library/internet_radio.cpp
+    src/library/scan_window.cpp
     src/library/report_columns.cpp src/ui/list_scroll.cpp src/ui/touch_input.cpp src/ui/split_pane_preview.cpp src/ui/view_editor.cpp
     src/playback/playback.cpp src/media/artwork.cpp
     src/host/jump_to_file.cpp src/host/host_metadata.cpp ${host_player_sources} src/host/host_library.cpp src/host/navigation_tree.cpp

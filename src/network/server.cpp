@@ -656,6 +656,20 @@ public:
         return api("getUser", {{"username", server_.user}}).requiredObject("user")
             .at("shareRole").boolean().value_or(false);
     }
+    ScanProgress scanProgress(ScanCommand command) override {
+        const auto user = api("getUser", {{"username", server_.user}});
+        const bool admin = user.requiredObject("user").at("adminRole").boolean().value_or(false);
+        if (command != ScanCommand::status && !admin)
+            throw Error("Only a server administrator can start a library scan.");
+        auto reply = command == ScanCommand::status ? api("getScanStatus") :
+            api("startScan", {}, nullptr, command == ScanCommand::full ? "fullScan=true" : "fullScan=false",
+                nullptr, L"Content-Type: application/x-www-form-urlencoded\r\n");
+        auto status = reply.requiredObject("scanStatus");
+        auto running = status.at("scanning").boolean();
+        if (!running) throw Error("The server did not report whether a scan is running.");
+        return {*running, admin, status.at("count").seconds(), status.at("folderCount").seconds(),
+            status.at("lastScan").string(), status.at("error").string(), status.at("scanType").string()};
+    }
     std::string createSharingLink(const std::string& id) override {
         if (!usableId(id)) throw Error("Select a server item to share.");
         if (!hasShareRole()) throw Error("Sharing links are disabled on this server.");

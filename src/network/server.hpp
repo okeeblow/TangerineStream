@@ -49,6 +49,12 @@ struct LibraryStatus {
     bool scanning = false;
     std::string scan;
 };
+enum class ScanCommand { status, quick, full };
+struct ScanProgress {
+    bool running, canStart;
+    int files, folders;
+    std::string lastScan, error, scanType;
+};
 struct JukeboxQueue {
     std::vector<Track> entries;
     int currentIndex = -1;
@@ -117,6 +123,7 @@ public:
     virtual std::vector<RadioStation> radioStations() = 0;
     virtual bool hasJukeboxRole() = 0;
     virtual bool hasShareRole() = 0;
+    virtual ScanProgress scanProgress(ScanCommand command) = 0;
     virtual std::string createSharingLink(const std::string& id) = 0;
     virtual JukeboxQueue jukeboxQueue() = 0;
     virtual void addToJukebox(const std::vector<std::string>& ids) = 0;

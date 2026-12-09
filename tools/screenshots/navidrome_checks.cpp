@@ -740,6 +740,24 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
         checkPlaylistEditor(http,account,songs);
         checkJukebox(*http.connect(account),jukeboxAllowed,songs);
         auto api=http.connect(account);
+        auto limited=api->scanProgress(ScanCommand::status);
+        require(!limited.canStart && !limited.running,"A listener was offered administrator scan controls");
+        bool scanDenied=false;
+        try {api->scanProgress(ScanCommand::full);} catch (const Error&) {scanDenied=true;}
+        require(scanDenied,"An ordinary listener could start a full scan");
+        missingAdmin=true;
+        auto idle=api->scanProgress(ScanCommand::status);
+        require(!idle.running && idle.canStart,"The scan controls did not reflect administrator access");
+        for (auto mode:{ScanCommand::quick,ScanCommand::full}) {
+            auto starting=api->scanProgress(mode);
+            require(starting.running && starting.scanType==(mode==ScanCommand::full ? "full" : "quick"),
+                    "The server did not start the selected scan mode");
+            auto running=api->scanProgress(ScanCommand::status);
+            require(running.running && running.files==11 && running.folders==3 && !api->scanProgress(ScanCommand::status).running,
+                    "Scan progress did not reflect completion");
+        }
+        std::cout<<"PASS quick and full server scans, progress, and completion"<<std::endl;
+        missingAdmin=false;
         require(api->hasShareRole() && api->createSharingLink(songs.at(0)).starts_with(account.url+"/share/"),
                 "Expected a public sharing link from Navidrome");
         sharingEnabled=false;

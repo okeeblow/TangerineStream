@@ -360,17 +360,34 @@ struct Jukebox {
     }
 };
 
-void rest(Catalog& db,SmartPlaylists& smart,Jukebox& jukebox,bool sharingEnabled,const Request& request,Reply& reply) {
+struct ScanFixture {
+    std::mutex mutex;
+    unsigned polls = 0;
+    bool full = false;
+    void status(const Request& request,Reply& reply,bool start) {
+        std::lock_guard lock(mutex);
+        if (start) {full = param(request,"fullScan")=="true"; polls = 2;}
+        const bool running = polls != 0;
+        if (running) --polls;
+        subsonic(reply,"\"scanStatus\":{\"scanning\":"+std::string(running?"true":"false")+
+            ",\"count\":11,\"folderCount\":3,\"lastScan\":\"2026-12-01T12:34:00Z\",\"scanType\":"+
+            jsonString(full?"full":"quick")+"}");
+    }
+};
+
+void rest(Catalog& db,SmartPlaylists& smart,Jukebox& jukebox,ScanFixture& scanner,bool isAdmin,bool sharingEnabled,const Request& request,Reply& reply) {
     std::string route=request.matches[1];
     auto id=param(request,"id");
     if (route=="getUser" && param(request,"username")==param(request,"u"))
         return subsonic(reply,property("user",std::string("{\"jukeboxRole\":")+(jukebox.allowed?"true":"false")+
-            ",\"shareRole\":"+(sharingEnabled?"true}":"false}")));
+            ",\"adminRole\":"+std::string(isAdmin?"true":"false")+",\"shareRole\":"+(sharingEnabled?"true}":"false}")));
     if (route=="getInternetRadioStations") {
         auto url="http://"+request.get_header_value("Host")+"/station.wav?channel=1&quality=full";
         return subsonic(reply,"\"internetRadioStations\":{\"internetRadioStation\":[{\"id\":\"1\",\"name\":\"Signal & Sound\",\"streamUrl\":"+
             jsonString(url)+R"(,"homePageUrl":"https://station.invalid/"},{"id":"2","name":"No stream","streamUrl":"file:///not-radio.wav"}]})");
     }
+    if (route=="startScan" && !isAdmin) return subsonic(reply,R"("error":{"code":50,"message":"Administrator access required"})",false);
+    if (route=="startScan" || route=="getScanStatus") return scanner.status(request,reply,route=="startScan");
     if (route=="createShare") {
         if (!sharingEnabled) return subsonic(reply,R"("error":{"code":50,"message":"Sharing is disabled"})",false);
         bool found=false;
@@ -464,6 +481,7 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
     Catalog catalog(file,libraryExample);
     SmartPlaylists smart(catalog.music());
     Jukebox jukebox;
+    ScanFixture scanner;
     std::atomic_bool sharingEnabled{true};
     std::atomic_bool missingAdmin{missingExample};
     std::mutex missingMutex;
@@ -580,7 +598,7 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
         auto salt=param(request,"s");
         if (param(request,"u")!=user || salt.empty() || param(request,"t")!=tangerine::md5(password+salt))
             return subsonic(reply,"\"error\":{\"code\":40,\"message\":\"Wrong credentials\"}",false);
-        rest(catalog,smart,jukebox,sharingEnabled,request,reply);
+        rest(catalog,smart,jukebox,scanner,missingAdmin,sharingEnabled,request,reply);
         if (request.matches[1]=="stream" && reply.status!=404) {
             std::lock_guard lock(streamMutex);
             lastStream=param(request,"id");
@@ -594,7 +612,7 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
         visualizationAudio(reply,33,"Signal & Sound");
     });
     http.Get(R"(/rest/([A-Za-z0-9]+)\.view)",authenticatedRest);
-    http.Post(R"(/rest/(jukeboxControl|createShare)\.view)",authenticatedRest);
+    http.Post(R"(/rest/(jukeboxControl|createShare|startScan)\.view)",authenticatedRest);
     if (checkNative) return checkNavidrome(http,loopback,user,password,token,jukebox.allowed,sharingEnabled,missingAdmin,catalog.music().playback);
     int port=http.bind_to_any_port(loopback.address());
     if (port<=0) throw Error("Could not bind a loopback port.");
