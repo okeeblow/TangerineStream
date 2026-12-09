@@ -510,6 +510,27 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
         } catch (const std::exception& e) {reply.status=422;reply.set_content(e.what(),"text/plain");}
     };
     http.Post("/api/playlist",writePlaylist);
+    http.Post(R"(/api/playlist/([^/]+)/tracks)",[&](const Request& request,Reply& reply) {
+        if (request.get_header_value("x-nd-authorization")!="Bearer "+token) {reply.status=401;return;}
+        try {json(reply,"{\"added\":"+std::to_string(smart.append(request.matches[1],request.body))+"}");}
+        catch (const std::exception&) {reply.status=403;}
+    });
+    http.Get(R"(/api/song/([^/]+)/playlists)",[&](const Request& request,Reply& reply) {
+        if (request.get_header_value("x-nd-authorization")!="Bearer "+token) {reply.status=401;return;}
+        const auto song=request.matches[1].str();
+        auto lists=smart.containing(song);
+        for (const auto& [name,collection]:catalog.music().collections) {
+            if (!name.starts_with("playlist/")) continue;
+            if (std::find(collection.members.begin(),collection.members.end(),ObjectKey{"song",song})!=collection.members.end())
+                lists.push_back(catalog.object("playlist",name.substr(9)));
+        }
+        std::string body="[";
+        for (const auto& playlist:lists) {
+            if (body.size()>1) body+=',';
+            body+=playlist;
+        }
+        json(reply,body+"]");
+    });
     http.Put(R"(/api/playlist/(smart-[a-zA-Z0-9]+))",writePlaylist);
     http.Get(R"(/api/playlist/(smart-[a-zA-Z0-9]+))",[&](const Request& request,Reply& reply) {
         if (request.get_header_value("x-nd-authorization")!="Bearer "+token) {reply.status=401;return;}

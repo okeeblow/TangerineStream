@@ -62,6 +62,8 @@ constexpr auto populateTiles = WM_APP + 9;
 constexpr auto dividerReleased = WM_APP + 10;
 constexpr auto inputDevicesChanged = WM_APP + 11;
 constexpr auto albumHeaderChanged = WM_APP + 12;
+constexpr auto playlistEditFinished = WM_APP + 13;
+constexpr UINT_PTR playlistMenuTimer = 7;
 constexpr UINT_PTR playbackTimer = 0x7151;
 constexpr UINT_PTR viewTimer = 1;
 constexpr UINT_PTR searchTimer = 2;
@@ -264,6 +266,11 @@ struct ServiceStatus {
 
 enum class SelectionAction { play, enqueue, drop, pin, unpin };
 
+struct PlaylistChoices {
+    std::vector<ServerPlaylist> destinations, containing;
+    std::wstring destinationError, lookupError;
+};
+
 struct SelectionJob {
     SelectionAction action;
     mlDropItemStruct drop;
@@ -328,6 +335,7 @@ public:
     }
     void forgetView(HWND view) {
         std::scoped_lock lock(searchMutex);
+        if (playlistAppendView == view) playlistAppendView = nullptr;
         if (activeView != view) return;
         activeView = nullptr;
         ++serial;
@@ -405,6 +413,9 @@ public:
     CatalogSync catalog{store, http, [this] { PostMessageW(plugin.hwndWinampParent, navigationChanged, 0, 0); }};
     std::future<void> playlistVisibilitySave;
     std::future<std::string> sharingLink;
+    std::future<PlaylistChoices> playlistChoices;
+    std::future<std::string> playlistAppend;
+    HWND playlistAppendView = nullptr;
     Playback playback;
     ArtworkLoader artwork;
     HostMetadataServices hostMetadata;
@@ -1030,6 +1041,14 @@ LRESULT CALLBACK playerProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, D
                     catch (const std::exception& error) { showError(plugin.hwndLibraryParent, error); }
                 }
                 refreshJumpCatalog(app->catalog);
+                if (app->playlistAppend.valid() && app->playlistAppend.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                    try {
+                        auto status = app->playlistAppend.get();
+                        if (app->activeView && app->activeView == app->playlistAppendView)
+                            SendMessageW(app->activeView, playlistEditFinished, 0, reinterpret_cast<LPARAM>(&status));
+                    } catch (const std::exception& error) { showError(plugin.hwndLibraryParent, error); }
+                    app->playlistAppendView = nullptr;
+                }
                 app->finishSelectionJobs();
                 if (app->sharingLink.valid() &&
                     app->sharingLink.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
@@ -1729,6 +1748,9 @@ public:
     void saveOptions() { app->store.saveViewSettings(location.kind, writeViewOptions(location.kind, options)); }
     void displayOther(NMLVDISPINFOW& display);
     bool headerMenu(HWND target, POINT point);
+    bool trackMenu(HWND control, POINT point);
+    void showTrackMenu();
+    void setStatus(std::string text) { message = std::move(text); updateStatus(); }
     void positionAlbumHeader(HWND changedHeader = nullptr);
     void filterEvent(int pane) {
         if (!fillingFilters && filtered()) PostMessageW(hwnd, filtersChanged, pane, 0);
@@ -1809,6 +1831,16 @@ private:
     void applyOrder();
     void chooseOrder(SortChoice choice, bool reverse);
     std::vector<History> history;
+    struct PlaylistSelection {
+        HWND control;
+        POINT point;
+        Id server;
+        std::int64_t revision;
+        int row;
+        std::vector<std::string> ids;
+    };
+    std::optional<PlaylistSelection> pendingPlaylistMenu;
+    void enterCollection(BrowseLocation target, int row);
     std::vector<Server> servers;
     std::vector<LibraryItem> items;
     std::vector<Track> tracks;
@@ -2033,6 +2065,8 @@ void View::resetLocation() {
 }
 
 void View::resetContent() {
+    KillTimer(hwnd, playlistMenuTimer);
+    pendingPlaylistMenu.reset();
     cancelDrag();
     app->cancelSearch(hwnd);
     clearPreview();
@@ -2973,8 +3007,11 @@ void View::activate(int index) {
         SetFocus(GetDlgItem(hwnd, IDC_RESULTS));
         return;
     }
-    auto target = itemAt(index).target;
-    history.push_back({location, query, std::move(items), std::move(sources), index, savedOrder(), serverHasDiscNumbers});
+    enterCollection(itemAt(index).target, index);
+}
+
+void View::enterCollection(BrowseLocation target, int row) {
+    history.push_back({location, query, std::move(items), std::move(sources), row, savedOrder(), serverHasDiscNumbers});
     location = std::move(target);
     reports = {};
     SetDlgItemTextW(hwnd, IDC_QUERY, L"");
@@ -3263,6 +3300,153 @@ std::vector<Server> View::playlistAccounts(Id only) const {
             result.push_back(server);
     }
     return result;
+}
+
+bool View::trackMenu(HWND control, POINT point) {
+    const bool preview = control == GetDlgItem(hwnd, IDC_RESULTS) && hasPreview();
+    if (!preview && (control != list || !showTracks())) return false;
+    const int count = preview ? previewCount() : rowCount();
+    int row;
+    if (point.x == -1 && point.y == -1) {
+        row = ListView_GetNextItem(control, -1, LVNI_FOCUSED);
+        if (row < 0) row = ListView_GetNextItem(control, -1, LVNI_SELECTED);
+        RECT label{};
+        if (row < 0 || row >= count || !ListView_GetItemRect(control, row, &label, LVIR_LABEL)) return false;
+        point = {label.left, label.bottom};
+        ClientToScreen(control, &point);
+    } else {
+        LVHITTESTINFO hit{};
+        hit.pt = point;
+        ScreenToClient(control, &hit.pt);
+        row = ListView_SubItemHitTest(control, &hit);
+        if (row < 0 || row >= count) return false;
+    }
+    const auto& clicked = preview ? previewAt(row) : trackAt(row);
+    const auto profile = std::find_if(servers.begin(), servers.end(), [&](const Server& s) { return s.id == clicked.server; });
+    if (profile == servers.end() || !profile->isNavidrome()) return false;
+    if (!ListView_GetItemState(control, row, LVIS_SELECTED)) {
+        ListView_SetItemState(control, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_SetItemState(control, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    }
+    SetFocus(control);
+    previewFocus = preview;
+    if (!app->store.networkAvailable(profile->id)) { setStatus("Server playlists are unavailable offline."); return true; }
+    PlaylistSelection choice{control, point, profile->id, profile->connectionRevision, row, {}};
+    for (int i = ListView_GetNextItem(control, -1, LVNI_SELECTED); i >= 0 && i < count; i = ListView_GetNextItem(control, i, LVNI_SELECTED)) {
+        const auto& track = preview ? previewAt(i) : trackAt(i);
+        if (track.server != profile->id) { setStatus("Select tracks from one server to use server playlists."); return true; }
+        choice.ids.push_back(track.id);
+    }
+    if (choice.ids.empty()) return true;
+    if (app->playlistChoices.valid() && app->playlistChoices.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        setStatus("Loading server playlists...");
+        return true;
+    }
+    app->playlistChoices = std::async(std::launch::async, [service = app.get(), server = *profile,
+        song = choice.ids.size() == 1 ? choice.ids.front() : std::string{}] {
+        auto account = service->store.server(server.id);
+        if (account.connectionRevision != server.connectionRevision) throw Error("The server connection changed.");
+        auto api = service->http.connect(account);
+        PlaylistChoices choices;
+        try { choices.destinations = api->editablePlaylists(); }
+        catch (const std::exception& error) { choices.destinationError = wide(error.what()); }
+        if (!song.empty()) {
+            try { choices.containing = api->playlistsContaining(song); }
+            catch (const std::exception& error) { choices.lookupError = wide(error.what()); }
+        }
+        return choices;
+    });
+    pendingPlaylistMenu = std::move(choice);
+    setStatus("Loading server playlists...");
+    SetTimer(hwnd, playlistMenuTimer, 111, nullptr);
+    return true;
+}
+
+void View::showTrackMenu() {
+    if (!pendingPlaylistMenu || !app->playlistChoices.valid() ||
+        app->playlistChoices.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    KillTimer(hwnd, playlistMenuTimer);
+    auto context = std::move(*pendingPlaylistMenu);
+    pendingPlaylistMenu.reset();
+    setStatus({});
+    auto choices = app->playlistChoices.get();
+    auto sameSelection = [&] {
+        if (GetFocus() != context.control || !IsWindowVisible(context.control)) return false;
+        const bool preview = context.control != list;
+        if (preview ? !hasPreview() : !showTracks()) return false;
+        size_t index = 0;
+        for (int row = ListView_GetNextItem(context.control, -1, LVNI_SELECTED); row >= 0;
+             row = ListView_GetNextItem(context.control, row, LVNI_SELECTED)) {
+            if (index >= context.ids.size() || row >= (preview ? previewCount() : rowCount())) return false;
+            const auto& track = preview ? previewAt(row) : trackAt(row);
+            if (track.server != context.server || track.id != context.ids[index++]) return false;
+        }
+        return index == context.ids.size();
+    };
+    if (!sameSelection()) return;
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    UINT next = 1;
+    auto submenu = [&](const wchar_t* title, std::vector<ServerPlaylist>& playlists, const std::wstring& empty) {
+        auto child = CreatePopupMenu();
+        if (!child) return;
+        std::stable_sort(playlists.begin(), playlists.end(), [](const auto& a, const auto& b) {
+            return std::tie(a.name,a.owner,a.id) < std::tie(b.name,b.owner,b.id);
+        });
+        for (size_t i = 0; i < playlists.size(); ++i) {
+            const auto& playlist = playlists[i];
+            auto label = wide(playlist.name);
+            if ((i && playlists[i-1].name == playlist.name) || (i+1 < playlists.size() && playlists[i+1].name == playlist.name))
+                label += L" (" + wide(playlist.owner.empty() ? playlist.id : playlist.owner) + L")";
+            AppendMenuW(child, MF_STRING, next++, literalCaption(std::move(label)).c_str());
+        }
+        if (playlists.empty()) AppendMenuW(child, MF_GRAYED, 0, literalCaption(empty).c_str());
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(child), title);
+    };
+    submenu(L"Add to server playlist", choices.destinations,
+            choices.destinationError.empty() ? L"No editable playlists" : choices.destinationError);
+    const UINT firstContaining = next;
+    if (context.ids.size() == 1)
+        submenu(L"Playlists containing this song", choices.containing,
+                choices.lookupError.empty() ? L"No playlists contain this song" : choices.lookupError);
+    MLSKINNEDPOPUP popup{};
+    popup.cbSize = sizeof(popup);
+    popup.hmenu = menu;
+    popup.hwnd = hwnd;
+    popup.fuFlags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
+    popup.x = context.point.x;
+    popup.y = context.point.y;
+    popup.skinStyle = SMS_USESKINFONT;
+    const auto owner = hwnd;
+    const UINT chosen = hostLibrary.popup(popup);
+    DestroyMenu(menu);
+    if (!chosen || chosen >= next || !app || app->activeView != owner ||
+        reinterpret_cast<View*>(GetWindowLongPtrW(owner, DWLP_USER)) != this || !sameSelection()) return;
+    if (chosen >= firstContaining) {
+        const auto& playlist = choices.containing.at(chosen - firstContaining);
+        enterCollection({BrowseKind::playlistTracks, playlist.id, playlist.name, context.server}, context.control == list ? context.row : -1);
+        return;
+    }
+    if (app->playlistAppend.valid()) { setStatus("A server playlist edit is already in progress."); return; }
+    app->playlistAppendView = hwnd;
+    app->playlistAppend = std::async(std::launch::async, [service = app.get(), context = std::move(context),
+                                                         playlist = std::move(choices.destinations.at(chosen - 1))] {
+        auto account = service->store.server(context.server);
+        if (!service->store.networkAvailable(account.id) || account.connectionRevision != context.revision)
+            throw Error("The server connection changed. Open the playlist menu again.");
+        auto api = service->http.connect(account);
+        size_t added;
+        try { added = api->appendPlaylistTracks(playlist.id, context.ids); }
+        catch (...) {
+            // A lost reply may follow a successful append. Refresh, but never replay it.
+            service->catalog.playlistSaved(account.id, playlist.id);
+            throw;
+        }
+        service->catalog.playlistSaved(account.id, playlist.id);
+        return "Added " + std::to_string(added) + (added == context.ids.size() ? "" : " of " + std::to_string(context.ids.size())) +
+            (context.ids.size() == 1 ? " track to " : " tracks to ") + playlist.name + ".";
+    });
+    setStatus("Adding to server playlist...");
 }
 
 std::optional<BrowseLocation> View::sharingTarget() const {
@@ -4601,9 +4785,12 @@ INT_PTR CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         case WM_KEYDOWN: if (w == VK_ESCAPE) view->cancelDrag(); break;
         case inputDevicesChanged: view->refreshInputLayout(); return TRUE;
         case dividerReleased: view->finishDividerDrag(); return TRUE;
-        case WM_CONTEXTMENU:
-            if (view->headerMenu(reinterpret_cast<HWND>(w),{static_cast<short>(LOWORD(l)),static_cast<short>(HIWORD(l))})) return TRUE;
+        case WM_CONTEXTMENU: {
+            const auto control = reinterpret_cast<HWND>(w);
+            POINT point{static_cast<short>(LOWORD(l)),static_cast<short>(HIWORD(l))};
+            if (view->headerMenu(control, point) || view->trackMenu(control, point)) return TRUE;
             break;
+        }
         case WM_SIZE: view->layout(LOWORD(l), HIWORD(l)); return TRUE;
         case 0x02e3: { // WM_DPICHANGED_AFTERPARENT on per-monitor-aware hosts
             RECT bounds{};
@@ -4618,6 +4805,14 @@ INT_PTR CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         case WM_NOTIFY: {
             auto notification = reinterpret_cast<NMHDR*>(l);
             const bool previewList = notification->idFrom == IDC_RESULTS;
+            if (notification->code == NM_RCLICK && (previewList || notification->hwndFrom == view->list)) {
+                auto point = reinterpret_cast<NMITEMACTIVATE*>(l)->ptAction;
+                ClientToScreen(notification->hwndFrom, &point);
+                if (view->trackMenu(notification->hwndFrom, point)) {
+                    SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, TRUE);
+                    return TRUE;
+                }
+            }
             if (notification->code == NM_CUSTOMDRAW && (previewList || notification->hwndFrom == view->list)) {
                 auto& draw = *reinterpret_cast<NMLVCUSTOMDRAW*>(l);
                 if (draw.nmcd.dwDrawStage == CDDS_PREPAINT) {
@@ -4675,6 +4870,7 @@ INT_PTR CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             break;
         }
         case WM_TIMER:
+            if (w == playlistMenuTimer) { view->showTrackMenu(); return TRUE; }
             if (w == viewTimer) view->refresh();
             if (w == coverSettleTimer) view->settleCoverScroll();
             if (w == coverRetryTimer) { KillTimer(hwnd, coverRetryTimer); view->updateArtworkViewport(true); }
@@ -4697,6 +4893,7 @@ INT_PTR CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         case populateTiles: view->fillTiles(); return TRUE;
         case albumHeaderChanged: view->positionAlbumHeader(reinterpret_cast<HWND>(w)); return TRUE;
         case selectionChanged: view->updateSelection(); return TRUE;
+        case playlistEditFinished: view->setStatus(*reinterpret_cast<const std::string*>(l)); return TRUE;
         case WM_DESTROY:
             if (app && app->activeView == hwnd) {
                 app->forgetView(hwnd);

@@ -1333,6 +1333,59 @@ public:
         return result;
     } catch (const NativeApiUnavailable&) { return Subsonic::songs(query, offset); }
 
+    std::vector<ServerPlaylist> editablePlaylists() override {
+        std::vector<ServerPlaylist> result;
+        std::set<std::string> seen;
+        for (int offset = 0;; offset += pageSize) {
+            auto page = list("playlist", offset, "id", {});
+            for (Json node : page.array()) {
+                auto playlist = readPlaylist(node);
+                if (!seen.insert(playlist.id).second) throw Error("The server playlist list changed. Try again.");
+                if (!admin_ && (userId_.empty() || node.at("ownerId").string() != userId_)) continue;
+                if (node.at("sync").boolean().value_or(false) || node.at("rules").value.is_object() ||
+                    !node.at("validUntil").string().empty()) continue;
+                result.push_back(std::move(playlist));
+            }
+            if (page.array().size() < pageSize) break;
+            if (offset > INT_MAX - 2 * pageSize) throw Error("The playlist list exceeds the supported size.");
+        }
+        return result;
+    }
+
+    std::vector<ServerPlaylist> playlistsContaining(const std::string& song) override {
+        if (!usableId(song) || song == "." || song == "..") throw Error("Select a server track first.");
+        auto url = server_.url + "/api/song/";
+        appendEscaped(url, song);
+        auto response = nativeRequest(url + "/playlists");
+        auto page = readJson(*response);
+        if (!page.value.is_array()) throw Error("Navidrome did not return a list of playlists.");
+        std::set<std::string> seen;
+        std::vector<ServerPlaylist> result;
+        for (Json node : page.array()) {
+            auto playlist = readPlaylist(node);
+            // A track can occur more than once in the same playlist.
+            if (seen.insert(playlist.id).second) result.push_back(std::move(playlist));
+        }
+        return result;
+    }
+
+    size_t appendPlaylistTracks(const std::string& playlist, const std::vector<std::string>& songs) override {
+        if (!usableId(playlist) || songs.empty() || !std::all_of(songs.begin(), songs.end(), usableId))
+            throw Error("Select a server playlist and at least one track.");
+        std::string body = "{\"ids\":[";
+        for (const auto& song : songs) {
+            if (body.back() != '[') body += ',';
+            body += jsonString(song);
+        }
+        body += "]}";
+        auto response = nativeRequest(playlistUrl(playlist) + "/tracks", L"POST", body);
+        if (response->status == 403) throw Error("This account cannot edit that playlist.");
+        auto count = readJson(*response).at("added").value.get_uint64();
+        if (count.error() || count.value_unsafe() > songs.size())
+            throw Error("Navidrome did not confirm the number added. Check the playlist before trying again.");
+        return static_cast<size_t>(count.value_unsafe());
+    }
+
     std::vector<Track> missingTracks() override {
         requireMissingAdmin();
         std::vector<Track> tracks;
@@ -1402,6 +1455,12 @@ private:
     std::string token_;
     std::string userId_;
     bool admin_ = false;
+    static ServerPlaylist readPlaylist(const Json& node) {
+        ServerPlaylist playlist{node.at("id").string(), node.at("name").string(), node.at("ownerName").string()};
+        if (!usableId(playlist.id)) throw Error("Navidrome returned a playlist without a usable ID.");
+        if (playlist.name.empty()) playlist.name = playlist.id;
+        return playlist;
+    }
     void requireMissingAdmin() {
         if (token_.empty()) token_ = login();
         if (!admin_) throw Error("Only a Navidrome administrator can manage missing tracks.");

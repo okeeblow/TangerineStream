@@ -605,7 +605,7 @@ void checkJukebox(ServerApi& api, std::atomic_bool& allowed, const std::vector<s
     std::cout<<"PASS shared jukebox queue, duplicate songs, transport, volume, and revoked access"<<std::endl;
 }
 
-void checkPlaylistEditor(HttpClient& http,const Server& account) {
+void checkPlaylistEditor(HttpClient& http,const Server& account,const std::vector<std::string>& songs) {
     const auto mix=parseSmartPlaylistFile(R"({
         // A missing name uses the filename.
         "public": true, "comment": "https://example.invalid/a/*b*/",
@@ -657,6 +657,27 @@ void checkPlaylistEditor(HttpClient& http,const Server& account) {
                 "The playlist visibility or contents did not survive a fresh read");
     }
     std::cout<<"PASS private and public visibility on an ordinary playlist, including track order"<<std::endl;
+    Response login(http,account.url+"/auth/login",L"POST",L"Content-Type: application/json\r\n",
+                   navidromeLoginBody(account.user,account.password));
+    simdjson::dom::parser parser;
+    const auto token=field(parser.parse(login.text()).value(),"token");
+    Response create(http,account.url+"/api/playlist",L"POST",L"Content-Type: application/json\r\nx-nd-authorization: Bearer "+
+                    wide(token)+L"\r\n",R"({"name":"Fixture requests & repeats","rules":null})");
+    auto destination=field(parser.parse(create.text()).value(),"id");
+    auto choices=api->editablePlaylists();
+    require(choices.size()==1 && choices.front().id==destination,"Playlist chooser offered an unowned or smart destination");
+    const auto first=songs.at(0),second=songs.at(1);
+    auto memberCount=[&](const std::string& song) {
+        const auto matches=api->playlistsContaining(song);
+        return std::count_if(matches.begin(),matches.end(),[&](const auto& p){return p.id==destination;});
+    };
+    require(memberCount(first)==0 && api->appendPlaylistTracks(destination,{first,second,first})==3 &&
+            memberCount(first)==1,"Appending tracks did not update membership or deduplicate matching playlists");
+    const auto entries=api->browse({BrowseKind::playlistTracks,destination,{}},{},0).tracks;
+    require(entries.size()==3 && entries[0].id==first && entries[1].id==second && entries[2].id==first,
+            "Append did not preserve duplicates and track order");
+    require(api->appendPlaylistTracks(destination,{"no-longer-accessible",second})==1,"Partial append count was lost");
+    std::cout<<"PASS editable server playlist choices, ordered append, partial counts, and song membership"<<std::endl;
 }
 }
 
@@ -712,7 +733,7 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
         checkLibraries(fixture,http,account);
         checkFailures(fixture,store,http,account);
         {std::lock_guard lock(fixture.mutex);fixture.overlay=false;}
-        checkPlaylistEditor(http,account);
+        checkPlaylistEditor(http,account,songs);
         checkJukebox(*http.connect(account),jukeboxAllowed,songs);
         auto api=http.connect(account);
         require(api->hasShareRole() && api->createSharingLink(songs.at(0)).starts_with(account.url+"/share/"),

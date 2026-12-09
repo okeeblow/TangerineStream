@@ -40,6 +40,9 @@ struct SmartPlaylist {
     bool publicPlaylist = false;
     bool autoImported = false;
 };
+struct ServerPlaylist {
+    std::string id, name, owner;
+};
 SmartPlaylist parseSmartPlaylistFile(std::string contents, const std::string& filenameStem);
 
 struct LibraryStatus {
@@ -125,6 +128,11 @@ public:
     virtual bool listenForChanges(HANDLE, const EventReceiver&) { return false; }
     virtual BrowsePage browse(const BrowseLocation& location, const std::string& query, int offset) = 0;
     virtual void setPlaylistPublic(const std::string& id, bool visible) = 0;
+    virtual std::vector<ServerPlaylist> editablePlaylists() { throw Error("Server playlist editing requires Navidrome."); }
+    virtual std::vector<ServerPlaylist> playlistsContaining(const std::string&) { throw Error("Playlist lookup requires Navidrome."); }
+    virtual size_t appendPlaylistTracks(const std::string&, const std::vector<std::string>&) {
+        throw Error("Server playlist editing requires Navidrome.");
+    }
     virtual std::vector<Track> missingTracks() { throw Error("Missing Tracks requires Navidrome."); }
     virtual void clearMissingTracks(const std::vector<std::string>&) { throw Error("Missing Tracks requires Navidrome."); }
     virtual SmartPlaylist smartPlaylist(const std::string&) {

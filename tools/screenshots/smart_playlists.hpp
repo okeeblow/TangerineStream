@@ -11,8 +11,10 @@ public:
     std::string save(const std::string& id, const std::string& body);
     std::string get(const std::string& id, bool tracks) const;
     std::vector<std::string> headers(const std::string& filter) const;
+    size_t append(const std::string& id, const std::string& body);
+    std::vector<std::string> containing(const std::string& song) const;
 private:
-    struct Playlist { std::string id, body; };
+    struct Playlist { std::string id, body; std::vector<std::string> songs; };
     std::string render(const Playlist& playlist, bool tracks) const;
     const Fixture& music_;
     mutable std::mutex mutex_;
