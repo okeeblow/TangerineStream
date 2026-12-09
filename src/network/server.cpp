@@ -1587,6 +1587,89 @@ public:
         }
     }
 
+    UserDirectory userDirectory() override {
+        requireUserAdmin();
+        UserDirectory directory;
+        directory.signedIn = userId_;
+        std::set<std::string> users;
+        for (const auto endpoint : {std::string_view("user"), std::string_view("library")}) {
+            for (int offset = 0;; offset += pageSize) {
+                const auto page = list(endpoint.data(), offset, "id", {});
+                for (Json record : page.array()) {
+                    if (endpoint == "user") {
+                        auto user = readManagedUser(record);
+                        if (!users.insert(user.id).second) throw Error("The user list changed. Refresh it and try again.");
+                        directory.users.push_back(std::move(user));
+                    } else {
+                        const auto id = userLibraryId(record);
+                        if (!directory.libraries.emplace(id, record.at("name").string()).second)
+                            throw Error("The library list changed. Refresh it and try again.");
+                        if (record.at("defaultNewUsers").boolean().value_or(false)) directory.defaultLibraries.insert(id);
+                    }
+                }
+                if (page.array().size() < pageSize) break;
+                if (offset > INT_MAX - 2 * pageSize) throw Error("The directory exceeds the supported size.");
+            }
+        }
+        std::sort(directory.users.begin(), directory.users.end(), [](const auto& a, const auto& b) { return a.login < b.login; });
+        return directory;
+    }
+
+    std::string saveUser(const ManagedUser& user, const std::string& password) override {
+        requireUserAdmin();
+        if (user.login.empty() || user.name.empty() || (user.id.empty() && password.empty()))
+            throw Error("Enter a username, display name, and a password for a new user.");
+        auto url = managedUserUrl(user.id);
+        auto body = "{\"userName\":" + jsonString(user.login) + ",\"name\":" + jsonString(user.name) +
+                    ",\"email\":" + jsonString(user.email) + ",\"isAdmin\":" + (user.admin ? "true" : "false");
+        if (!password.empty()) body += ",\"password\":" + jsonString(password);
+        if (!user.id.empty()) {
+            auto record = currentManagedUser(user);
+            if (user.id == userId_ && (!user.admin || user.login != record.at("userName").string() || !password.empty()))
+                throw Error("Use another administrator connection to change the signed-in account's login or role.");
+            // Navidrome's PUT replaces the whole record. Carry fields not edited here forward,
+            // including the user's listen filter and timestamps.
+            simdjson::dom::object fields;
+            if (record.value.get_object().get(fields)) throw Error("Navidrome did not return the selected user.");
+            for (auto field : fields) {
+                if (field.key == "userName" || field.key == "name" || field.key == "email" || field.key == "isAdmin" ||
+                    field.key == "libraries" || field.key == "password" || field.key == "currentPassword") continue;
+                body += "," + jsonString(field.key) + ":" + simdjson::minify(field.value);
+            }
+        }
+        auto response = nativeRequest(url, user.id.empty() ? L"POST" : L"PUT", body + "}");
+        checkUserWrite(*response);
+        if (!user.id.empty()) return user.id;
+        auto id = readJson(*response).at("id").string();
+        if (!usableId(id)) throw Error("Navidrome did not confirm the new user. Refresh the list before trying again.");
+        return id;
+    }
+
+    void setUserLibraries(const ManagedUser& user, const std::set<int>& ids) override {
+        requireUserAdmin();
+        if (ids.empty()) throw Error("Navidrome requires at least one library for a regular user.");
+        auto record = currentManagedUser(user);
+        auto current = readManagedUser(record);
+        if (current.admin) throw Error("Administrators already have access to every library.");
+        if (current.libraries != user.libraries) throw Error("Library access changed. Refresh it before saving.");
+        std::string body = "{\"libraryIds\":[";
+        for (auto id : ids) {
+            if (id <= 0) throw Error("Invalid library ID.");
+            if (body.back() != '[') body += ',';
+            body += std::to_string(id);
+        }
+        auto response = nativeRequest(managedUserUrl(user.id) + "/library", L"PUT", body + "]}");
+        checkUserWrite(*response);
+    }
+
+    void removeUser(const ManagedUser& user) override {
+        requireUserAdmin();
+        if (user.id == userId_) throw Error("The signed-in administrator cannot be deleted here.");
+        currentManagedUser(user);
+        auto response = nativeRequest(managedUserUrl(user.id), L"DELETE");
+        checkUserWrite(*response);
+    }
+
     SmartPlaylist smartPlaylist(const std::string& id) override {
         auto response = nativeRequest(playlistUrl(id));
         auto playlist = readJson(*response);
@@ -1711,6 +1794,53 @@ private:
             appendEscaped(url, id);
         }
         return url;
+    }
+
+    void requireUserAdmin() {
+        if (token_.empty()) token_ = login();
+        if (!admin_ || userId_.empty()) throw Error("Only a Navidrome administrator can manage users and library access.");
+    }
+    static int userLibraryId(const Json& record) {
+        const auto id = record.at("id").value.get_int64();
+        if (id.error() || id.value_unsafe() <= 0 || id.value_unsafe() > INT_MAX) throw Error("Invalid library ID.");
+        return static_cast<int>(id.value_unsafe());
+    }
+    static ManagedUser readManagedUser(const Json& record) {
+        ManagedUser user;
+        user.id = record.at("id").string();
+        user.login = record.at("userName").string();
+        user.name = record.at("name").string();
+        user.email = record.at("email").string();
+        user.updated = record.at("updatedAt").string();
+        auto admin = record.at("isAdmin").boolean();
+        if (!usableId(user.id) || user.login.empty() || !admin) throw Error("Navidrome returned an incomplete user.");
+        user.admin = *admin;
+        for (Json library : record.at("libraries").entries()) user.libraries.insert(userLibraryId(library));
+        return user;
+    }
+    std::string managedUserUrl(const std::string& id) const {
+        auto url = server_.url + "/api/user";
+        if (!id.empty()) {
+            if (!usableId(id) || id == "." || id == "..") throw Error("Invalid user ID.");
+            url += '/';
+            appendEscaped(url, id);
+        }
+        return url;
+    }
+    JsonDocument currentManagedUser(const ManagedUser& user) {
+        if (user.id.empty()) throw Error("Select a server user first.");
+        auto response = nativeRequest(managedUserUrl(user.id));
+        auto record = readJson(*response);
+        if (record.at("id").string() != user.id || record.at("updatedAt").string() != user.updated)
+            throw Error("The server user changed. Refresh the list before saving.");
+        return record;
+    }
+    static void checkUserWrite(const Response& response) {
+        if (response.status == 403) throw Error("Navidrome denied permission to manage this user.");
+        if (response.status == 404) throw Error("This user or library no longer exists.");
+        if (response.status == 422 || response.status == 409)
+            throw Error("Navidrome rejected the change. Check the username and account details.");
+        if (response.status < 200 || response.status >= 300) throw Error("Navidrome could not complete the user change.");
     }
 
     JsonDocument list(const char* endpoint, int offset, const char* order, Parameters parameters,

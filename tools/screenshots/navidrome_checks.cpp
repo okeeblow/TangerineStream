@@ -1,6 +1,7 @@
 #include <httplib.h>
 #include "navidrome_checks.hpp"
 #include "player_profile_fixture.hpp"
+#include "user_access_fixture.hpp"
 #include "demo.hpp"
 #include "catalog/browse_sort.hpp"
 #include "catalog/collection.hpp"
@@ -684,7 +685,7 @@ void checkPlaylistEditor(HttpClient& http,const Server& account,const std::vecto
 
 void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string& user,const std::string& password,
                     const std::string& token,std::atomic_bool& jukeboxAllowed,std::atomic_bool& sharingEnabled,
-                    std::atomic_bool& missingAdmin,const std::vector<std::string>& songs,std::atomic_bool& transcodingConfigured) {
+                    std::atomic_bool& accountIsAdmin,const std::vector<std::string>& songs,std::atomic_bool& transcodingConfigured) {
     EventsFixture fixture;
     server.set_pre_routing_handler([&](const auto& req,auto& res) {return fixture.handle(req,res,token,user,password);});
     const int port=server.bind_to_any_port(loopback.address());
@@ -718,7 +719,7 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
         bool adminRequired=false;
         try { http.connect(account)->missingTracks(); } catch (const Error&) { adminRequired=true; }
         require(adminRequired,"An ordinary account could manage missing tracks");
-        missingAdmin=true;
+        accountIsAdmin=true;
         auto missingApi=http.connect(account);
         auto missing=missingApi->missingTracks();
         require(missing.size()==3 && missing.front().title=="Encore" &&
@@ -730,7 +731,7 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
         missingApi->clearMissingTracks({"lost & found","old mix"});
         auto remaining=missingApi->missingTracks();
         require(remaining.size()==1 && remaining.front().id=="control","Clear did not preserve the unselected missing track");
-        missingAdmin=false;
+        accountIsAdmin=false;
         std::cout<<"PASS admin-only missing tracks, cached status, and scoped removal"<<std::endl;
         checkDiscOrder(http,account);
         checkMusicTags(http,account);
@@ -744,10 +745,13 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
         auto limited=api->scanProgress(ScanCommand::status);
         checkPlayerProfiles(*http.connect(account),false);
         require(!limited.canStart && !limited.running,"A listener was offered administrator scan controls");
+        bool directoryDenied=false;
+        try {http.connect(account)->userDirectory();} catch (const Error&) {directoryDenied=true;}
+        require(directoryDenied,"An ordinary account could manage server users");
         bool scanDenied=false;
         try {api->scanProgress(ScanCommand::full);} catch (const Error&) {scanDenied=true;}
         require(scanDenied,"An ordinary listener could start a full scan");
-        missingAdmin=true;
+        accountIsAdmin=true;
         auto idle=api->scanProgress(ScanCommand::status);
         checkPlayerProfiles(*http.connect(account),true);
         transcodingConfigured=false;
@@ -758,6 +762,8 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
         try {locked->removeTranscoding(lockedProfiles.profiles.front());} catch (const Error&) {profileDenied=true;}
         require(profileDenied,"Removed a profile with transcoding configuration disabled");
         transcodingConfigured=true;
+        auto userAdminApi=http.connect(account);
+        checkUserDirectory(*userAdminApi);
         require(!idle.running && idle.canStart,"The scan controls did not reflect administrator access");
         for (auto mode:{ScanCommand::quick,ScanCommand::full}) {
             auto starting=api->scanProgress(mode);
@@ -768,7 +774,10 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
                     "Scan progress did not reflect completion");
         }
         std::cout<<"PASS quick and full server scans, progress, and completion"<<std::endl;
-        missingAdmin=false;
+        accountIsAdmin=false;
+        bool revokedDirectory=false;
+        try {userAdminApi->userDirectory();} catch (const Error&) {revokedDirectory=true;}
+        require(revokedDirectory,"A previously authenticated administrator retained user access after losing the role");
         const auto url=api->createSharingLink(songs.at(0));
         require(api->hasShareRole() && url.starts_with(account.url+"/share/"),
                 "Expected a public sharing link from Navidrome");

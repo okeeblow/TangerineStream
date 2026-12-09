@@ -2,6 +2,7 @@
 
 #include "core/model.hpp"
 #include "network/player_settings.hpp"
+#include "network/managed_users.hpp"
 #include <windows.h>
 #include <winhttp.h>
 #include <atomic>
@@ -129,6 +130,10 @@ public:
     virtual void removePlayer(const RegisteredPlayer&) { throw Error("Player management requires Navidrome."); }
     virtual std::string saveTranscoding(const TranscodingProfile&, const TranscodingProfile&) { throw Error("Transcoding profiles require Navidrome."); }
     virtual void removeTranscoding(const TranscodingProfile&) { throw Error("Transcoding profiles require Navidrome."); }
+    virtual UserDirectory userDirectory() { throw Error("User management requires Navidrome."); }
+    virtual std::string saveUser(const ManagedUser&, const std::string&) { throw Error("User management requires Navidrome."); }
+    virtual void removeUser(const ManagedUser&) { throw Error("User management requires Navidrome."); }
+    virtual void setUserLibraries(const ManagedUser&, const std::set<int>&) { throw Error("Library access requires Navidrome."); }
     virtual MusicLibraries musicLibraries() = 0;
     virtual std::vector<std::string> libraryAlbumIds(const std::string& library, int offset) = 0;
     virtual void ping() = 0;

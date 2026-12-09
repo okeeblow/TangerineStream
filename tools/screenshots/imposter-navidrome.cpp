@@ -4,6 +4,7 @@
 #include "smart_playlists.hpp"
 #include "managed_shares.hpp"
 #include "player_profile_fixture.hpp"
+#include "user_access_fixture.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cctype>
@@ -481,14 +482,14 @@ void rest(Catalog& db,SmartPlaylists& smart,Jukebox& jukebox,ScanFixture& scanne
 }
 } // namespace
 
-void serve(const std::filesystem::path& file,Loopback loopback,const std::string& user,const std::string& password,bool checkNative,bool libraryExample,bool missingExample) {
+void serve(const std::filesystem::path& file,Loopback loopback,const std::string& user,const std::string& password,bool checkNative,bool libraryExample,bool adminExample) {
     Catalog catalog(file,libraryExample);
     SmartPlaylists smart(catalog.music());
     Jukebox jukebox;
     ScanFixture scanner;
     ManagedShares shares;
     std::atomic_bool sharingEnabled{true};
-    std::atomic_bool missingAdmin{missingExample};
+    std::atomic_bool accountIsAdmin{adminExample};
     std::mutex missingMutex;
     std::map<std::string,std::string> missingFiles{{"lost & found","Albums/Absent.flac"},
         {"old mix","Singles/Original Mix.flac"},{"control","Live/Encore.flac"}};
@@ -499,18 +500,19 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
     http.set_keep_alive_max_count(1);
     auto token=tangerine::randomHex();
     std::atomic_bool transcodingConfigured{true};
-    registerPlayerProfiles(http,token,user,missingAdmin,transcodingConfigured);
+    registerPlayerProfiles(http,token,user,accountIsAdmin,transcodingConfigured);
+    registerUserDirectory(http,token,user,accountIsAdmin);
     http.new_task_queue=[] {return new httplib::ThreadPool(12);};
     http.Post("/auth/login",[&](const Request& request,Reply& reply) {
         simdjson::dom::parser parser;
         Element body;
         if (parser.parse(request.body).get(body) || field(body,"username")!=user || field(body,"password")!=password)
             reply.status=401;
-        else json(reply,"{\"id\":\"fixture-owner\","+property("isAdmin",missingAdmin ? "true" : "false")+","+property("token",jsonString(token))+"}");
+        else json(reply,"{\"id\":\"fixture-owner\","+property("isAdmin",accountIsAdmin ? "true" : "false")+","+property("token",jsonString(token))+"}");
     });
     auto missing=[&](const Request& request,Reply& reply) {
         if (request.get_header_value("x-nd-authorization")!="Bearer "+token) {reply.status=401;return;}
-        if (!missingAdmin) {reply.status=403;return;}
+        if (!accountIsAdmin) {reply.status=403;return;}
         std::lock_guard lock(missingMutex);
         if (request.method=="GET") {
             std::string rows;
@@ -622,7 +624,7 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
         auto salt=param(request,"s");
         if (param(request,"u")!=user || salt.empty() || param(request,"t")!=tangerine::md5(password+salt))
             return subsonic(reply,"\"error\":{\"code\":40,\"message\":\"Wrong credentials\"}",false);
-        rest(catalog,smart,jukebox,scanner,shares,missingAdmin,sharingEnabled,request,reply);
+        rest(catalog,smart,jukebox,scanner,shares,accountIsAdmin,sharingEnabled,request,reply);
         if (request.matches[1]=="stream" && reply.status!=404) {
             std::lock_guard lock(streamMutex);
             lastStream=param(request,"id");
@@ -637,7 +639,7 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
     });
     http.Get(R"(/rest/([A-Za-z0-9]+)\.view)",authenticatedRest);
     http.Post(R"(/rest/(jukeboxControl|createShare|startScan)\.view)",authenticatedRest);
-    if (checkNative) return checkNavidrome(http,loopback,user,password,token,jukebox.allowed,sharingEnabled,missingAdmin,
+    if (checkNative) return checkNavidrome(http,loopback,user,password,token,jukebox.allowed,sharingEnabled,accountIsAdmin,
                                           catalog.music().playback,transcodingConfigured);
     int port=http.bind_to_any_port(loopback.address());
     if (port<=0) throw Error("Could not bind a loopback port.");
@@ -718,8 +720,10 @@ int wmain(int argc,wchar_t** argv) {
             else demo::checkRecovery(origin,user,password);
         }
         else if (command==L"refresh") demo::exportLibrary(argv[2],user,password,gallery?argv[3]:L"");
-        else if (command==L"serve" || command==L"serve-libraries" || command==L"serve-missing" || command==L"check-navidrome")
-            demo::serve(argv[2],loopback,user,password,command==L"check-navidrome",command==L"serve-libraries",command==L"serve-missing");
+        else if (command==L"serve" || command==L"serve-libraries" || command==L"serve-missing" ||
+                 command==L"serve-users" || command==L"check-navidrome")
+            demo::serve(argv[2],loopback,user,password,command==L"check-navidrome",command==L"serve-libraries",
+                        command==L"serve-missing" || command==L"serve-users");
         else throw tangerine::Error("Unknown imposter-navidrome command.");
         return 0;
     } catch (const std::exception& error) {
