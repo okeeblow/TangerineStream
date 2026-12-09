@@ -65,6 +65,7 @@ std::string SmartPlaylists::render(const Playlist& playlist, bool tracks) const 
     result.pop_back();
     result += ",\"id\":" + jsonString(playlist.id) + ",\"ownerId\":\"fixture-owner\",\"sync\":false,\"songCount\":" +
               std::to_string(selected.size()) + ",\"updatedAt\":" + jsonString(std::to_string(playlist.revision));
+    if (playlist.uploaded) result += ",\"uploadedImage\":\"fixture.png\"";
     if (tracks) {
         result += ",\"entry\":[";
         for (const auto& match : selected) {
@@ -80,7 +81,10 @@ std::string SmartPlaylists::save(const std::string& id, const std::string& body)
     std::lock_guard lock(mutex_);
     if (!id.empty() && !lists_.count(id)) throw Error("Unknown smart playlist.");
     Playlist playlist{id.empty() ? "smart-" + tangerine::randomHex() : id,body,id.empty() ? std::vector<std::string>{} : lists_.at(id).songs};
-    if (!id.empty()) playlist.revision = lists_.at(id).revision + 1;
+    if (!id.empty()) {
+        playlist.revision = lists_.at(id).revision + 1;
+        playlist.uploaded = lists_.at(id).uploaded;
+    }
     auto response = render(playlist,false);
     if (id.empty()) response = "{\"id\":" + jsonString(playlist.id) + "}";
     lists_[playlist.id] = std::move(playlist);
@@ -169,6 +173,13 @@ std::string SmartPlaylists::importM3U(const std::string& m3u) {
     playlist.body = "{\"name\":" + jsonString(name) + "}";
     lists_[playlist.id] = std::move(playlist);
     return "#EXTM3U\n#PLAYLIST:" + name + "\n" + paths;
+}
+
+void SmartPlaylists::artwork(const std::string& id, bool uploaded) {
+    std::lock_guard lock(mutex_);
+    auto& playlist = lists_.at(id);
+    playlist.uploaded = uploaded;
+    ++playlist.revision;
 }
 
 std::vector<std::string> SmartPlaylists::containing(const std::string& song) const {

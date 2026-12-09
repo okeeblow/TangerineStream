@@ -17,8 +17,9 @@ public:
     void editEntry(const std::string& id, int position, int destination);
     bool erase(const std::string& id);
     std::string importM3U(const std::string& m3u);
+    void artwork(const std::string& id, bool uploaded);
 private:
-    struct Playlist { std::string id, body; std::vector<std::string> songs; int revision = 1; };
+    struct Playlist { std::string id, body; std::vector<std::string> songs; int revision = 1; bool uploaded = false; };
     std::string render(const Playlist& playlist, bool tracks) const;
     const Fixture& music_;
     mutable std::mutex mutex_;

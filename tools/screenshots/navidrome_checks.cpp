@@ -715,7 +715,20 @@ void checkPlaylistEditor(HttpClient& http,const Server& account,const std::vecto
     state=api->ordinaryPlaylist(importedId);
     require(state.entries.size()==3 && state.entries[0].song==second && state.entries[1].song==first &&
             state.entries[2].song==second, "M3U import changed order or lost a duplicate");
-    std::cout<<"PASS M3U import, unresolved paths, and preserved repeats"<<std::endl;
+    bool invalidImage=false;
+    try {api->setPlaylistImage(importedId,{},std::string("not an image"));} catch (const Error&) {invalidImage=true;}
+    require(invalidImage && api->ordinaryPlaylist(importedId).uploadedImage.empty(),"Invalid artwork was accepted");
+    constexpr char pixel[]="GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff"
+                           ",\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0;";
+    api->setPlaylistImage(importedId,{},std::string(pixel,sizeof(pixel)-1));
+    state=api->ordinaryPlaylist(importedId);
+    require(!state.uploadedImage.empty(),"Server did not retain uploaded artwork");
+    bool changedImage=false;
+    try {api->setPlaylistImage(importedId,{},std::nullopt);} catch (const Error&) {changedImage=true;}
+    require(changedImage,"Stale image removal was accepted");
+    api->setPlaylistImage(importedId,state.uploadedImage,std::nullopt);
+    require(api->ordinaryPlaylist(importedId).uploadedImage.empty(),"Server retained removed artwork");
+    std::cout<<"PASS M3U import, unresolved paths, preserved repeats, binary artwork upload and removal"<<std::endl;
 }
 }
 

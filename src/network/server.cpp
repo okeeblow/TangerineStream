@@ -1521,6 +1521,7 @@ public:
     OrdinaryPlaylist ordinaryPlaylist(const std::string& id) override {
         auto header = editableHeader(id);
         OrdinaryPlaylist playlist{id, header.at("name").string(), header.at("updatedAt").string(), {}};
+        playlist.uploadedImage = header.at("uploadedImage").string();
         auto url = playlistUrl(id) + "/tracks";
         int previous = 0;
         for (int offset = 0;; offset += pageSize) {
@@ -1574,6 +1575,26 @@ public:
         auto count = entries(saved);
         return "Imported " + std::to_string(count) + " of " + std::to_string(total) +
                (total == 1 ? " track. " : " tracks. ") + "See Playlists on this server.";
+    }
+
+    void setPlaylistImage(const std::string& id, const std::string& previous, const std::optional<std::string>& image) override {
+        auto header = editableHeader(id);
+        if (header.at("uploadedImage").string() != previous)
+            throw Error("The playlist artwork changed. Refresh the editor.");
+        auto url = playlistUrl(id) + "/image";
+        std::unique_ptr<Response> response;
+        if (image) {
+            if (image->empty()) throw Error("Choose a nonempty image file.");
+            const auto boundary = "TangerineStream" + randomHex();
+            auto body = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"image\"; filename=\"cover\"\r\n"
+                        "Content-Type: application/octet-stream\r\n\r\n" + *image + "\r\n--" + boundary + "--\r\n";
+            response = nativeRequest(url, L"POST", body, L"multipart/form-data; boundary=" + wide(boundary));
+        } else {
+            if (previous.empty()) throw Error("This playlist has no uploaded artwork.");
+            response = nativeRequest(url, L"DELETE");
+        }
+        if (response->status == 403) throw Error("Navidrome does not permit artwork changes for this account.");
+        if (readJson(*response).at("status").string() != "ok") throw Error("Navidrome did not confirm the artwork change.");
     }
 
     std::string editOrdinaryPlaylist(const PlaylistChange& change) override {

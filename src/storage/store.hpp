@@ -93,6 +93,7 @@ public:
     Track track(Id key);
     std::string albumCover(Id server, const std::string& albumId);
     CachedArtwork artwork(Id server, const LibraryItem& item);
+    void discardArtwork(Id server, const LibraryItem& item);
     bool stageCover(const Track& track, const LibraryItem& song, const LibraryItem& album);
     void activeCover(Id key);
     Track activeCoverTrack();

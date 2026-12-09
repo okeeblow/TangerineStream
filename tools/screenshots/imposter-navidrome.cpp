@@ -564,6 +564,23 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
     http.Put(R"(/api/share/([^/]+))",shareRequest);
     http.Delete(R"(/api/share/([^/]+))",shareRequest);
     http.Post("/api/playlist",writePlaylist);
+    auto playlistImage = [&](const Request& request,Reply& reply) {
+        if (request.get_header_value("x-nd-authorization")!="Bearer "+token) {reply.status=401;return;}
+        const bool upload=request.method=="POST";
+        if (upload) {
+            auto file=request.get_file_value("image");
+            if (!(file.content.starts_with("GIF89a") || file.content.starts_with("GIF87a") ||
+                  file.content.starts_with("\x89PNG\r\n\x1a\n") || file.content.starts_with("\xff\xd8\xff") ||
+                  (file.content.size()>=12 && file.content.starts_with("RIFF") && file.content.compare(8,4,"WEBP")==0))) {
+                reply.status=400;
+                return;
+            }
+        }
+        try {smart.artwork(request.matches[1],upload);json(reply,R"({"status":"ok"})");}
+        catch (const std::exception&) {reply.status=404;}
+    };
+    http.Post(R"(/api/playlist/(smart-[a-zA-Z0-9]+)/image)",playlistImage);
+    http.Delete(R"(/api/playlist/(smart-[a-zA-Z0-9]+)/image)",playlistImage);
     const char* trackRows = R"(/api/playlist/(smart-[a-zA-Z0-9]+)/tracks)";
     const char* trackRow = R"(/api/playlist/(smart-[a-zA-Z0-9]+)/tracks/([1-9][0-9]*))";
     auto editRows = [&](const Request& request,Reply& reply) {

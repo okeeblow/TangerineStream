@@ -992,6 +992,11 @@ CachedArtwork Store::artwork(Id server, const LibraryItem& item) {
     return cached;
 }
 
+void Store::discardArtwork(Id server, const LibraryItem& item) {
+    std::scoped_lock lock(mutex_);
+    prepare("DELETE FROM artwork WHERE server=? AND cover_key=?").bind(server).bind(artworkKey(item)).run();
+}
+
 void Store::activeCover(Id key) {
     std::scoped_lock lock(mutex_);
     activeCover_ = key;

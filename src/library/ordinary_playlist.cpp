@@ -10,13 +10,14 @@
 
 namespace tangerine {
 namespace {
-std::filesystem::path choosePlaylistFile(HWND form) {
+std::filesystem::path choosePlaylistFile(HWND form, bool artwork) {
     wchar_t filename[32768]{};
     OPENFILENAMEW picker{};
     picker.lStructSize = sizeof(picker);
     picker.hwndOwner = form;
-    picker.lpstrTitle = L"Import server playlist";
-    picker.lpstrFilter = L"Playlists (*.m3u; *.m3u8)\0*.m3u;*.m3u8\0";
+    picker.lpstrTitle = artwork ? L"Upload playlist artwork" : L"Import server playlist";
+    picker.lpstrFilter = artwork ? L"Artwork (*.jpg; *.jpeg; *.png; *.gif; *.webp)\0*.jpg;*.jpeg;*.png;*.gif;*.webp\0" :
+        L"Playlists (*.m3u; *.m3u8)\0*.m3u;*.m3u8\0";
     picker.lpstrFile = filename;
     picker.nMaxFile = std::size(filename);
     picker.Flags = OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
@@ -25,14 +26,14 @@ std::filesystem::path choosePlaylistFile(HWND form) {
     return {};
 }
 
-std::string readPlaylistFile(const std::filesystem::path& file) {
+std::string readPlaylistFile(const std::filesystem::path& file, bool artwork) {
     std::ifstream input(file, std::ios::binary | std::ios::ate);
     const auto size = input.tellg();
     if (size <= 0 || size > 64 * MiB) throw Error("Choose a nonempty file of up to 64 MiB.");
     std::string bytes(static_cast<size_t>(size), '\0');
     input.seekg(0);
     if (!input.read(bytes.data(), size)) throw Error("Could not read the selected file.");
-    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), int(bytes.size()), nullptr, 0)) {
+    if (!artwork && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), int(bytes.size()), nullptr, 0)) {
         if (_wcsicmp(file.extension().c_str(), L".m3u8") == 0) throw Error("The M3U8 file is not valid UTF-8.");
         int length = MultiByteToWideChar(CP_ACP, 0, bytes.data(), int(bytes.size()), nullptr, 0);
         std::wstring local(length, L'\0');
@@ -166,7 +167,11 @@ void OrdinaryPlaylistWindow::controls() {
         (playlist_.id.empty() || loaded_) && name.find_first_not_of(L" \t\r\n") != name.npos && wide(playlist_.name) != name);
     EnableWindow(GetDlgItem(form, IDC_PLAYLIST_DELETE), available && loaded_);
     ShowWindow(GetDlgItem(form, IDC_PLAYLIST_IMPORT), playlist_.id.empty() ? SW_SHOWNA : SW_HIDE);
+    ShowWindow(GetDlgItem(form, IDC_PLAYLIST_ART), playlist_.id.empty() ? SW_HIDE : SW_SHOWNA);
+    ShowWindow(GetDlgItem(form, IDC_PLAYLIST_ART_REMOVE), playlist_.id.empty() ? SW_HIDE : SW_SHOWNA);
     EnableWindow(GetDlgItem(form, IDC_PLAYLIST_IMPORT), available && playlist_.id.empty() && !createUnconfirmed_);
+    EnableWindow(GetDlgItem(form, IDC_PLAYLIST_ART), editing);
+    EnableWindow(GetDlgItem(form, IDC_PLAYLIST_ART_REMOVE), editing && !playlist_.uploadedImage.empty());
     EnableWindow(GetDlgItem(form, IDC_PLAYLIST_RELOAD), available && !playlist_.id.empty());
     EnableWindow(GetDlgItem(form, IDC_PLAYLIST_UP), editing && row > 0);
     EnableWindow(GetDlgItem(form, IDC_PLAYLIST_DOWN), editing && row >= 0 && size_t(row + 1) < playlist_.entries.size());
@@ -177,10 +182,29 @@ void OrdinaryPlaylistWindow::command(int id) {
     if (job_.valid() || !IsWindowEnabled(GetDlgItem(window_.form, id))) return;
     if (id == IDC_PLAYLIST_RELOAD) { request(); return; }
     if (id == IDC_PLAYLIST_IMPORT) {
-        auto file = choosePlaylistFile(window_.form);
+        auto file = choosePlaylistFile(window_.form, false);
         if (!file.empty()) request([file](ServerApi& api) {
-            return api.importPlaylist(readPlaylistFile(file), utf8(file.stem().wstring()));
+            return api.importPlaylist(readPlaylistFile(file, false), utf8(file.stem().wstring()));
         }, AfterWrite::imported);
+        return;
+    }
+    if (id == IDC_PLAYLIST_ART || id == IDC_PLAYLIST_ART_REMOVE) {
+        std::filesystem::path file;
+        const auto playlist = playlist_.id;
+        auto index = SendDlgItemMessageW(window_.form, IDC_SERVERS, CB_GETCURSEL, 0, 0);
+        if (index < 0 || size_t(index) >= servers_.size()) return;
+        const auto server = servers_[index].id;
+        if (id == IDC_PLAYLIST_ART) {
+            file = choosePlaylistFile(window_.form, true);
+            if (file.empty() || playlist_.id != playlist || job_.valid()) return;
+        }
+        request([playlist, previous = playlist_.uploadedImage, store = store_, server, file](ServerApi& api) {
+            std::optional<std::string> image;
+            if (!file.empty()) image = readPlaylistFile(file, true);
+            api.setPlaylistImage(playlist, previous, image);
+            store->discardArtwork(server, {{BrowseKind::playlistTracks,playlist,{},server}, {}, "pl-" + playlist});
+            return playlist;
+        });
         return;
     }
     auto row = ListView_GetNextItem(GetDlgItem(window_.form, IDC_RESULTS), -1, LVNI_SELECTED);
@@ -266,6 +290,8 @@ void OrdinaryPlaylistWindow::layout() {
     const int bottom = area.bottom-pad-height;
     const int files = nameY + height + pad, fileButton = std::min(px(136), (width-pad)/2);
     move(IDC_PLAYLIST_IMPORT,pad,files,fileButton,height);
+    move(IDC_PLAYLIST_ART,pad,files,fileButton,height);
+    move(IDC_PLAYLIST_ART_REMOVE,2*pad+fileButton,files,fileButton,height);
     const int status = bottom-px(38), top = files+height+pad;
     move(IDC_RESULTS,pad,top,width,status-top-pad);
     auto list = GetDlgItem(form, IDC_RESULTS);
