@@ -1,3 +1,9 @@
+Tangerine Stream 0.85 (December 8th, 2026):
+* Navidrome admins can list and clear missing tracks
+* add selected songs to a server playlist
+* open a song's playlists from its right-click menu
+* play or enqueue Navidrome radio stations in WACUP
+
 Tangerine Stream 0.84 (December 6th, 2026):
 * columns, sorting, and filters for custom Navidrome tags
 * songs with two writers show up under both
