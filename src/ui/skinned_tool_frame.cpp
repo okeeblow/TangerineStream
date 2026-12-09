@@ -2,46 +2,17 @@
 #include "ui/dpi.hpp"
 
 namespace tangerine {
-LRESULT CALLBACK SkinnedToolFrame::watchSkin(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR subclass, DWORD_PTR data) {
-    auto& window = *reinterpret_cast<SkinnedToolFrame*>(data);
-    if (msg == WM_NCDESTROY) {
-        KillTimer(hwnd, settleTimer);
-        RemoveWindowSubclass(hwnd, watchSkin, subclass);
-    }
-    if (msg == WM_TIMER && w == settleTimer) {
-        KillTimer(hwnd, settleTimer);
-#ifdef IPC_CB_ONSHOWWND
-        // gen_ff can finish unwrapping the previous tool after the next one is
-        // shown. At that point the visible new embed no longer has a container.
-        if (IsWindowVisible(hwnd)) {
-            auto container = GetAncestor(hwnd, GA_ROOT);
-            if (!window.waitingForContainer_ && container == window.frame) {
-                // Let the player dispatch this outside the form's timer callback.
-                // Creating a container synchronously here can reenter gen_ff.
-                PostMessageW(window.player_, WM_WA_IPC, reinterpret_cast<WPARAM>(window.frame), IPC_CB_ONSHOWWND);
-                window.waitingForContainer_ = true;
-                SetTimer(hwnd, settleTimer, 111, nullptr);
-            } else if (window.waitingForContainer_ && container != window.frame) {
-                window.fit(container);
-            }
-        }
-#endif
-        return 0;
-    }
-    return DefSubclassProc(hwnd, msg, w, l);
-}
-void SkinnedToolFrame::fit(HWND container) const {
-    const auto dpi = windowDpi(container);
-    SetWindowPos(container, nullptr, 0, 0, MulDiv(width_, dpi, 96), MulDiv(height_, dpi, 96),
-                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+void SkinnedToolFrame::hide() const {
+    // Keep a floating Wasabi container registered while its dialog is hidden.
+    // Docked tools must not hide the player or Media Library with them.
+    auto root = GetAncestor(frame, GA_ROOT);
+    ShowWindow(root && root != ownerRoot_ && root != playerRoot_ ? root : frame, SW_HIDE);
 }
 void SkinnedToolFrame::show(HWND player, HWND owner, HINSTANCE module, int resource, DLGPROC procedure,
           LPARAM state, const std::wstring& caption, int width, int height) {
     const bool creating = !IsWindow(form);
-    player_ = player;
-    width_ = width;
-    height_ = height;
-    waitingForContainer_ = false;
+    playerRoot_ = GetAncestor(player, GA_ROOT);
+    ownerRoot_ = GetAncestor(owner, GA_ROOT);
     if (creating) {
         RECT anchor{};
         GetWindowRect(owner, &anchor);
@@ -61,20 +32,16 @@ void SkinnedToolFrame::show(HWND player, HWND owner, HINSTANCE module, int resou
             frame = nullptr;
             throw Error("The player could not open the window.");
         }
-        SetWindowSubclass(form, watchSkin, settleTimer, reinterpret_cast<DWORD_PTR>(this));
     }
     SetWindowTextW(frame, caption.c_str());
     ShowWindow(frame, SW_SHOW);
-#if defined(IPC_CB_ONSHOWWND) && defined(IPC_FF_GETCONTENTWND)
-    auto ownerRoot = GetAncestor(owner, GA_ROOT);
-    auto content = reinterpret_cast<HWND>(SendMessageW(player, WM_WA_IPC,
-        reinterpret_cast<WPARAM>(ownerRoot), IPC_FF_GETCONTENTWND));
-    if (IsWindow(content)) SetTimer(form, settleTimer, 111, nullptr);
-#endif
-    if (creating) {
-        // Modern skins wrap the classic embed in a top-level container.
-        auto container = GetAncestor(form, GA_ROOT);
-        if (container != GetAncestor(player, GA_ROOT)) fit(container);
+    auto container = GetAncestor(form, GA_ROOT);
+    const bool floating = container != ownerRoot_ && container != playerRoot_;
+    if (floating && container != frame && !IsWindowVisible(container)) ShowWindow(container, SW_SHOW);
+    if (creating && floating) {
+        const auto dpi = windowDpi(container);
+        SetWindowPos(container, nullptr, 0, 0, MulDiv(width, dpi, 96), MulDiv(height, dpi, 96),
+                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
     SetForegroundWindow(frame);
 }

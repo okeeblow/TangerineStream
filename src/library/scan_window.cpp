@@ -124,7 +124,7 @@ INT_PTR CALLBACK ScanWindow::dialog(HWND form, UINT msg, WPARAM w, LPARAM l) {
         if (msg == WM_NCDESTROY) { self->window_.form = nullptr; self->window_.frame = nullptr; }
         if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(w) == IDCANCEL)) {
             KillTimer(form, 2);
-            ShowWindow(self->window_.frame, SW_HIDE);
+            self->window_.hide();
             return TRUE;
         }
         if (msg == WM_TIMER && w == 2) {
