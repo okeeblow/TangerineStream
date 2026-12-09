@@ -50,6 +50,10 @@ struct LibraryStatus {
     std::string scan;
 };
 enum class ScanCommand { status, quick, full };
+struct ManagedShare {
+    std::string id, description, contents, owner, expiresAt, url, updatedAt;
+    bool downloadable = false;
+};
 struct ScanProgress {
     bool running, canStart;
     int files, folders;
@@ -124,6 +128,9 @@ public:
     virtual bool hasJukeboxRole() = 0;
     virtual bool hasShareRole() = 0;
     virtual ScanProgress scanProgress(ScanCommand command) = 0;
+    virtual std::vector<ManagedShare> managedShares() { throw Error("Share Management requires Navidrome."); }
+    virtual void saveShare(const ManagedShare&) { throw Error("Share Management requires Navidrome."); }
+    virtual void revokeShare(const ManagedShare&) { throw Error("Share Management requires Navidrome."); }
     virtual std::string createSharingLink(const std::string& id) = 0;
     virtual JukeboxQueue jukeboxQueue() = 0;
     virtual void addToJukebox(const std::vector<std::string>& ids) = 0;

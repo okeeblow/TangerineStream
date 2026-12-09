@@ -2,6 +2,7 @@
 #include "demo.hpp"
 #include "navidrome_checks.hpp"
 #include "smart_playlists.hpp"
+#include "managed_shares.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cctype>
@@ -375,7 +376,7 @@ struct ScanFixture {
     }
 };
 
-void rest(Catalog& db,SmartPlaylists& smart,Jukebox& jukebox,ScanFixture& scanner,bool isAdmin,bool sharingEnabled,const Request& request,Reply& reply) {
+void rest(Catalog& db,SmartPlaylists& smart,Jukebox& jukebox,ScanFixture& scanner,ManagedShares& shares,bool isAdmin,bool sharingEnabled,const Request& request,Reply& reply) {
     std::string route=request.matches[1];
     auto id=param(request,"id");
     if (route=="getUser" && param(request,"username")==param(request,"u"))
@@ -388,15 +389,17 @@ void rest(Catalog& db,SmartPlaylists& smart,Jukebox& jukebox,ScanFixture& scanne
     }
     if (route=="startScan" && !isAdmin) return subsonic(reply,R"("error":{"code":50,"message":"Administrator access required"})",false);
     if (route=="startScan" || route=="getScanStatus") return scanner.status(request,reply,route=="startScan");
+    if (route=="getShares") {
+        if (!sharingEnabled) return subsonic(reply,R"("error":{"code":50,"message":"Sharing is disabled"})",false);
+        return subsonic(reply,"\"shares\":{\"share\":"+shares.list(false,0,INT_MAX)+"}");
+    }
     if (route=="createShare") {
         if (!sharingEnabled) return subsonic(reply,R"("error":{"code":50,"message":"Sharing is disabled"})",false);
         bool found=false;
         for (const char* kind:{"song","album","artist","playlist"})
             found |= db.object(kind,id)!="{}";
         if (!found) return subsonic(reply,R"("error":{"code":70,"message":"Unknown share item"})",false);
-        const auto key=tangerine::randomHex();
-        const auto url="http://"+request.get_header_value("Host")+"/share/"+key;
-        return subsonic(reply,"\"shares\":{\"share\":[{"+property("id",jsonString(key))+","+property("url",jsonString(url))+"}]}");
+        return subsonic(reply,"\"shares\":{\"share\":["+shares.create("http://"+request.get_header_value("Host"),param(request,"u"))+"]}");
     }
     if (route=="jukeboxControl") return jukebox.control(db,request,reply);
     if (route=="updatePlaylist") {
@@ -482,6 +485,7 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
     SmartPlaylists smart(catalog.music());
     Jukebox jukebox;
     ScanFixture scanner;
+    ManagedShares shares;
     std::atomic_bool sharingEnabled{true};
     std::atomic_bool missingAdmin{missingExample};
     std::mutex missingMutex;
@@ -532,6 +536,23 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
             json(reply,smart.save(create ? std::string{} : request.matches[1].str(),request.body));
         } catch (const std::exception& e) {reply.status=422;reply.set_content(e.what(),"text/plain");}
     };
+    auto shareRequest=[&](const Request& request,Reply& reply) {
+        if (request.get_header_value("x-nd-authorization")!="Bearer "+token) {reply.status=401;return;}
+        if (!sharingEnabled) {reply.status=403;return;}
+        if (request.path=="/api/share") {
+            json(reply,shares.list(true,index(request,"_start",0),index(request,"_end",100)));
+            return;
+        }
+        try {
+            const auto result=shares.access(request.matches[1],request.method,request.body);
+            if (result.empty()) reply.status=404;
+            else json(reply,result);
+        } catch (const std::exception&) {reply.status=422;}
+    };
+    http.Get("/api/share",shareRequest);
+    http.Get(R"(/api/share/([^/]+))",shareRequest);
+    http.Put(R"(/api/share/([^/]+))",shareRequest);
+    http.Delete(R"(/api/share/([^/]+))",shareRequest);
     http.Post("/api/playlist",writePlaylist);
     http.Post(R"(/api/playlist/([^/]+)/tracks)",[&](const Request& request,Reply& reply) {
         if (request.get_header_value("x-nd-authorization")!="Bearer "+token) {reply.status=401;return;}
@@ -598,7 +619,7 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
         auto salt=param(request,"s");
         if (param(request,"u")!=user || salt.empty() || param(request,"t")!=tangerine::md5(password+salt))
             return subsonic(reply,"\"error\":{\"code\":40,\"message\":\"Wrong credentials\"}",false);
-        rest(catalog,smart,jukebox,scanner,missingAdmin,sharingEnabled,request,reply);
+        rest(catalog,smart,jukebox,scanner,shares,missingAdmin,sharingEnabled,request,reply);
         if (request.matches[1]=="stream" && reply.status!=404) {
             std::lock_guard lock(streamMutex);
             lastStream=param(request,"id");

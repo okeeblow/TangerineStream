@@ -1071,6 +1071,19 @@ protected:
     HttpClient& http_;
     Server server_;
 
+    std::map<std::string,std::string> publicShareLinks() {
+        // The public origin may differ from the account's API origin.
+        const auto reply = api("getShares");
+        std::map<std::string,std::string> links;
+        for (Json row : reply.requiredObject("shares").at("share").entries()) {
+            auto url = row.at("url").string();
+            if (url.empty() || url.find_first_of(" \t\r\n\\") != url.npos || url.find('\0') != url.npos) continue;
+            try { splitUrl(wide(url)); } catch (const Error&) { continue; }
+            links.emplace(row.at("id").string(), std::move(url));
+        }
+        return links;
+    }
+
     void rememberSoftware(std::string type) {
         if (type.empty()) return;
         if (!softwareObserver_ || type == server_.softwareType) return;
@@ -1253,6 +1266,50 @@ bool nativeAccessDenied(DWORD status) {
 class Navidrome final : public Subsonic {
 public:
     using Subsonic::Subsonic;
+
+    std::vector<ManagedShare> managedShares() override {
+        if (!hasShareRole()) throw Error("Sharing links are disabled for this account.");
+        auto links = publicShareLinks();
+        std::set<std::string> seen;
+        std::vector<ManagedShare> result;
+        for (int offset = 0;; offset += pageSize) {
+            auto page = list("share", offset, "id", {});
+            for (Json row : page.array()) {
+                ManagedShare share;
+                share.id = row.at("id").string();
+                if (!usableId(share.id) || !seen.insert(share.id).second) throw Error("The share list changed. Refresh Share Management.");
+                share.description = row.at("description").string();
+                share.contents = row.at("contents").string();
+                share.owner = row.at("username").string();
+                share.expiresAt = row.at("expiresAt").string();
+                if (share.expiresAt.starts_with("0001-01-01")) share.expiresAt.clear();
+                share.updatedAt = row.at("updatedAt").string();
+                share.downloadable = row.at("downloadable").boolean().value_or(false);
+                if (auto link = links.find(share.id); link != links.end()) share.url = link->second;
+                result.push_back(std::move(share));
+            }
+            if (page.array().size() < pageSize) break;
+            if (offset > INT_MAX - 2 * pageSize) throw Error("The share list exceeds the supported size.");
+        }
+        return result;
+    }
+
+    void saveShare(const ManagedShare& share) override {
+        auto url = checkedShareUrl(share);
+        std::string body = "{\"description\":" + jsonString(share.description) +
+            ",\"downloadable\":" + (share.downloadable ? "true" : "false");
+        if (!share.expiresAt.empty()) body += ",\"expiresAt\":" + jsonString(share.expiresAt);
+        body += '}';
+        auto response = nativeRequest(url, L"PUT", body);
+        if (response->status < 200 || response->status >= 300)
+            throw Error("Navidrome could not save this share (HTTP " + std::to_string(response->status) + ").");
+    }
+
+    void revokeShare(const ManagedShare& share) override {
+        auto response = nativeRequest(checkedShareUrl(share), L"DELETE");
+        if (response->status < 200 || response->status >= 300)
+            throw Error("Navidrome could not revoke this share (HTTP " + std::to_string(response->status) + ").");
+    }
 
     std::string querySoftwareType() override {
         auto type = Subsonic::querySoftwareType();
@@ -1495,6 +1552,17 @@ private:
     void requireMissingAdmin() {
         if (token_.empty()) token_ = login();
         if (!admin_) throw Error("Only a Navidrome administrator can manage missing tracks.");
+    }
+    std::string checkedShareUrl(const ManagedShare& share) {
+        if (!usableId(share.id) || share.id == "." || share.id == "..") throw Error("Select a share first.");
+        if (!hasShareRole()) throw Error("Sharing links are disabled for this account.");
+        auto url = server_.url + "/api/share/";
+        appendEscaped(url, share.id);
+        auto response = nativeRequest(url);
+        auto latest = readJson(*response);
+        if (latest.at("id").string() != share.id || latest.at("updatedAt").string() != share.updatedAt)
+            throw Error("This share changed. Refresh before editing it.");
+        return url;
     }
     std::chrono::steady_clock::time_point retryLoginAfter_{};
 

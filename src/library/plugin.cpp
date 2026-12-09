@@ -15,6 +15,7 @@
 #include "library/missing_tracks.hpp"
 #include "library/internet_radio.hpp"
 #include "library/scan_window.hpp"
+#include "library/share_window.hpp"
 #include "library/smart_playlist_dialog.hpp"
 #include "ui/view_editor.hpp"
 #include "ui/dialog_form.hpp"
@@ -425,6 +426,7 @@ public:
     std::map<Id, MissingTracksWindow> missingWindows;
     std::map<Id, InternetRadioWindow> radioWindows;
     std::map<Id, ScanWindow> scanWindows;
+    std::map<Id, ShareWindow> shareWindows;
     HWND activeView = nullptr;
     HWND settingsForm = nullptr;
     Id selectedServer = 0;
@@ -1530,6 +1532,7 @@ bool serverContextMenu(UINT_PTR treeId, HWND owner, POINT position) {
         AppendMenuW(menu, app->store.networkAvailable(server) ? MF_STRING : MF_GRAYED, IDC_INTERNET_RADIO, L"Internet &Radio...");
     if (account != accounts.end() && account->isNavidrome()) {
         AppendMenuW(menu, app->store.networkAvailable(server) ? MF_STRING : MF_GRAYED, IDC_SERVER_ADMIN, L"Server &Administration...");
+        AppendMenuW(menu, app->store.networkAvailable(server) ? MF_STRING : MF_GRAYED, IDC_SHARE_MANAGER, L"Share &Management...");
         AppendMenuW(menu, app->store.networkAvailable(server) ? MF_STRING : MF_GRAYED, IDC_JUKEBOX, L"&Jukebox...");
         AppendMenuW(menu, app->store.networkAvailable(server) ? MF_STRING : MF_GRAYED, IDC_MISSING_TRACKS, L"&Missing Tracks...");
     }
@@ -1550,6 +1553,8 @@ bool serverContextMenu(UINT_PTR treeId, HWND owner, POINT position) {
         app->missingWindows[server].open(plugin.hwndWinampParent, owner, plugin.hDllInstance, hostLibrary, app->store, app->http, app->catalog, *account);
     if (chosen == IDC_SERVER_ADMIN && app && account != accounts.end())
         app->scanWindows[server].open(plugin.hwndWinampParent, owner, plugin.hDllInstance, hostLibrary, app->store, app->http, *account);
+    if (chosen == IDC_SHARE_MANAGER && app && account != accounts.end())
+        app->shareWindows[server].open(plugin.hwndWinampParent, owner, plugin.hDllInstance, hostLibrary, app->store, app->http, *account);
     if (chosen == IDC_JUKEBOX && app && account != accounts.end())
         app->jukebox.open(owner, plugin.hDllInstance, hostLibrary, app->store, app->http, *account);
     return true;
@@ -3515,6 +3520,7 @@ void View::popup(int button) {
             AppendMenuW(menu, flags, IDC_INTERNET_RADIO, L"Internet &Radio...");
             if (selected()->isNavidrome()) {
                 AppendMenuW(menu, flags, IDC_SERVER_ADMIN, L"Server &Administration...");
+                AppendMenuW(menu, flags, IDC_SHARE_MANAGER, L"Share &Management...");
                 AppendMenuW(menu, flags, IDC_JUKEBOX, L"&Jukebox...");
                 AppendMenuW(menu, flags, IDC_MISSING_TRACKS, L"&Missing Tracks...");
             }
@@ -3725,6 +3731,10 @@ void View::command(int id, int notification) {
     case IDC_MISSING_TRACKS:
         if (sources.size() == 1 && selected() && selected()->isNavidrome() && app->store.networkAvailable(currentServer))
             app->missingWindows[currentServer].open(plugin.hwndWinampParent, hwnd, plugin.hDllInstance, hostLibrary, app->store, app->http, app->catalog, *selected());
+        break;
+    case IDC_SHARE_MANAGER:
+        if (sources.size() == 1 && selected() && selected()->isNavidrome() && app->store.networkAvailable(currentServer))
+            app->shareWindows[currentServer].open(plugin.hwndWinampParent, hwnd, plugin.hDllInstance, hostLibrary, app->store, app->http, *selected());
         break;
     case IDC_SERVER_ADMIN:
         if (sources.size() == 1 && selected() && selected()->isNavidrome() && app->store.networkAvailable(currentServer))

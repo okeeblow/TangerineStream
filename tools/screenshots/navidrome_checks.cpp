@@ -758,8 +758,30 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
         }
         std::cout<<"PASS quick and full server scans, progress, and completion"<<std::endl;
         missingAdmin=false;
-        require(api->hasShareRole() && api->createSharingLink(songs.at(0)).starts_with(account.url+"/share/"),
+        const auto url=api->createSharingLink(songs.at(0));
+        require(api->hasShareRole() && url.starts_with(account.url+"/share/"),
                 "Expected a public sharing link from Navidrome");
+        auto findShare=[&](const auto& records) {
+            return std::find_if(records.begin(),records.end(),[&](const auto& row){return row.url==url;});
+        };
+        auto records=api->managedShares();
+        auto found=findShare(records);
+        require(found!=records.end() && found->owner==account.user,"The new share was missing or had a different public link");
+        auto saved=*found;
+        saved.description="Room for A & B";
+        saved.downloadable=true;
+        saved.expiresAt="2031-11-11T23:37:00Z";
+        api->saveShare(saved);
+        bool stale=false;
+        try {api->revokeShare(saved);} catch (const Error&) {stale=true;}
+        require(stale,"Revoked a share changed by another client");
+        records=api->managedShares();
+        found=findShare(records);
+        require(found!=records.end() && found->description==saved.description && found->downloadable &&
+                found->expiresAt==saved.expiresAt,"The edited share lost its expiry, description, or download option");
+        api->revokeShare(*found);
+        records=api->managedShares();
+        require(findShare(records)==records.end(),"Revoked share remained in the list");
         sharingEnabled=false;
         require(!api->hasShareRole(),"Disabled sharing still advertised permission");
         bool denied=false;
