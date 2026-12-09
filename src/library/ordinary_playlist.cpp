@@ -118,7 +118,6 @@ void OrdinaryPlaylistWindow::controls() {
     EnableWindow(GetDlgItem(form, IDC_PLAYLIST_UP), editing && row > 0);
     EnableWindow(GetDlgItem(form, IDC_PLAYLIST_DOWN), editing && row >= 0 && size_t(row + 1) < playlist_.entries.size());
     EnableWindow(GetDlgItem(form, IDC_PLAYLIST_REMOVE), editing && row >= 0);
-    EnableWindow(GetDlgItem(form, IDC_RESULTS), !confirming_ && available);
 }
 
 void OrdinaryPlaylistWindow::command(int id) {
@@ -135,7 +134,7 @@ void OrdinaryPlaylistWindow::command(int id) {
     case IDC_PLAYLIST_DELETE:
         if (!confirming_) {
             confirming_ = true;
-            SetDlgItemTextW(window_.form, IDC_STATUS, (L"Permanently delete “" + wide(playlist_.name) + L"” from this server?").c_str());
+            SetDlgItemTextW(window_.form, IDC_STATUS, L"Permanently delete this playlist from the server?");
             controls();
             SetFocus(GetDlgItem(window_.form, IDC_PLAYLIST_RELOAD));
             return;
@@ -197,10 +196,10 @@ void OrdinaryPlaylistWindow::layout() {
     const int pad = px(7), width = std::max(1, int(area.right) - 2 * pad), height = px(26), label = px(49);
     const int button = std::max(1, std::min(px(103), (width - 4 * pad) / 5));
     auto move = [form](int id, int x, int y, int w, int h) { MoveWindow(GetDlgItem(form,id),x,y,std::max(1,w),std::max(1,h),TRUE); };
-    move(IDC_PLAYLIST_SERVER_LABEL,pad,2*pad,label,height);
+    move(IDC_PLAYLIST_SERVER_LABEL,pad,pad+px(2),label,height);
     move(IDC_SERVERS,pad+label,pad,width-label,px(148));
     const int nameY = height + 2*pad;
-    move(IDC_PLAYLIST_NAME_LABEL,pad,nameY+pad,label,height);
+    move(IDC_PLAYLIST_NAME_LABEL,pad,nameY+px(2),label,height);
     move(IDC_NAME,pad+label,nameY,width-label-button-pad,height);
     move(IDC_PLAYLIST_NAME_SAVE,pad+width-button,nameY,button,height);
     const int bottom = area.bottom-pad-height;
