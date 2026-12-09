@@ -210,7 +210,7 @@ INT_PTR CALLBACK SavedQueueWindow::dialog(HWND form, UINT msg, WPARAM w, LPARAM 
         if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(w) == IDCANCEL)) {
             self->applyRestore_ = false;
             self->confirmation_ = Action::refresh;
-            ShowWindow(self->window_.frame, SW_HIDE);
+            self->window_.hide();
             return TRUE;
         }
         if (msg == WM_TIMER) self->finish();

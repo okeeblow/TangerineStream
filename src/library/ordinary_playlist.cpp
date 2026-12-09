@@ -127,7 +127,7 @@ void OrdinaryPlaylistWindow::finish() {
     auto form = window_.form;
     KillTimer(form, 1);
     auto result = job_.get();
-    if (result.deleted) { ShowWindow(window_.frame, SW_HIDE); return; }
+    if (result.deleted) { window_.hide(); return; }
     if (!result.imported.empty()) {
         SetDlgItemTextW(form, IDC_STATUS, result.imported.c_str());
         controls();
@@ -336,7 +336,7 @@ INT_PTR CALLBACK OrdinaryPlaylistWindow::dialog(HWND form, UINT msg, WPARAM w, L
         if (msg == WM_TIMER) self->finish();
         if (msg == WM_NCDESTROY) { self->window_.form = nullptr; self->window_.frame = nullptr; }
         if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(w) == IDCANCEL)) {
-            ShowWindow(self->window_.frame, SW_HIDE);
+            self->window_.hide();
             return TRUE;
         }
         if (msg == WM_NOTIFY && reinterpret_cast<NMHDR*>(l)->code == LVN_ITEMCHANGED) self->controls();

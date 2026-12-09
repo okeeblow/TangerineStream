@@ -245,7 +245,7 @@ INT_PTR CALLBACK PlayerProfilesWindow::dialog(HWND form,UINT msg,WPARAM w,LPARAM
         if (!self) return FALSE;
         if (msg==WM_SIZE || msg==0x02e3) self->layout();
         if (msg==WM_NCDESTROY) {self->window_.form=nullptr;self->window_.frame=nullptr;}
-        if (msg==WM_CLOSE || (msg==WM_COMMAND && LOWORD(w)==IDCANCEL)) {ShowWindow(self->window_.frame,SW_HIDE);return TRUE;}
+        if (msg==WM_CLOSE || (msg==WM_COMMAND && LOWORD(w)==IDCANCEL)) {self->window_.hide();return TRUE;}
         if (msg==WM_TIMER && self->pending_.valid() && self->pending_.wait_for(std::chrono::seconds(0))==std::future_status::ready) self->finish();
         if (msg==WM_COMMAND && !self->pending_.valid()) {
             int id=LOWORD(w);
