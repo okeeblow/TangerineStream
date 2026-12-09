@@ -24,6 +24,7 @@ void MissingTracksWindow::open(HWND player, HWND owner, HINSTANCE module, const 
     window_.show(player, owner, module, IDD_MISSING_TRACKS, dialog, reinterpret_cast<LPARAM>(this),
                  L"Missing Tracks \u2014 " + wide(server.name), 600, 360);
     if (refresh && !request_.valid()) load(window_.form);
+    else if (request_.valid()) SetTimer(window_.form, 1, 111, nullptr);
 }
 
 void MissingTracksWindow::controls(HWND form) {

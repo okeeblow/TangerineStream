@@ -20,23 +20,23 @@ SavedQueueWindow::~SavedQueueWindow() {
 
 void SavedQueueWindow::open(HWND player, HWND owner, HINSTANCE module, const HostLibrary& library,
                             const HostPlayer& host, Store& store, HttpClient& http, Playback& playback, const Server& account) {
-    if (request_.valid()) {
-        if (account.connectionRevision != account_.connectionRevision) throw Error("Wait for the previous queue request to finish.");
-        ShowWindow(window_.frame, SW_SHOW);
-        SetForegroundWindow(window_.frame);
-        return;
-    }
+    const bool pending = request_.valid();
+    if (pending && account.connectionRevision != account_.connectionRevision)
+        throw Error("Wait for the previous queue request to finish.");
     const bool reload = !window_.form || !IsWindowVisible(window_.frame) || account.connectionRevision != account_.connectionRevision;
-    player_ = player;
-    library_ = &library;
-    host_ = &host;
-    store_ = &store;
-    http_ = &http;
-    playback_ = &playback;
-    account_ = account;
+    if (!pending) {
+        player_ = player;
+        library_ = &library;
+        host_ = &host;
+        store_ = &store;
+        http_ = &http;
+        playback_ = &playback;
+        account_ = account;
+    }
     window_.show(player, owner, module, IDD_SAVED_QUEUE, dialog, reinterpret_cast<LPARAM>(this),
                  L"Saved Play Queue \u2014 " + wide(account.name), 570, 335);
-    if (reload && !request_.valid()) start(Action::refresh);
+    if (pending) SetTimer(window_.form, 1, 111, nullptr);
+    else if (reload) start(Action::refresh);
 }
 
 std::vector<std::wstring> SavedQueueWindow::playerFiles() const {
@@ -142,6 +142,8 @@ void SavedQueueWindow::finish() {
             (seconds % 60 < 10 ? L":0" : L":") + std::to_wstring(seconds % 60);
     }
     if (action_ == Action::restore && applyRestore_ && IsWindowVisible(window_.form)) {
+        if (store_->server(account_.id).connectionRevision != account_.connectionRevision)
+            throw Error("The server connection changed. Reopen Saved Play Queue.");
         if (playerFiles() != beforeRestore_) throw Error("The WACUP playlist changed. Restore again to replace it.");
         if (result.files.empty() || queue_.currentIndex < 0) throw Error("The saved queue is empty.");
         host_->clearPlaylist();
@@ -200,7 +202,11 @@ INT_PTR CALLBACK SavedQueueWindow::dialog(HWND form, UINT msg, WPARAM w, LPARAM 
         }
         if (!self) return FALSE;
         if (msg == WM_SIZE || msg == 0x02e3 /* WM_DPICHANGED_AFTERPARENT */) self->layout();
-        if (msg == WM_NCDESTROY) { self->window_.form = nullptr; self->window_.frame = nullptr; }
+        if (msg == WM_NCDESTROY) {
+            self->applyRestore_ = false;
+            self->window_.form = nullptr;
+            self->window_.frame = nullptr;
+        }
         if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(w) == IDCANCEL)) {
             self->applyRestore_ = false;
             self->confirmation_ = Action::refresh;

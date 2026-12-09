@@ -22,6 +22,7 @@ void InternetRadioWindow::open(HWND player, HWND owner, HINSTANCE module, const 
     window_.show(player, owner, module, IDD_INTERNET_RADIO, dialog, reinterpret_cast<LPARAM>(this),
                  L"Internet Radio \u2014 " + wide(server.name), 520, 310);
     if (reload && !request_.valid()) refresh();
+    else if (request_.valid()) SetTimer(window_.form, 1, 111, nullptr);
 }
 
 void InternetRadioWindow::refresh() {

@@ -28,6 +28,7 @@ void UserAccessWindow::open(HWND player, HWND owner, HINSTANCE module, const Hos
         select();
     }
     if (reload && !request_.valid()) run(Action::load);
+    else if (request_.valid()) SetTimer(window_.form,1,111,nullptr);
 }
 
 void UserAccessWindow::showStatus(const std::wstring& text) {
