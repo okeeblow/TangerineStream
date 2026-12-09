@@ -1,3 +1,10 @@
+Tangerine Stream 0.86 (December 9th, 2026):
+* Quick scan and Full scan for Navidrome admins
+* scan progress and time of last scan
+* per-player bit rate, transcoding, and listen settings
+* edit server transcoding profiles
+* edit or revoke Navidrome shares
+
 Tangerine Stream 0.85 (December 8th, 2026):
 * Navidrome admins can list and clear missing tracks
 * add selected songs to a server playlist
