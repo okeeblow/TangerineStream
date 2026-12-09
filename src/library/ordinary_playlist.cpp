@@ -5,8 +5,45 @@
 #include "storage/store.hpp"
 #include "ui/dialog_form.hpp"
 #include <algorithm>
+#include <commdlg.h>
+#include <fstream>
 
 namespace tangerine {
+namespace {
+std::filesystem::path choosePlaylistFile(HWND form) {
+    wchar_t filename[32768]{};
+    OPENFILENAMEW picker{};
+    picker.lStructSize = sizeof(picker);
+    picker.hwndOwner = form;
+    picker.lpstrTitle = L"Import server playlist";
+    picker.lpstrFilter = L"Playlists (*.m3u; *.m3u8)\0*.m3u;*.m3u8\0";
+    picker.lpstrFile = filename;
+    picker.nMaxFile = std::size(filename);
+    picker.Flags = OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+    if (GetOpenFileNameW(&picker)) return filename;
+    if (CommDlgExtendedError()) throw Error("Windows could not open the file picker.");
+    return {};
+}
+
+std::string readPlaylistFile(const std::filesystem::path& file) {
+    std::ifstream input(file, std::ios::binary | std::ios::ate);
+    const auto size = input.tellg();
+    if (size <= 0 || size > 64 * MiB) throw Error("Choose a nonempty file of up to 64 MiB.");
+    std::string bytes(static_cast<size_t>(size), '\0');
+    input.seekg(0);
+    if (!input.read(bytes.data(), size)) throw Error("Could not read the selected file.");
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), int(bytes.size()), nullptr, 0)) {
+        if (_wcsicmp(file.extension().c_str(), L".m3u8") == 0) throw Error("The M3U8 file is not valid UTF-8.");
+        int length = MultiByteToWideChar(CP_ACP, 0, bytes.data(), int(bytes.size()), nullptr, 0);
+        std::wstring local(length, L'\0');
+        if (!MultiByteToWideChar(CP_ACP, 0, bytes.data(), int(bytes.size()), local.data(), length))
+            throw Error("Could not read the M3U text encoding.");
+        return utf8(local);
+    }
+    return bytes;
+}
+}
+
 OrdinaryPlaylistWindow::~OrdinaryPlaylistWindow() {
     if (window_.frame) DestroyWindow(window_.frame);
 }
@@ -27,7 +64,7 @@ void OrdinaryPlaylistWindow::open(HWND player, HWND owner, HINSTANCE module, con
     loaded_ = confirming_ = createUnconfirmed_ = false;
     selectRow_ = -1;
     window_.show(player, owner, module, IDD_ORDINARY_PLAYLIST, dialog, reinterpret_cast<LPARAM>(this),
-                 L"Server Playlist", 593, 374);
+                 L"Server Playlist", 593, 407);
     auto form = window_.form;
     auto combo = GetDlgItem(form, IDC_SERVERS);
     SendMessageW(combo, CB_RESETCONTENT, 0, 0);
@@ -41,14 +78,14 @@ void OrdinaryPlaylistWindow::open(HWND player, HWND owner, HINSTANCE module, con
     else { controls(); SetFocus(GetDlgItem(form, IDC_NAME)); }
 }
 
-void OrdinaryPlaylistWindow::request(Mutation mutate, bool deleting) {
+void OrdinaryPlaylistWindow::request(Mutation mutate, AfterWrite after) {
     if (job_.valid()) return;
     const auto serverIndex = SendDlgItemMessageW(window_.form, IDC_SERVERS, CB_GETCURSEL, 0, 0);
     if (serverIndex < 0 || static_cast<size_t>(serverIndex) >= servers_.size()) throw Error("Select a server.");
     confirming_ = false;
     SetDlgItemTextW(window_.form, IDC_STATUS, mutate ? L"Saving playlist..." : L"Loading playlist...");
     job_ = std::async(std::launch::async, [id = playlist_.id, server = servers_[serverIndex], store = store_,
-        http = http_, catalog = catalog_, mutate = std::move(mutate), deleting] {
+        http = http_, catalog = catalog_, mutate = std::move(mutate), after] {
         Result result;
         result.playlist.id = id;
         try {
@@ -57,7 +94,16 @@ void OrdinaryPlaylistWindow::request(Mutation mutate, bool deleting) {
                 throw Error("The server connection changed. Reopen the playlist editor.");
             auto api = http->connect(account);
             if (mutate) {
-                try { result.playlist.id = mutate(*api); }
+                try {
+                    auto saved = mutate(*api);
+                    if (after == AfterWrite::imported) {
+                        // The native import returns M3U, not an ID. Do not guess by title.
+                        result.imported = wide(saved);
+                        catalog->request(account.id, {BrowseKind::playlists, {}, {}}, true);
+                        return result;
+                    }
+                    result.playlist.id = std::move(saved);
+                }
                 catch (...) {
                     // Never replay a write whose reply was lost.
                     if (id.empty()) catalog->request(account.id, {BrowseKind::playlists, {}, {}}, true);
@@ -66,8 +112,8 @@ void OrdinaryPlaylistWindow::request(Mutation mutate, bool deleting) {
                 }
                 catalog->playlistSaved(account.id, result.playlist.id);
             }
-            result.deleted = deleting;
-            if (!deleting) result.playlist = api->ordinaryPlaylist(result.playlist.id);
+            result.deleted = after == AfterWrite::close;
+            if (!result.deleted) result.playlist = api->ordinaryPlaylist(result.playlist.id);
         } catch (const std::exception& e) { result.error = wide(e.what()); }
         return result;
     });
@@ -81,6 +127,11 @@ void OrdinaryPlaylistWindow::finish() {
     KillTimer(form, 1);
     auto result = job_.get();
     if (result.deleted) { ShowWindow(window_.frame, SW_HIDE); return; }
+    if (!result.imported.empty()) {
+        SetDlgItemTextW(form, IDC_STATUS, result.imported.c_str());
+        controls();
+        return;
+    }
     playlist_ = std::move(result.playlist);
     loaded_ = result.error.empty();
     createUnconfirmed_ = !loaded_ && playlist_.id.empty();
@@ -114,6 +165,8 @@ void OrdinaryPlaylistWindow::controls() {
     EnableWindow(GetDlgItem(form, IDC_PLAYLIST_NAME_SAVE), available && !confirming_ && !createUnconfirmed_ &&
         (playlist_.id.empty() || loaded_) && name.find_first_not_of(L" \t\r\n") != name.npos && wide(playlist_.name) != name);
     EnableWindow(GetDlgItem(form, IDC_PLAYLIST_DELETE), available && loaded_);
+    ShowWindow(GetDlgItem(form, IDC_PLAYLIST_IMPORT), playlist_.id.empty() ? SW_SHOWNA : SW_HIDE);
+    EnableWindow(GetDlgItem(form, IDC_PLAYLIST_IMPORT), available && playlist_.id.empty() && !createUnconfirmed_);
     EnableWindow(GetDlgItem(form, IDC_PLAYLIST_RELOAD), available && !playlist_.id.empty());
     EnableWindow(GetDlgItem(form, IDC_PLAYLIST_UP), editing && row > 0);
     EnableWindow(GetDlgItem(form, IDC_PLAYLIST_DOWN), editing && row >= 0 && size_t(row + 1) < playlist_.entries.size());
@@ -123,6 +176,13 @@ void OrdinaryPlaylistWindow::controls() {
 void OrdinaryPlaylistWindow::command(int id) {
     if (job_.valid() || !IsWindowEnabled(GetDlgItem(window_.form, id))) return;
     if (id == IDC_PLAYLIST_RELOAD) { request(); return; }
+    if (id == IDC_PLAYLIST_IMPORT) {
+        auto file = choosePlaylistFile(window_.form);
+        if (!file.empty()) request([file](ServerApi& api) {
+            return api.importPlaylist(readPlaylistFile(file), utf8(file.stem().wstring()));
+        }, AfterWrite::imported);
+        return;
+    }
     auto row = ListView_GetNextItem(GetDlgItem(window_.form, IDC_RESULTS), -1, LVNI_SELECTED);
     selectRow_ = row;
     PlaylistChange change{PlaylistEdit::rename, playlist_.id, playlist_.revision, {}};
@@ -158,7 +218,8 @@ void OrdinaryPlaylistWindow::command(int id) {
     }
     default: return;
     }
-    request([change](ServerApi& api) { return api.editOrdinaryPlaylist(change); }, change.action == PlaylistEdit::erase);
+    request([change](ServerApi& api) { return api.editOrdinaryPlaylist(change); },
+            change.action == PlaylistEdit::erase ? AfterWrite::close : AfterWrite::reload);
 }
 
 bool OrdinaryPlaylistWindow::drop(POINT screen, bool released, const std::vector<BrowseLocation>& albums,
@@ -203,7 +264,9 @@ void OrdinaryPlaylistWindow::layout() {
     move(IDC_NAME,pad+label,nameY,width-label-button-pad,height);
     move(IDC_PLAYLIST_NAME_SAVE,pad+width-button,nameY,button,height);
     const int bottom = area.bottom-pad-height;
-    const int status = bottom-px(38), top = nameY+height+pad;
+    const int files = nameY + height + pad, fileButton = std::min(px(136), (width-pad)/2);
+    move(IDC_PLAYLIST_IMPORT,pad,files,fileButton,height);
+    const int status = bottom-px(38), top = files+height+pad;
     move(IDC_RESULTS,pad,top,width,status-top-pad);
     auto list = GetDlgItem(form, IDC_RESULTS);
     auto columns = std::max(1, width-systemMetricForDpi(SM_CXVSCROLL,dpi)-px(6));

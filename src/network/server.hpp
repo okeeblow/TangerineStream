@@ -178,6 +178,7 @@ public:
     virtual void setPlaylistPublic(const std::string& id, bool visible) = 0;
     virtual std::vector<ServerPlaylist> editablePlaylists() { throw Error("Server playlist editing requires Navidrome."); }
     virtual OrdinaryPlaylist ordinaryPlaylist(const std::string&) { throw Error("Playlist editing requires Navidrome."); }
+    virtual std::string importPlaylist(std::string, const std::string&) { throw Error("Playlist import requires Navidrome."); }
     virtual std::string editOrdinaryPlaylist(const PlaylistChange&) { throw Error("Playlist editing requires Navidrome."); }
     virtual std::vector<ServerPlaylist> playlistsContaining(const std::string&) { throw Error("Playlist lookup requires Navidrome."); }
     virtual size_t appendPlaylistTracks(const std::string&, const std::vector<std::string>&) {

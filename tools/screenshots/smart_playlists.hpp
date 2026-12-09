@@ -16,6 +16,7 @@ public:
     std::string entries(const std::string& id, int start, int end, bool single) const;
     void editEntry(const std::string& id, int position, int destination);
     bool erase(const std::string& id);
+    std::string importM3U(const std::string& m3u);
 private:
     struct Playlist { std::string id, body; std::vector<std::string> songs; int revision = 1; };
     std::string render(const Playlist& playlist, bool tracks) const;

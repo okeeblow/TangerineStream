@@ -17,11 +17,12 @@ public:
 private:
     struct Result {
         OrdinaryPlaylist playlist;
-        std::wstring error;
+        std::wstring error, imported;
         bool deleted = false;
     };
     using Mutation = std::function<std::string(ServerApi&)>;
-    void request(Mutation mutate = {}, bool deleting = false);
+    enum class AfterWrite { reload, close, imported };
+    void request(Mutation mutate = {}, AfterWrite after = AfterWrite::reload);
     void finish();
     void controls();
     void layout();

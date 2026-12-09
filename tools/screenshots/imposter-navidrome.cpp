@@ -538,6 +538,11 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
         if (request.get_header_value("x-nd-authorization")!="Bearer "+token) {reply.status=401;return;}
         const bool create=request.method=="POST";
         try {
+            if (create && request.get_header_value("Content-Type")=="audio/x-mpegurl") {
+                reply.status=201;
+                reply.set_content(smart.importM3U(request.body),"audio/x-mpegurl");
+                return;
+            }
             json(reply,smart.save(create ? std::string{} : request.matches[1].str(),request.body));
         } catch (const std::exception& e) {reply.status=422;reply.set_content(e.what(),"text/plain");}
     };

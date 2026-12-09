@@ -1,5 +1,6 @@
 #include "smart_playlists.hpp"
 #include <algorithm>
+#include <sstream>
 
 namespace demo {
 namespace {
@@ -149,6 +150,25 @@ void SmartPlaylists::editEntry(const std::string& id, int position, int destinat
 bool SmartPlaylists::erase(const std::string& id) {
     std::lock_guard lock(mutex_);
     return lists_.erase(id) != 0;
+}
+
+std::string SmartPlaylists::importM3U(const std::string& m3u) {
+    std::lock_guard lock(mutex_);
+    Playlist playlist{"smart-" + tangerine::randomHex(), {}, {}};
+    std::istringstream input(m3u);
+    std::string line, name, paths;
+    while (std::getline(input,line)) {
+        if (line.ends_with('\r')) line.pop_back();
+        if (line.starts_with("#PLAYLIST:")) name = line.substr(10);
+        if (!line.starts_with("/music/") || !line.ends_with(".flac")) continue;
+        auto song = line.substr(7,line.size()-12);
+        if (!music_.objects.count({"song",song})) continue;
+        playlist.songs.push_back(std::move(song));
+        paths += line + "\n";
+    }
+    playlist.body = "{\"name\":" + jsonString(name) + "}";
+    lists_[playlist.id] = std::move(playlist);
+    return "#EXTM3U\n#PLAYLIST:" + name + "\n" + paths;
 }
 
 std::vector<std::string> SmartPlaylists::containing(const std::string& song) const {

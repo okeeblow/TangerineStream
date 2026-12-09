@@ -705,6 +705,17 @@ void checkPlaylistEditor(HttpClient& http,const Server& account,const std::vecto
     require(std::none_of(remaining.begin(),remaining.end(),[&](const auto& list){return list.id==created;}),
             "A deleted playlist remained in the chooser");
     std::cout<<"PASS ordinary playlist creation, rename, positional move and removal, stale edit refusal, and deletion"<<std::endl;
+    const std::string m3u="\xef\xbb\xbf#EXTM3U\r\n#PLAYLIST:Imported mix\r\n/music/"+second+
+        ".flac\r\n/music/missing.flac\r\n/music/"+first+".flac\r\n/music/"+second+".flac\r\n";
+    require(api->importPlaylist(m3u,"Filename fallback").starts_with("Imported 3 of 4 tracks"),
+            "Import did not report the server's matched track count");
+    auto imported=api->browse({BrowseKind::playlists,{},{}}, "Imported mix",0);
+    require(imported.items.size()==1,"The imported M3U title was lost");
+    const auto importedId=imported.items.front().target.id;
+    state=api->ordinaryPlaylist(importedId);
+    require(state.entries.size()==3 && state.entries[0].song==second && state.entries[1].song==first &&
+            state.entries[2].song==second, "M3U import changed order or lost a duplicate");
+    std::cout<<"PASS M3U import, unresolved paths, and preserved repeats"<<std::endl;
 }
 }
 

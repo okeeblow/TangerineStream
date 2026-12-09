@@ -1547,6 +1547,35 @@ public:
         return playlist;
     }
 
+    std::string importPlaylist(std::string m3u, const std::string& filenameStem) override {
+        if (m3u.starts_with("\xef\xbb\xbf")) m3u.erase(0, 3);
+        if (m3u.empty() || m3u.find('\0') != m3u.npos || filenameStem.find_first_of("\r\n") != filenameStem.npos)
+            throw Error("Choose a text M3U or M3U8 playlist.");
+        auto entries = [](std::string_view file) {
+            size_t count = 0;
+            while (!file.empty()) {
+                auto end = file.find('\n');
+                auto line = file.substr(0, end);
+                auto first = line.find_first_not_of(" \t\r");
+                if (first != line.npos && line[first] != '#') ++count;
+                if (end == file.npos) break;
+                file.remove_prefix(end + 1);
+            }
+            return count;
+        };
+        auto total = entries(m3u);
+        if (!total) throw Error("The playlist contains no track paths.");
+        // Navidrome retains the last #PLAYLIST title. Supply the filename only as a fallback.
+        m3u.insert(0, "#EXTM3U\n#PLAYLIST:" + filenameStem + "\n");
+        auto response = nativeRequest(playlistUrl({}), L"POST", m3u, L"audio/x-mpegurl");
+        if (response->status != 201) throw Error("Navidrome could not import the playlist (HTTP " + std::to_string(response->status) + ").");
+        auto saved = response->text(64 * MiB);
+        if (!saved.starts_with("#EXTM3U")) throw Error("Navidrome did not confirm the imported tracks.");
+        auto count = entries(saved);
+        return "Imported " + std::to_string(count) + " of " + std::to_string(total) +
+               (total == 1 ? " track. " : " tracks. ") + "See Playlists on this server.";
+    }
+
     std::string editOrdinaryPlaylist(const PlaylistChange& change) override {
         const auto action = change.action;
         if (action == PlaylistEdit::create ? !change.id.empty() : change.id.empty())
@@ -1955,11 +1984,11 @@ private:
             "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") == std::string::npos;
     }
     std::unique_ptr<Response> nativeRequest(const std::string& url, const wchar_t* method = L"GET",
-                                            const std::string& body = {}) {
+                                            const std::string& body = {}, const std::wstring& contentType = L"application/json") {
         auto send = [&] {
             if (token_.empty()) token_ = login();
             auto headers = L"x-nd-authorization: Bearer " + wide(token_) + L"\r\n";
-            if (!body.empty()) headers += L"Content-Type: application/json\r\n";
+            if (!body.empty()) headers += L"Content-Type: " + contentType + L"\r\n";
             return std::make_unique<Response>(http_, url, method, headers, body);
         };
         auto response = send();
