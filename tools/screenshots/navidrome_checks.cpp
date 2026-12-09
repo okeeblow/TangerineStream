@@ -766,7 +766,8 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
         };
         auto records=api->managedShares();
         auto found=findShare(records);
-        require(found!=records.end() && found->owner==account.user,"The new share was missing or had a different public link");
+        require(found!=records.end() && found->owner==account.user && found->downloadsEnabled,
+                "The new share was missing its public link, owner, or server download permission");
         auto saved=*found;
         saved.description="Room for A & B";
         saved.downloadable=true;

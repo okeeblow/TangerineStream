@@ -154,7 +154,8 @@ void ShareWindow::controls() {
     bool edit = share && ready_ && !pending_.valid();
     bool confirming = !confirmId_.empty();
     EnableWindow(GetDlgItem(form, IDC_SHARE_LIST), !pending_.valid());
-    for (int id : {IDC_SHARE_DESC, IDC_SHARE_DOWNLOAD, IDC_SHARE_SAVE}) EnableWindow(GetDlgItem(form, id), edit && !confirming);
+    for (int id : {IDC_SHARE_DESC, IDC_SHARE_SAVE}) EnableWindow(GetDlgItem(form, id), edit && !confirming);
+    EnableWindow(GetDlgItem(form, IDC_SHARE_DOWNLOAD), edit && !confirming && share->downloadsEnabled);
     EnableWindow(GetDlgItem(form, IDC_COPY_LINK), edit && !share->url.empty());
     EnableWindow(GetDlgItem(form, IDC_SHARE_REVOKE), edit);
     EnableWindow(GetDlgItem(form, IDC_SHARE_REFRESH), !pending_.valid());

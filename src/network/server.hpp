@@ -53,6 +53,7 @@ enum class ScanCommand { status, quick, full };
 struct ManagedShare {
     std::string id, description, contents, owner, expiresAt, url, updatedAt;
     bool downloadable = false;
+    bool downloadsEnabled = false;
 };
 struct ScanProgress {
     bool running, canStart;

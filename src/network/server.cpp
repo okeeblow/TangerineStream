@@ -653,8 +653,7 @@ public:
             .at("jukeboxRole").boolean().value_or(false);
     }
     bool hasShareRole() override {
-        return api("getUser", {{"username", server_.user}}).requiredObject("user")
-            .at("shareRole").boolean().value_or(false);
+        return sharePermissions().sharing;
     }
     ScanProgress scanProgress(ScanCommand command) override {
         const auto user = api("getUser", {{"username", server_.user}});
@@ -1071,6 +1070,13 @@ protected:
     HttpClient& http_;
     Server server_;
 
+    struct SharePermissions { bool sharing, downloads; };
+    SharePermissions sharePermissions() {
+        auto reply = api("getUser", {{"username", server_.user}});
+        auto user = reply.requiredObject("user");
+        return {user.at("shareRole").boolean().value_or(false), user.at("downloadRole").boolean().value_or(false)};
+    }
+
     std::map<std::string,std::string> publicShareLinks() {
         // The public origin may differ from the account's API origin.
         const auto reply = api("getShares");
@@ -1268,7 +1274,8 @@ public:
     using Subsonic::Subsonic;
 
     std::vector<ManagedShare> managedShares() override {
-        if (!hasShareRole()) throw Error("Sharing links are disabled for this account.");
+        auto permissions = sharePermissions();
+        if (!permissions.sharing) throw Error("Sharing links are disabled for this account.");
         auto links = publicShareLinks();
         std::set<std::string> seen;
         std::vector<ManagedShare> result;
@@ -1285,6 +1292,7 @@ public:
                 if (share.expiresAt.starts_with("0001-01-01")) share.expiresAt.clear();
                 share.updatedAt = row.at("updatedAt").string();
                 share.downloadable = row.at("downloadable").boolean().value_or(false);
+                share.downloadsEnabled = permissions.downloads;
                 if (auto link = links.find(share.id); link != links.end()) share.url = link->second;
                 result.push_back(std::move(share));
             }
@@ -1295,7 +1303,7 @@ public:
     }
 
     void saveShare(const ManagedShare& share) override {
-        auto url = checkedShareUrl(share);
+        auto url = checkedShareUrl(share, true);
         std::string body = "{\"description\":" + jsonString(share.description) +
             ",\"downloadable\":" + (share.downloadable ? "true" : "false");
         if (!share.expiresAt.empty()) body += ",\"expiresAt\":" + jsonString(share.expiresAt);
@@ -1553,15 +1561,18 @@ private:
         if (token_.empty()) token_ = login();
         if (!admin_) throw Error("Only a Navidrome administrator can manage missing tracks.");
     }
-    std::string checkedShareUrl(const ManagedShare& share) {
+    std::string checkedShareUrl(const ManagedShare& share, bool editing = false) {
         if (!usableId(share.id) || share.id == "." || share.id == "..") throw Error("Select a share first.");
-        if (!hasShareRole()) throw Error("Sharing links are disabled for this account.");
+        auto permissions = sharePermissions();
+        if (!permissions.sharing) throw Error("Sharing links are disabled for this account.");
         auto url = server_.url + "/api/share/";
         appendEscaped(url, share.id);
         auto response = nativeRequest(url);
         auto latest = readJson(*response);
         if (latest.at("id").string() != share.id || latest.at("updatedAt").string() != share.updatedAt)
             throw Error("This share changed. Refresh before editing it.");
+        if (editing && !permissions.downloads && share.downloadable != latest.at("downloadable").boolean().value_or(false))
+            throw Error("Downloads are disabled on this server.");
         return url;
     }
     std::chrono::steady_clock::time_point retryLoginAfter_{};

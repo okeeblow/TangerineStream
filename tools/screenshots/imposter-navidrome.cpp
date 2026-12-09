@@ -381,7 +381,7 @@ void rest(Catalog& db,SmartPlaylists& smart,Jukebox& jukebox,ScanFixture& scanne
     auto id=param(request,"id");
     if (route=="getUser" && param(request,"username")==param(request,"u"))
         return subsonic(reply,property("user",std::string("{\"jukeboxRole\":")+(jukebox.allowed?"true":"false")+
-            ",\"adminRole\":"+std::string(isAdmin?"true":"false")+",\"shareRole\":"+(sharingEnabled?"true}":"false}")));
+            ",\"adminRole\":"+std::string(isAdmin?"true":"false")+",\"downloadRole\":true,\"shareRole\":"+(sharingEnabled?"true}":"false}")));
     if (route=="getInternetRadioStations") {
         auto url="http://"+request.get_header_value("Host")+"/station.wav?channel=1&quality=full";
         return subsonic(reply,"\"internetRadioStations\":{\"internetRadioStation\":[{\"id\":\"1\",\"name\":\"Signal & Sound\",\"streamUrl\":"+
