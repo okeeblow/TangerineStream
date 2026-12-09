@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/model.hpp"
+#include "network/player_settings.hpp"
 #include <windows.h>
 #include <winhttp.h>
 #include <atomic>
@@ -105,6 +106,7 @@ public:
 
     std::string header(DWORD id) const;
     std::string header(const wchar_t* name) const;
+    std::optional<bool> allowsMethod(std::string_view method) const;
     DWORD read(void* buffer, DWORD size);
     std::string text(std::size_t limit = 32 * MiB);
     DWORD status = 0;
@@ -122,6 +124,11 @@ struct RadioStation {
 class ServerApi {
 public:
     virtual ~ServerApi() = default;
+    virtual PlayerDirectory playerDirectory(PlayerAdminPage) { throw Error("Player management requires Navidrome."); }
+    virtual void savePlayer(const RegisteredPlayer&, const RegisteredPlayer&) { throw Error("Player management requires Navidrome."); }
+    virtual void removePlayer(const RegisteredPlayer&) { throw Error("Player management requires Navidrome."); }
+    virtual std::string saveTranscoding(const TranscodingProfile&, const TranscodingProfile&) { throw Error("Transcoding profiles require Navidrome."); }
+    virtual void removeTranscoding(const TranscodingProfile&) { throw Error("Transcoding profiles require Navidrome."); }
     virtual MusicLibraries musicLibraries() = 0;
     virtual std::vector<std::string> libraryAlbumIds(const std::string& library, int offset) = 0;
     virtual void ping() = 0;

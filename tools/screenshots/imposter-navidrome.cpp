@@ -3,6 +3,7 @@
 #include "navidrome_checks.hpp"
 #include "smart_playlists.hpp"
 #include "managed_shares.hpp"
+#include "player_profile_fixture.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cctype>
@@ -497,6 +498,8 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
     std::string lastStream;
     http.set_keep_alive_max_count(1);
     auto token=tangerine::randomHex();
+    std::atomic_bool transcodingConfigured{true};
+    registerPlayerProfiles(http,token,user,missingAdmin,transcodingConfigured);
     http.new_task_queue=[] {return new httplib::ThreadPool(12);};
     http.Post("/auth/login",[&](const Request& request,Reply& reply) {
         simdjson::dom::parser parser;
@@ -634,7 +637,8 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
     });
     http.Get(R"(/rest/([A-Za-z0-9]+)\.view)",authenticatedRest);
     http.Post(R"(/rest/(jukeboxControl|createShare|startScan)\.view)",authenticatedRest);
-    if (checkNative) return checkNavidrome(http,loopback,user,password,token,jukebox.allowed,sharingEnabled,missingAdmin,catalog.music().playback);
+    if (checkNative) return checkNavidrome(http,loopback,user,password,token,jukebox.allowed,sharingEnabled,missingAdmin,
+                                          catalog.music().playback,transcodingConfigured);
     int port=http.bind_to_any_port(loopback.address());
     if (port<=0) throw Error("Could not bind a loopback port.");
     std::cout<<port<<std::endl;

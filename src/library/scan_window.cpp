@@ -31,11 +31,13 @@ void ScanWindow::open(HWND player, HWND owner, HINSTANCE module, const HostLibra
     if (pending_.valid() && server.connectionRevision != server_.connectionRevision)
         throw Error("Wait for the previous scan request to finish.");
     server_ = server;
+    player_ = player;
+    module_ = module;
     library_ = &library;
     store_ = &store;
     http_ = &http;
     window_.show(player, owner, module, IDD_SERVER_ADMIN, dialog, reinterpret_cast<LPARAM>(this),
-                 L"Server Administration \u2014 " + wide(server.name), 490, 215);
+                 L"Server Administration \u2014 " + wide(server.name), 490, 255);
     if (!pending_.valid()) request(ScanCommand::status);
     else SetTimer(window_.form, 1, 111, nullptr);
 }
@@ -83,7 +85,11 @@ void ScanWindow::layout() {
     GetClientRect(form, &rect);
     auto px = [dpi = windowDpi(form)](int n) { return MulDiv(n, dpi, 96); };
     const int pad = px(8), width = std::max(1, int(rect.right) - 2 * pad);
-    const int bottom = rect.bottom - pad - px(26), button = std::clamp((width - 2 * pad) / 3, 1, px(106));
+    const int management = rect.bottom - pad - px(26);
+    const int bottom = management - pad - px(26), button = std::clamp((width - 2 * pad) / 3, 1, px(106));
+    const int half = std::max(1,(width-pad)/2);
+    MoveWindow(GetDlgItem(form,IDC_REGISTERED_PLAYERS),pad,management,half,px(26),TRUE);
+    MoveWindow(GetDlgItem(form,IDC_TRANSCODING_PROFILES),2*pad+half,management,std::max(1,width-half-pad),px(26),TRUE);
     for (auto [id,y] : {std::pair{IDC_SCAN_STATE,8}, {IDC_SCAN_COUNTS,33}, {IDC_SCAN_DATE,55}})
         MoveWindow(GetDlgItem(form, id), pad, px(y), width, px(21), TRUE);
     MoveWindow(GetDlgItem(form, IDC_STATUS), pad, px(82), width, std::max(1,bottom - px(85)), TRUE);
@@ -107,6 +113,13 @@ INT_PTR CALLBACK ScanWindow::dialog(HWND form, UINT msg, WPARAM w, LPARAM l) {
             return TRUE;
         }
         if (!self) return FALSE;
+        if (msg == WM_COMMAND && HIWORD(w) == BN_CLICKED && (LOWORD(w) == IDC_REGISTERED_PLAYERS || LOWORD(w) == IDC_TRANSCODING_PROFILES)) {
+            const bool players = LOWORD(w) == IDC_REGISTERED_PLAYERS;
+            auto& window = players ? self->players_ : self->profiles_;
+            window.open(players ? PlayerAdminPage::players : PlayerAdminPage::profiles, self->player_, form,
+                        self->module_, *self->library_, *self->store_, *self->http_, self->server_);
+            return TRUE;
+        }
         if (msg == WM_SIZE || msg == 0x02e3) self->layout();
         if (msg == WM_NCDESTROY) { self->window_.form = nullptr; self->window_.frame = nullptr; }
         if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(w) == IDCANCEL)) {

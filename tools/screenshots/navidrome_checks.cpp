@@ -1,5 +1,6 @@
 #include <httplib.h>
 #include "navidrome_checks.hpp"
+#include "player_profile_fixture.hpp"
 #include "demo.hpp"
 #include "catalog/browse_sort.hpp"
 #include "catalog/collection.hpp"
@@ -683,7 +684,7 @@ void checkPlaylistEditor(HttpClient& http,const Server& account,const std::vecto
 
 void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string& user,const std::string& password,
                     const std::string& token,std::atomic_bool& jukeboxAllowed,std::atomic_bool& sharingEnabled,
-                    std::atomic_bool& missingAdmin,const std::vector<std::string>& songs) {
+                    std::atomic_bool& missingAdmin,const std::vector<std::string>& songs,std::atomic_bool& transcodingConfigured) {
     EventsFixture fixture;
     server.set_pre_routing_handler([&](const auto& req,auto& res) {return fixture.handle(req,res,token,user,password);});
     const int port=server.bind_to_any_port(loopback.address());
@@ -741,12 +742,22 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
         checkJukebox(*http.connect(account),jukeboxAllowed,songs);
         auto api=http.connect(account);
         auto limited=api->scanProgress(ScanCommand::status);
+        checkPlayerProfiles(*http.connect(account),false);
         require(!limited.canStart && !limited.running,"A listener was offered administrator scan controls");
         bool scanDenied=false;
         try {api->scanProgress(ScanCommand::full);} catch (const Error&) {scanDenied=true;}
         require(scanDenied,"An ordinary listener could start a full scan");
         missingAdmin=true;
         auto idle=api->scanProgress(ScanCommand::status);
+        checkPlayerProfiles(*http.connect(account),true);
+        transcodingConfigured=false;
+        auto locked=http.connect(account);
+        auto lockedProfiles=locked->playerDirectory(PlayerAdminPage::profiles);
+        require(!lockedProfiles.editProfiles && !lockedProfiles.profiles.empty(),"Disabled profile configuration hid the list or allowed writes");
+        bool profileDenied=false;
+        try {locked->removeTranscoding(lockedProfiles.profiles.front());} catch (const Error&) {profileDenied=true;}
+        require(profileDenied,"Removed a profile with transcoding configuration disabled");
+        transcodingConfigured=true;
         require(!idle.running && idle.canStart,"The scan controls did not reflect administrator access");
         for (auto mode:{ScanCommand::quick,ScanCommand::full}) {
             auto starting=api->scanProgress(mode);

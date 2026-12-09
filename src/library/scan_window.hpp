@@ -2,6 +2,7 @@
 
 #include "ui/skinned_tool_frame.hpp"
 #include "network/server.hpp"
+#include "library/player_profiles.hpp"
 #include <future>
 
 namespace tangerine {
@@ -17,6 +18,9 @@ private:
     void display(const ScanProgress& scan);
     void layout();
     SkinnedToolFrame window_;
+    PlayerProfilesWindow players_, profiles_;
+    HWND player_ = nullptr;
+    HINSTANCE module_ = nullptr;
     const HostLibrary* library_ = nullptr;
     Store* store_ = nullptr;
     HttpClient* http_ = nullptr;

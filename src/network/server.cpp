@@ -1273,6 +1273,78 @@ class Navidrome final : public Subsonic {
 public:
     using Subsonic::Subsonic;
 
+    PlayerDirectory playerDirectory(PlayerAdminPage requested) override {
+        PlayerDirectory result;
+        auto pages = [&](const char* resource, auto accept) {
+            std::set<std::string> seen;
+            for (int offset = 0;; offset += pageSize) {
+                auto page = list(resource,offset,"id",{});
+                for (Json item : page.array()) {
+                    auto id = item.at("id").string();
+                    if (!usableId(id) || !seen.insert(id).second)
+                        throw Error("The server list changed. Refresh before editing.");
+                    accept(item);
+                }
+                if (page.array().size() < pageSize) break;
+                if (offset > INT_MAX - 2 * pageSize) throw Error("The server list exceeds the supported size.");
+            }
+        };
+        pages("transcoding", [&](const Json& item) { result.profiles.push_back(profileFromRow(item)); });
+        if (requested == PlayerAdminPage::players) {
+            pages("player", [&](const Json& item) {
+                auto player = playerFromRow(item);
+                if (admin_ || player.ownerId == userId_) result.players.push_back(std::move(player));
+            });
+        } else result.editProfiles = canEditProfiles();
+        auto byName = [](const auto& a,const auto& b){return std::tie(a.name,a.id)<std::tie(b.name,b.id);};
+        std::sort(result.players.begin(),result.players.end(),byName);
+        std::sort(result.profiles.begin(),result.profiles.end(),byName);
+        return result;
+    }
+
+    void savePlayer(const RegisteredPlayer& original,const RegisteredPlayer& edited) override {
+        if (edited.name.empty() || edited.maxKbps < 0) throw Error("Enter a player name and a valid maximum bit rate.");
+        auto url = adminRecordUrl("player",original.id);
+        auto record = checkedPlayer(url,original);
+        // Navidrome accepts complete player objects. Carry the current registration details
+        // forward, but never copy an API key into an update (omission preserves the key).
+        auto body = "{\"name\":"+jsonString(edited.name)+",\"transcodingId\":"+jsonString(edited.profileId)+
+            ",\"maxBitRate\":"+std::to_string(edited.maxKbps)+",\"reportRealPath\":"+(edited.realPaths?"true":"false")+
+            ",\"scrobbleEnabled\":"+(edited.submitListens?"true":"false");
+        for (auto key : {"userId","client","userAgent","ip","lastSeen"})
+            if (record.at(key).value.is_string()) body += ","+jsonString(key)+":"+jsonString(record.at(key).string());
+        checkPlayerWrite(*nativeRequest(url,L"PUT",body+"}"));
+    }
+    void removePlayer(const RegisteredPlayer& original) override {
+        auto url = adminRecordUrl("player",original.id);
+        checkedPlayer(url,original);
+        checkPlayerWrite(*nativeRequest(url,L"DELETE"));
+    }
+    std::string saveTranscoding(const TranscodingProfile& original,const TranscodingProfile& edited) override {
+        if (!canEditProfiles()) throw Error("Transcoding profile editing is disabled for this account or server.");
+        if (edited.name.empty() || edited.format.empty() || edited.command.empty() || edited.defaultKbps < 0)
+            throw Error("Enter a profile name, target format, encoder command, and a valid bit rate.");
+        auto url = server_.url + "/api/transcoding";
+        if (!original.id.empty()) {
+            url = adminRecordUrl("transcoding",original.id);
+            checkProfile(url,original);
+        }
+        auto body = "{\"name\":"+jsonString(edited.name)+",\"targetFormat\":"+jsonString(edited.format)+
+            ",\"command\":"+jsonString(edited.command)+",\"defaultBitRate\":"+std::to_string(edited.defaultKbps)+"}";
+        auto response = nativeRequest(url,original.id.empty()?L"POST":L"PUT",body);
+        checkPlayerWrite(*response);
+        if (!original.id.empty()) return original.id;
+        auto id = readJson(*response).at("id").string();
+        if (!usableId(id)) throw Error("Navidrome did not confirm the new profile. Refresh before trying again.");
+        return id;
+    }
+    void removeTranscoding(const TranscodingProfile& original) override {
+        if (!canEditProfiles()) throw Error("Transcoding profile editing is disabled for this account or server.");
+        auto url = adminRecordUrl("transcoding",original.id);
+        checkProfile(url,original);
+        checkPlayerWrite(*nativeRequest(url,L"DELETE"));
+    }
+
     std::vector<ManagedShare> managedShares() override {
         auto permissions = sharePermissions();
         if (!permissions.sharing) throw Error("Sharing links are disabled for this account.");
@@ -1574,6 +1646,60 @@ private:
         if (editing && !permissions.downloads && share.downloadable != latest.at("downloadable").boolean().value_or(false))
             throw Error("Downloads are disabled on this server.");
         return url;
+    }
+    std::string adminRecordUrl(const char* resource,const std::string& id) const {
+        if (!usableId(id) || id == "." || id == "..") throw Error("Select a server record first.");
+        auto url = server_.url + "/api/" + resource + "/";
+        appendEscaped(url,id);
+        return url;
+    }
+    static int bitRate(const Json& item,const char* key) {
+        const auto n = item.at(key).value.get_int64();
+        if (n.error() || n.value_unsafe()<0 || n.value_unsafe()>INT_MAX) throw Error("Invalid server bit rate.");
+        return static_cast<int>(n.value_unsafe());
+    }
+    static RegisteredPlayer playerFromRow(const Json& item) {
+        return {item.at("id").string(),item.at("name").string(),item.at("userId").string(),item.at("userName").string(),
+            item.at("client").string(),item.at("transcodingId").string(),bitRate(item,"maxBitRate"),
+            item.at("scrobbleEnabled").boolean().value_or(false),item.at("reportRealPath").boolean().value_or(false),
+            item.at("hasApiKey").boolean().value_or(false)};
+    }
+    static TranscodingProfile profileFromRow(const Json& item) {
+        return {item.at("id").string(),item.at("name").string(),item.at("targetFormat").string(),
+                item.at("command").string(),bitRate(item,"defaultBitRate")};
+    }
+    JsonDocument checkedPlayer(const std::string& url,const RegisteredPlayer& original) {
+        auto response = nativeRequest(url);
+        auto record = readJson(*response);
+        const auto current = playerFromRow(record);
+        if (!admin_ && (userId_.empty() || current.ownerId != userId_)) throw Error("This player belongs to another user.");
+        auto settings = [](const auto& p) {
+            return std::tie(p.id,p.ownerId,p.name,p.profileId,p.maxKbps,p.realPaths,p.submitListens,p.hasApiKey);
+        };
+        if (settings(current) != settings(original)) throw Error("The player changed. Refresh before editing.");
+        return record;
+    }
+    void checkProfile(const std::string& url,const TranscodingProfile& original) {
+        auto response = nativeRequest(url);
+        auto current = profileFromRow(readJson(*response));
+        auto settings = [](const auto& p) {return std::tie(p.id,p.name,p.format,p.command,p.defaultKbps);};
+        if (settings(current) != settings(original)) throw Error("The transcoding profile changed. Refresh before editing.");
+    }
+    bool canEditProfiles() {
+        if (token_.empty()) token_ = login();
+        if (!admin_) return false;
+        // Navidrome removes the POST route when EnableTranscodingConfig is off. A reverse
+        // proxy may suppress Allow; in that case the write's own status is authoritative.
+        auto methods = nativeRequest(server_.url+"/api/transcoding",L"OPTIONS");
+        if (methods->status == 401 || methods->status == 403) return false;
+        return methods->allowsMethod("POST").value_or(true);
+    }
+    static void checkPlayerWrite(const Response& response) {
+        if (response.status == 401 || response.status == 403) throw Error("Navidrome denied permission to change this record.");
+        if (response.status == 405) throw Error("Editing is disabled on this server.");
+        if (response.status == 404) throw Error("This server record no longer exists.");
+        if (response.status < 200 || response.status >= 300)
+            throw Error("Navidrome rejected the change (HTTP "+std::to_string(response.status)+"). Refresh to check the result.");
     }
     std::chrono::steady_clock::time_point retryLoginAfter_{};
 
@@ -1973,6 +2099,28 @@ std::string readHeader(HINTERNET request, DWORD id, const wchar_t* name) {
 std::string Response::header(DWORD id) const { return readHeader(request_.get(), id, nullptr); }
 std::string Response::header(const wchar_t* name) const {
     return readHeader(request_.get(), WINHTTP_QUERY_CUSTOM, name);
+}
+
+std::optional<bool> Response::allowsMethod(std::string_view method) const {
+    bool present = false;
+    DWORD index = 0;
+    for (;;) {
+        wchar_t value[256]{};
+        DWORD size = sizeof(value);
+        if (!WinHttpQueryHeaders(request_.get(),WINHTTP_QUERY_ALLOW,nullptr,value,&size,&index)) break;
+        present = true;
+        const auto header = utf8(std::wstring_view(value,size/sizeof(wchar_t)));
+        std::string_view remaining(header);
+        while (!remaining.empty()) {
+            auto comma = remaining.find(',');
+            auto entry = remaining.substr(0,comma);
+            auto first = entry.find_first_not_of(" \t"), last = entry.find_last_not_of(" \t");
+            if (first != entry.npos && entry.substr(first,last-first+1) == method) return true;
+            if (comma == remaining.npos) break;
+            remaining.remove_prefix(comma+1);
+        }
+    }
+    return present ? std::optional<bool>(false) : std::nullopt;
 }
 
 DWORD Response::read(void* buffer, DWORD size) {
