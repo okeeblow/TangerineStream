@@ -13,6 +13,7 @@
 #include "library/backup_dialog.hpp"
 #include "library/jukebox_dialog.hpp"
 #include "library/missing_tracks.hpp"
+#include "library/internet_radio.hpp"
 #include "library/smart_playlist_dialog.hpp"
 #include "ui/view_editor.hpp"
 #include "ui/dialog_form.hpp"
@@ -421,6 +422,7 @@ public:
     HostMetadataServices hostMetadata;
     JukeboxController jukebox;
     std::map<Id, MissingTracksWindow> missingWindows;
+    std::map<Id, InternetRadioWindow> radioWindows;
     HWND activeView = nullptr;
     HWND settingsForm = nullptr;
     Id selectedServer = 0;
@@ -1522,6 +1524,8 @@ bool serverContextMenu(UINT_PTR treeId, HWND owner, POINT position) {
     AppendMenuW(menu, MF_STRING, IDC_SERVER_SETTINGS, L"Server &Settings...");
     const auto accounts = app->store.servers();
     const auto account = std::find_if(accounts.begin(), accounts.end(), [server](const Server& s) { return s.id == server; });
+    if (account != accounts.end())
+        AppendMenuW(menu, app->store.networkAvailable(server) ? MF_STRING : MF_GRAYED, IDC_INTERNET_RADIO, L"Internet &Radio...");
     if (account != accounts.end() && account->isNavidrome()) {
         AppendMenuW(menu, app->store.networkAvailable(server) ? MF_STRING : MF_GRAYED, IDC_JUKEBOX, L"&Jukebox...");
         AppendMenuW(menu, app->store.networkAvailable(server) ? MF_STRING : MF_GRAYED, IDC_MISSING_TRACKS, L"&Missing Tracks...");
@@ -1537,6 +1541,8 @@ bool serverContextMenu(UINT_PTR treeId, HWND owner, POINT position) {
     const UINT chosen = hostLibrary.popup(popup);
     DestroyMenu(menu);
     if (chosen == IDC_SERVER_SETTINGS && app) configure(owner, server);
+    if (chosen == IDC_INTERNET_RADIO && app && account != accounts.end())
+        app->radioWindows[server].open(plugin.hwndWinampParent, owner, plugin.hDllInstance, hostLibrary, hostPlayer, app->store, app->http, *account);
     if (chosen == IDC_MISSING_TRACKS && app && account != accounts.end())
         app->missingWindows[server].open(plugin.hwndWinampParent, owner, plugin.hDllInstance, hostLibrary, app->store, app->http, app->catalog, *account);
     if (chosen == IDC_JUKEBOX && app && account != accounts.end())
@@ -3499,9 +3505,13 @@ void View::popup(int button) {
             AppendMenuW(menu, app->sharingLink.valid() ? MF_GRAYED : MF_STRING, IDC_CREATE_SHARING_LINK, L"Create sharing link");
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         }
-        if (sources.size() == 1 && selected() && selected()->isNavidrome()) {
-            AppendMenuW(menu, app->store.networkAvailable(currentServer) ? MF_STRING : MF_GRAYED, IDC_JUKEBOX, L"&Jukebox...");
-            AppendMenuW(menu, app->store.networkAvailable(currentServer) ? MF_STRING : MF_GRAYED, IDC_MISSING_TRACKS, L"&Missing Tracks...");
+        if (sources.size() == 1 && selected()) {
+            auto flags = app->store.networkAvailable(currentServer) ? MF_STRING : MF_GRAYED;
+            AppendMenuW(menu, flags, IDC_INTERNET_RADIO, L"Internet &Radio...");
+            if (selected()->isNavidrome()) {
+                AppendMenuW(menu, flags, IDC_JUKEBOX, L"&Jukebox...");
+                AppendMenuW(menu, flags, IDC_MISSING_TRACKS, L"&Missing Tracks...");
+            }
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         }
         if (location.kind == BrowseKind::playlists && !playlistAccounts().empty()) {
@@ -3702,6 +3712,10 @@ void View::command(int id, int notification) {
             });
         break;
     }
+    case IDC_INTERNET_RADIO:
+        if (sources.size() == 1 && selected() && app->store.networkAvailable(currentServer))
+            app->radioWindows[currentServer].open(plugin.hwndWinampParent, hwnd, plugin.hDllInstance, hostLibrary, hostPlayer, app->store, app->http, *selected());
+        break;
     case IDC_MISSING_TRACKS:
         if (sources.size() == 1 && selected() && selected()->isNavidrome() && app->store.networkAvailable(currentServer))
             app->missingWindows[currentServer].open(plugin.hwndWinampParent, hwnd, plugin.hDllInstance, hostLibrary, app->store, app->http, app->catalog, *selected());

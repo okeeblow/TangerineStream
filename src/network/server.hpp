@@ -103,12 +103,18 @@ private:
     InternetHandle request_;
 };
 
+struct RadioStation {
+    std::string name, streamUrl;
+    std::wstring host;
+};
+
 class ServerApi {
 public:
     virtual ~ServerApi() = default;
     virtual MusicLibraries musicLibraries() = 0;
     virtual std::vector<std::string> libraryAlbumIds(const std::string& library, int offset) = 0;
     virtual void ping() = 0;
+    virtual std::vector<RadioStation> radioStations() = 0;
     virtual bool hasJukeboxRole() = 0;
     virtual bool hasShareRole() = 0;
     virtual std::string createSharingLink(const std::string& id) = 0;

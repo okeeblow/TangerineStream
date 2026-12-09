@@ -366,6 +366,11 @@ void rest(Catalog& db,SmartPlaylists& smart,Jukebox& jukebox,bool sharingEnabled
     if (route=="getUser" && param(request,"username")==param(request,"u"))
         return subsonic(reply,property("user",std::string("{\"jukeboxRole\":")+(jukebox.allowed?"true":"false")+
             ",\"shareRole\":"+(sharingEnabled?"true}":"false}")));
+    if (route=="getInternetRadioStations") {
+        auto url="http://"+request.get_header_value("Host")+"/station.wav?channel=1&quality=full";
+        return subsonic(reply,"\"internetRadioStations\":{\"internetRadioStation\":[{\"id\":\"1\",\"name\":\"Signal & Sound\",\"streamUrl\":"+
+            jsonString(url)+R"(,"homePageUrl":"https://station.invalid/"},{"id":"2","name":"No stream","streamUrl":"file:///not-radio.wav"}]})");
+    }
     if (route=="createShare") {
         if (!sharingEnabled) return subsonic(reply,R"("error":{"code":50,"message":"Sharing is disabled"})",false);
         bool found=false;
@@ -581,6 +586,13 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
             lastStream=param(request,"id");
         }
     };
+    http.Get("/station.wav",[](const Request& request,Reply& reply) {
+        if (request.has_header("x-nd-authorization") || param(request,"quality")!="full" || param(request,"channel")!="1") {
+            reply.status=403;
+            return;
+        }
+        visualizationAudio(reply,33,"Signal & Sound");
+    });
     http.Get(R"(/rest/([A-Za-z0-9]+)\.view)",authenticatedRest);
     http.Post(R"(/rest/(jukeboxControl|createShare)\.view)",authenticatedRest);
     if (checkNative) return checkNavidrome(http,loopback,user,password,token,jukebox.allowed,sharingEnabled,missingAdmin,catalog.music().playback);

@@ -710,6 +710,10 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
         store.rememberServerSoftware(account,http.connect(account)->querySoftwareType());
         account=store.server(account.id);
         require(account.isNavidrome(),"Imposter discovery did not enable the native API");
+        const auto stations=http.connect(account)->radioStations();
+        require(stations.size()==1 && stations.front().name=="Signal & Sound" &&
+                stations.front().streamUrl==account.url+"/station.wav?channel=1&quality=full",
+                "Internet Radio did not preserve the direct HTTP stream or excluded the wrong station");
         bool adminRequired=false;
         try { http.connect(account)->missingTracks(); } catch (const Error&) { adminRequired=true; }
         require(adminRequired,"An ordinary account could manage missing tracks");

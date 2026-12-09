@@ -627,6 +627,23 @@ public:
         return ids;
     }
     void ping() override { api("ping"); }
+    std::vector<RadioStation> radioStations() override {
+        auto response = api("getInternetRadioStations");
+        std::vector<RadioStation> stations;
+        for (Json station : response.requiredObject("internetRadioStations").at("internetRadioStation").entries()) {
+            auto url = station.at("streamUrl").string();
+            if (url.empty() || std::any_of(url.begin(), url.end(), [](unsigned char c) {
+                return c <= 0x20 || c == 0x7f || c == '\\';
+            })) continue;
+            // Never hand a local filename or a player command to the input plug-ins.
+            Address address;
+            try { address = splitUrl(wide(url)); } catch (const Error&) { continue; }
+            auto name = station.at("name").string();
+            if (name.empty()) name = utf8(address.host);
+            stations.push_back({std::move(name), std::move(url), std::move(address.host)});
+        }
+        return stations;
+    }
     void setPlaylistPublic(const std::string& id, bool visible) override {
         if (!usableId(id)) throw Error("Select a playlist to change its visibility.");
         api("updatePlaylist", {{"playlistId", id}, {"public", visible ? "true" : "false"}});
