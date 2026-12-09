@@ -1,3 +1,8 @@
+Tangerine Stream 0.87 (December 9th, 2026):
+* create, edit, and delete Navidrome accounts
+* password resets and admin privileges
+* per-user library access
+
 Tangerine Stream 0.86 (December 9th, 2026):
 * Quick scan and Full scan for Navidrome admins
 * scan progress and time of last scan
