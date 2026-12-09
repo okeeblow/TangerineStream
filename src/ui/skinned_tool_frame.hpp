@@ -11,35 +11,15 @@ struct SkinnedToolFrame {
     embedWindowState embed{};
     HWND frame = nullptr, form = nullptr;
 
+private:
+    HWND player_ = nullptr;
+    int width_ = 0, height_ = 0;
+    bool waitingForContainer_ = false;
+    static constexpr UINT_PTR settleTimer = 0x7452;
+    static LRESULT CALLBACK watchSkin(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    void fit(HWND container) const;
+public:
     void show(HWND player, HWND owner, HINSTANCE module, int resource, DLGPROC procedure,
-              LPARAM state, const std::wstring& caption, int width, int height) {
-        const bool creating = !IsWindow(form);
-        if (creating) {
-            RECT anchor{};
-            GetWindowRect(owner, &anchor);
-            const auto dpi = windowDpi(owner);
-            embed = {};
-            embed.r = {anchor.left, anchor.top, anchor.left + MulDiv(width, dpi, 96), anchor.top + MulDiv(height, dpi, 96)};
-            embed.flags = EMBED_FLAGS_NOWINDOWMENU;
-            frame = reinterpret_cast<HWND>(SendMessageW(player, WM_WA_IPC, reinterpret_cast<WPARAM>(&embed), IPC_GET_EMBEDIF));
-            if (!IsWindow(frame)) { frame = nullptr; throw Error("The player could not create a skinned window."); }
-            if (!CreateDialogParamW(module, MAKEINTRESOURCEW(resource), frame, procedure, state)) {
-                DestroyWindow(frame);
-                frame = nullptr;
-                throw Error("The player could not open the window.");
-            }
-        }
-        SetWindowTextW(frame, caption.c_str());
-        ShowWindow(frame, SW_SHOW);
-        if (creating) {
-            // Modern skins wrap the classic embed in a top-level container.
-            auto container = GetAncestor(form, GA_ROOT);
-            const auto dpi = windowDpi(container);
-            if (container != GetAncestor(player, GA_ROOT))
-                SetWindowPos(container, nullptr, 0, 0, MulDiv(width, dpi, 96), MulDiv(height, dpi, 96),
-                             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-        SetForegroundWindow(frame);
-    }
+              LPARAM state, const std::wstring& caption, int width, int height);
 };
 }
