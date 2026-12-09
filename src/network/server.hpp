@@ -125,6 +125,8 @@ public:
     virtual bool listenForChanges(HANDLE, const EventReceiver&) { return false; }
     virtual BrowsePage browse(const BrowseLocation& location, const std::string& query, int offset) = 0;
     virtual void setPlaylistPublic(const std::string& id, bool visible) = 0;
+    virtual std::vector<Track> missingTracks() { throw Error("Missing Tracks requires Navidrome."); }
+    virtual void clearMissingTracks(const std::vector<std::string>&) { throw Error("Missing Tracks requires Navidrome."); }
     virtual SmartPlaylist smartPlaylist(const std::string&) {
         throw Error("The smart playlist editor requires Navidrome.");
     }

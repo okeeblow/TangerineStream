@@ -455,11 +455,15 @@ void rest(Catalog& db,SmartPlaylists& smart,Jukebox& jukebox,bool sharingEnabled
 }
 } // namespace
 
-void serve(const std::filesystem::path& file,Loopback loopback,const std::string& user,const std::string& password,bool checkNative,bool libraryExample) {
+void serve(const std::filesystem::path& file,Loopback loopback,const std::string& user,const std::string& password,bool checkNative,bool libraryExample,bool missingExample) {
     Catalog catalog(file,libraryExample);
     SmartPlaylists smart(catalog.music());
     Jukebox jukebox;
     std::atomic_bool sharingEnabled{true};
+    std::atomic_bool missingAdmin{missingExample};
+    std::mutex missingMutex;
+    std::map<std::string,std::string> missingFiles{{"lost & found","Albums/Absent.flac"},
+        {"old mix","Singles/Original Mix.flac"},{"control","Live/Encore.flac"}};
     httplib::Server http;
     http.set_address_family(loopback.ipv6?AF_INET6:AF_INET);
     std::mutex streamMutex;
@@ -472,8 +476,32 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
         Element body;
         if (parser.parse(request.body).get(body) || field(body,"username")!=user || field(body,"password")!=password)
             reply.status=401;
-        else json(reply,"{\"id\":\"fixture-owner\",\"isAdmin\":false,"+property("token",jsonString(token))+"}");
+        else json(reply,"{\"id\":\"fixture-owner\","+property("isAdmin",missingAdmin ? "true" : "false")+","+property("token",jsonString(token))+"}");
     });
+    auto missing=[&](const Request& request,Reply& reply) {
+        if (request.get_header_value("x-nd-authorization")!="Bearer "+token) {reply.status=401;return;}
+        if (!missingAdmin) {reply.status=403;return;}
+        std::lock_guard lock(missingMutex);
+        if (request.method=="GET") {
+            std::string rows;
+            int row=0;
+            const auto start=index(request,"_start",0),end=index(request,"_end",100);
+            for (const auto& [id,path]:missingFiles) {
+                const int slot=row++;
+                if (slot<start || slot>=end) continue;
+                if (!rows.empty()) rows+=',';
+                rows+="{\"missing\":true,\"id\":"+jsonString(id)+",\"path\":"+jsonString(path)+"}";
+            }
+            json(reply,"["+rows+"]");
+        } else {
+            const auto count=request.get_param_value_count("id");
+            if (!count) missingFiles.clear();
+            for (size_t i=0;i<count;++i) missingFiles.erase(request.get_param_value("id",i));
+            json(reply,"{}");
+        }
+    };
+    http.Get("/api/missing",missing);
+    http.Delete("/api/missing",missing);
     auto writePlaylist=[&](const Request& request,Reply& reply) {
         if (request.get_header_value("x-nd-authorization")!="Bearer "+token) {reply.status=401;return;}
         const bool create=request.method=="POST";
@@ -534,7 +562,7 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
     };
     http.Get(R"(/rest/([A-Za-z0-9]+)\.view)",authenticatedRest);
     http.Post(R"(/rest/(jukeboxControl|createShare)\.view)",authenticatedRest);
-    if (checkNative) return checkNavidrome(http,loopback,user,password,token,jukebox.allowed,sharingEnabled,catalog.music().playback);
+    if (checkNative) return checkNavidrome(http,loopback,user,password,token,jukebox.allowed,sharingEnabled,missingAdmin,catalog.music().playback);
     int port=http.bind_to_any_port(loopback.address());
     if (port<=0) throw Error("Could not bind a loopback port.");
     std::cout<<port<<std::endl;
@@ -614,8 +642,8 @@ int wmain(int argc,wchar_t** argv) {
             else demo::checkRecovery(origin,user,password);
         }
         else if (command==L"refresh") demo::exportLibrary(argv[2],user,password,gallery?argv[3]:L"");
-        else if (command==L"serve" || command==L"serve-libraries" || command==L"check-navidrome")
-            demo::serve(argv[2],loopback,user,password,command==L"check-navidrome",command==L"serve-libraries");
+        else if (command==L"serve" || command==L"serve-libraries" || command==L"serve-missing" || command==L"check-navidrome")
+            demo::serve(argv[2],loopback,user,password,command==L"check-navidrome",command==L"serve-libraries",command==L"serve-missing");
         else throw tangerine::Error("Unknown imposter-navidrome command.");
         return 0;
     } catch (const std::exception& error) {

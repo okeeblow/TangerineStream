@@ -121,6 +121,7 @@ struct EventsFixture {
             if (handled==Handler::Handled) return handled;
         }
         if (path=="/auth/login") ++calls["login"];
+        if (path=="/api/missing") return Handler::Unhandled;
         if (path=="/rest/search3.view") ++calls["subsonic search"];
         const auto id=request.get_param_value("id");
         if (path=="/rest/getPlaylist.view") {
@@ -205,7 +206,7 @@ struct EventsFixture {
                 if (rows.size()>1) rows+=',';
                 rows+="{\"id\":"+jsonString(key)+",\"title\":"+jsonString(title)+",\"albumId\":\"album\"";
                 if (key=="a" && !sessionWriter.empty())
-                    rows+=",\"tags\":{\"session writer\":["+jsonString(sessionWriter)+"]}";
+                    rows+=",\"missing\":true,\"tags\":{\"session writer\":["+jsonString(sessionWriter)+"]}";
                 rows+="}";
             }
             reply.set_content(rows+"]","application/json");
@@ -269,11 +270,11 @@ void checkCatalog(EventsFixture& fixture,Store& store,HttpClient& http,Id id,std
     until("the initial native catalog and event subscription",[&] {
         return cached()==fixture.songs && fixture.counts()["events"]==1 && !sync.state(id,tracks).pending;
     });
-    // An existing catalog has current album timestamps but predates the custom tag index.
+    // An existing catalog has current album timestamps but predates the missing flag.
     {
         Database db(store.databasePath(),SQLITE_OPEN_READWRITE);
         db.exec("PRAGMA busy_timeout=5000");
-        db.exec("UPDATE catalog_lists SET custom_tags_checked=0");
+        db.exec("UPDATE catalog_lists SET metadata_revision=1");
         std::lock_guard lock(fixture.mutex);
         fixture.sessionWriter="First credit";
     }
@@ -282,7 +283,7 @@ void checkCatalog(EventsFixture& fixture,Store& store,HttpClient& http,Id id,std
     until("the tag index on an existing catalog",[&] {
         auto page=store.browseList(id,tracks,{});
         return std::any_of(page.tracks.begin(),page.tracks.end(),[](const Track& t) {
-            return browseField(t,"tag:session writer")=="First credit";
+            return t.metadata.missing && browseField(t,"tag:session writer")=="First credit";
         });
     });
     require(fixture.counts()["/api/song"]==reads+1,"Updating a pre-tag catalog fetched the song list more than once");
@@ -661,7 +662,7 @@ void checkPlaylistEditor(HttpClient& http,const Server& account) {
 
 void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string& user,const std::string& password,
                     const std::string& token,std::atomic_bool& jukeboxAllowed,std::atomic_bool& sharingEnabled,
-                    const std::vector<std::string>& songs) {
+                    std::atomic_bool& missingAdmin,const std::vector<std::string>& songs) {
     EventsFixture fixture;
     server.set_pre_routing_handler([&](const auto& req,auto& res) {return fixture.handle(req,res,token,user,password);});
     const int port=server.bind_to_any_port(loopback.address());
@@ -688,6 +689,23 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
         store.rememberServerSoftware(account,http.connect(account)->querySoftwareType());
         account=store.server(account.id);
         require(account.isNavidrome(),"Imposter discovery did not enable the native API");
+        bool adminRequired=false;
+        try { http.connect(account)->missingTracks(); } catch (const Error&) { adminRequired=true; }
+        require(adminRequired,"An ordinary account could manage missing tracks");
+        missingAdmin=true;
+        auto missingApi=http.connect(account);
+        auto missing=missingApi->missingTracks();
+        require(missing.size()==3 && missing.front().title=="Encore" &&
+                decodeMediaMetadata(encodeMediaMetadata(missing.front().metadata)).missing,
+                "Missing track metadata did not survive the catalog round trip");
+        bool emptyRejected=false;
+        try {missingApi->clearMissingTracks({});} catch (const Error&) {emptyRejected=true;}
+        require(emptyRejected,"An empty selection sent an unscoped purge");
+        missingApi->clearMissingTracks({"lost & found","old mix"});
+        auto remaining=missingApi->missingTracks();
+        require(remaining.size()==1 && remaining.front().id=="control","Clear did not preserve the unselected missing track");
+        missingAdmin=false;
+        std::cout<<"PASS admin-only missing tracks, cached status, and scoped removal"<<std::endl;
         checkDiscOrder(http,account);
         checkMusicTags(http,account);
         checkCatalog(fixture,store,http,account.id,sharingEnabled);

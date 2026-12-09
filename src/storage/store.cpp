@@ -1253,7 +1253,8 @@ std::vector<Track> Store::pendingPins(Id server, bool upgradeFavorites, const In
     if (!configured_.count(server)) return {};
     auto sql = std::string("SELECT ") + trackColumns + " FROM accessible_tracks WHERE server=?"
         " AND (bytes=0 OR (favorite=1 AND cached_format<>'' AND instr(?, '|' || lower(suffix) || '|')>0))"
-        " AND (pinned=1 OR favorite=1) AND retry_at_ms<=? ORDER BY pinned DESC,key LIMIT 4";
+        " AND (pinned=1 OR favorite=1) AND retry_at_ms<=? AND coalesce(json_extract(nullif(sort_tags,''),'$.missing'),0)=0"
+        " ORDER BY pinned DESC,key LIMIT 4";
     auto statement = prepare(sql.c_str());
     statement.bind(server).bind(playable).bind(nowMs());
     std::vector<Track> result;

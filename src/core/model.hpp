@@ -74,6 +74,7 @@ struct MediaMetadata {
     SortTags tags;
     std::optional<double> ratingFraction;
     TagValues customTags{};
+    bool missing = false;
 };
 
 std::string encodeMediaMetadata(const MediaMetadata& metadata);

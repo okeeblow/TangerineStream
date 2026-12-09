@@ -123,6 +123,9 @@ public:
         enqueue({key, force, true, {}, opened}, true);
     }
     void playlistSaved(const std::string& id) { onEvent({{"playlist", {id}}}); }
+    void missingTracksCleared(const std::vector<std::string>& ids) {
+        onEvent({{"song", std::set<std::string>(ids.begin(), ids.end())}, {"playlistTrack", {"*"}}});
+    }
     bool sharingEnabled() const { return sharingEnabled_; }
     CatalogState state(const BrowseLocation& location) {
         std::lock_guard lock(mutex_);
@@ -341,8 +344,9 @@ private:
     void library(CatalogWriter& writer, bool force, bool walkAllIds = false) {
         const BrowseLocation albums{Kind::albums, {}, {}}, tracks{Kind::tracks, {}, {}};
         const auto albumCheck = writer.lastCheck(profile_.id, albums), trackCheck = writer.lastCheck(profile_.id, tracks);
-        const bool needTagIndex = profile_.isNavidrome() && (!albumCheck.customTagsChecked || !trackCheck.customTagsChecked);
-        if (!force && !needTagIndex && !stale(albumCheck, false) && !stale(trackCheck, false)) return;
+        const bool needMetadata = profile_.isNavidrome() && (albumCheck.metadataRevision < nativeMetadataRevision ||
+                                                            trackCheck.metadataRevision < nativeMetadataRevision);
+        if (!force && !needMetadata && !stale(albumCheck, false) && !stale(trackCheck, false)) return;
         if (status_.scanning) throw Error("Waiting for the server's library scan to finish.");
         if (!albumCheck.checkedMs) fullList(writer, albums);
         AlbumDelta delta;
@@ -351,9 +355,9 @@ private:
         if (profile_.isNavidrome()) {
             auto prior = catalogTimestamp(trackCheck.scan), current = catalogTimestamp(status_.scan);
             walkAllIds |= prior && current && *current < *prior;
-            delta = albumDelta(*api_, known, walkAllIds || needTagIndex, [this] { checkRunning(); });
+            delta = albumDelta(*api_, known, walkAllIds || needMetadata, [this] { checkRunning(); });
         }
-        const bool incremental = !needTagIndex && delta.versioned && albumCheck.checkedMs && trackCheck.checkedMs &&
+        const bool incremental = !needMetadata && delta.versioned && albumCheck.checkedMs && trackCheck.checkedMs &&
             (!known.empty() || writer.libraryEmpty(profile_.id));
         if (!incremental) {
             if (!delta.versioned && profile_.isNavidrome()) {
@@ -632,6 +636,11 @@ void CatalogSync::playlistSaved(Id server, const std::string& playlistId) {
     auto it = impl_->accounts.find(server);
     if (it != impl_->accounts.end()) it->second->playlistSaved(playlistId);
     else impl_->savedPlaylists[server].insert(playlistId);
+}
+void CatalogSync::missingTracksCleared(const Server& server, const std::vector<std::string>& ids) {
+    std::lock_guard lock(impl_->mutex);
+    auto it = impl_->accounts.find(server.id);
+    if (it != impl_->accounts.end() && it->second->matchesProfile(server)) it->second->missingTracksCleared(ids);
 }
 bool CatalogSync::sharingEnabled(const Server& account) {
     std::lock_guard lock(impl_->mutex);

@@ -15,8 +15,11 @@ enum class CatalogUpdate { replaceList, replaceObjects, replaceAlbumSongs };
 struct CatalogCheck {
     std::int64_t checkedMs = 0;
     std::string scan;
-    bool customTagsChecked = false;
+    int metadataRevision = 0;
 };
+
+// Revision 1 indexed custom tags; revision 2 also records native missing-file flags.
+constexpr int nativeMetadataRevision = 2;
 
 // One writer per sync worker. Pages accumulate in private SQLite temp tables.
 // Network requests never hold a write transaction on the listener's library.

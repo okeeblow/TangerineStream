@@ -49,9 +49,9 @@ CatalogWriter::CatalogWriter(const std::filesystem::path& path) {
 CatalogWriter::~CatalogWriter() { sqlite3_close(db_); }
 
 CatalogCheck CatalogWriter::lastCheck(Id server, const BrowseLocation& location) {
-    Statement check(db_, "SELECT checked_at_ms,scan,custom_tags_checked FROM catalog_lists WHERE server=? AND parent_kind=? AND parent_id=?");
+    Statement check(db_, "SELECT checked_at_ms,scan,metadata_revision FROM catalog_lists WHERE server=? AND parent_kind=? AND parent_id=?");
     check.bind(server).bind(static_cast<int>(location.kind)).bind(location.id);
-    return check.row() ? CatalogCheck{check.integer(0), check.text(1), check.integer(2) != 0} : CatalogCheck{};
+    return check.row() ? CatalogCheck{check.integer(0), check.text(1), static_cast<int>(check.integer(2))} : CatalogCheck{};
 }
 
 AlbumVersions CatalogWriter::albumVersions(Id server) {
@@ -262,7 +262,7 @@ bool CatalogWriter::writeList(const Server& profile, const BrowseLocation& locat
     }
     Statement(db_, "INSERT OR REPLACE INTO catalog_lists VALUES(?,?,?,?,?,?)")
         .bind(server).bind(kind).bind(location.id).bind(nowMs()).bind(scan)
-        .bind(previous.customTagsChecked || (profile.isNavidrome() && mode == CatalogUpdate::replaceList)).run();
+        .bind(profile.isNavidrome() && mode == CatalogUpdate::replaceList ? nativeMetadataRevision : previous.metadataRevision).run();
     if (changed && partialSongs) {
         collectAlbums("remote_id IN (SELECT remote_id FROM incoming_tracks)");
         for (const auto& album : changedAlbums) if (!album.empty()) refreshAlbumNumbering(db_, server, &album);

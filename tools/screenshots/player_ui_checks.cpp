@@ -313,6 +313,7 @@ void seedAlbums(const fs::path& directory) {
             song.metadata.tags["year"]=number==1 ? R"(2026\\2026-12-01\\2031)" : R"(2026\\2026)";
             if (number==1) song.metadata.tags["created"]="2026-12-05T00:30:00Z";
             song.metadata.tags["bpm"]="0";
+            song.metadata.missing=number==1 && track==1;
             if (number==2) song.metadata.tags["bpm"]=track==1 ? "120.25" : "120.5";
             songs.tracks.push_back(song);
             allTracks.tracks.push_back(song);
@@ -451,6 +452,12 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
         pumpUntil("Missing selected album tracks",[&] {return ListView_GetItemCount(tracks)==index+1;});
     };
     select(0);
+    NMLVCUSTOMDRAW missingRow{};
+    missingRow.nmcd.hdr={tracks,IDC_RESULTS,NM_CUSTOMDRAW};
+    missingRow.nmcd.dwDrawStage=CDDS_ITEMPREPAINT;
+    ListView_SetItemState(tracks,0,0,LVIS_SELECTED);
+    require(SendMessageW(view,WM_NOTIFY,IDC_RESULTS,reinterpret_cast<LPARAM>(&missingRow))==CDRF_NEWFONT &&
+            missingRow.clrText==GetSysColor(COLOR_GRAYTEXT),"The missing album track was not dimmed");
     HWND label=GetDlgItem(view,IDC_COLUMN_CAPTION+1);
     auto rect=[](HWND child) {RECT box{}; GetWindowRect(child,&box); return box;};
     auto header=ListView_GetHeader(tracks);

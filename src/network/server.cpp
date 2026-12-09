@@ -418,6 +418,7 @@ void appendTrack(std::vector<Track>& result, Id server, const Json& item) {
     track.albumId = item.at("albumId").string();
     track.artistId = item.at("artistId").string();
     track.metadata = mediaMetadata(item);
+    track.metadata.missing = item.at("missing").boolean().value_or(false);
     const auto& tags = track.metadata.tags;
     if (auto it = tags.find("artist"); it != tags.end()) track.artist = it->second;
     if (auto it = tags.find("albumArtist"); it != tags.end()) track.albumArtist = it->second;
@@ -944,6 +945,7 @@ public:
 
     AudioStream stream(const Track& track, const StreamQuality& quality,
                        const InputExtensions& inputs, unsigned excluded) override {
+        if (track.metadata.missing) throw Error("This track is missing from the server.");
         const bool preferOriginal = quality.format == "raw";
         const bool direct = !(excluded & originalSource) && acceptsExtension(inputs, track.suffix);
         const int kbps = preferOriginal ? 0 : quality.kbps;
@@ -1331,6 +1333,39 @@ public:
         return result;
     } catch (const NativeApiUnavailable&) { return Subsonic::songs(query, offset); }
 
+    std::vector<Track> missingTracks() override {
+        requireMissingAdmin();
+        std::vector<Track> tracks;
+        std::set<std::string> seen;
+        for (int offset = 0;; offset += pageSize) {
+            auto page = list("missing", offset, "id", {});
+            for (Json song : page.array()) {
+                appendTrack(tracks, server_.id, song);
+                if (!tracks.back().metadata.missing || !seen.insert(tracks.back().id).second)
+                    throw Error("The missing track list changed. Refresh it and try again.");
+            }
+            if (page.array().size() < pageSize) return tracks;
+            if (offset > INT_MAX - 2 * pageSize) throw Error("The missing track list exceeds the supported size.");
+        }
+    }
+
+    void clearMissingTracks(const std::vector<std::string>& ids) override {
+        if (ids.empty() || !std::all_of(ids.begin(), ids.end(), usableId)) throw Error("Select missing tracks first.");
+        requireMissingAdmin();
+        // No id parameters means purge the whole server. Send only displayed IDs,
+        // including for Clear all, and keep the request line within proxy limits.
+        for (size_t i = 0; i < ids.size();) {
+            std::string query;
+            do {
+                query += query.empty() ? "?id=" : "&id=";
+                appendEscaped(query, ids[i++]);
+            } while (i < ids.size() && query.size() + 4 + ids[i].size() * 3 < 4096);
+            auto response = nativeRequest(server_.url + "/api/missing" + query, L"DELETE");
+            if (response->status != 200 && response->status != 204)
+                throw Error("Could not clear the missing tracks. Refresh the list to check which tracks remain.");
+        }
+    }
+
     SmartPlaylist smartPlaylist(const std::string& id) override {
         auto response = nativeRequest(playlistUrl(id));
         auto playlist = readJson(*response);
@@ -1367,6 +1402,10 @@ private:
     std::string token_;
     std::string userId_;
     bool admin_ = false;
+    void requireMissingAdmin() {
+        if (token_.empty()) token_ = login();
+        if (!admin_) throw Error("Only a Navidrome administrator can manage missing tracks.");
+    }
     std::chrono::steady_clock::time_point retryLoginAfter_{};
 
     std::string playlistUrl(const std::string& id) const {
@@ -1559,6 +1598,8 @@ static SortTags decodeTags(const std::string& text, MediaMetadata* metadata) {
                     auto& stored = metadata->customTags[name.string()];
                     for (Json part : values) stored.push_back(part.string());
                 }
+            } else if (metadata && field.key == "missing") {
+                metadata->missing = value.boolean().value_or(false);
             } else if (metadata && field.key == "tagValues") {
                 continue;
             } else if (metadata && field.key == "rating_fraction") {
@@ -1591,6 +1632,11 @@ std::string decimalText(double value) {
 
 std::string encodeMediaMetadata(const MediaMetadata& metadata) {
     auto json = encodeSortTags(metadata.tags);
+    if (metadata.missing) {
+        if (json.empty()) json = "{";
+        else json.back() = ',';
+        json += "\"missing\":true}";
+    }
     if (metadata.ratingFraction) {
         if (json.empty()) json = "{";
         else json.back() = ',';

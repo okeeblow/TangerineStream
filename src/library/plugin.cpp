@@ -12,6 +12,7 @@
 #include "library/filename_columns.hpp"
 #include "library/backup_dialog.hpp"
 #include "library/jukebox_dialog.hpp"
+#include "library/missing_tracks.hpp"
 #include "library/smart_playlist_dialog.hpp"
 #include "ui/view_editor.hpp"
 #include "ui/dialog_form.hpp"
@@ -408,6 +409,7 @@ public:
     ArtworkLoader artwork;
     HostMetadataServices hostMetadata;
     JukeboxController jukebox;
+    std::map<Id, MissingTracksWindow> missingWindows;
     HWND activeView = nullptr;
     HWND settingsForm = nullptr;
     Id selectedServer = 0;
@@ -631,12 +633,14 @@ void App::sendTrackRecords(const std::vector<Track>& tracks, SelectionAction act
     struct Tags { std::wstring url, title, artist, album; };
     std::vector<Tags> tags;
     tags.reserve(tracks.size());
-    std::vector<itemRecordW> records(tracks.size());
+    std::vector<itemRecordW> records;
+    records.reserve(tracks.size());
     for (size_t i = 0; i < tracks.size(); ++i) {
         const auto& t = tracks[i];
+        if (t.metadata.missing && !t.bytes) continue;
         tags.push_back({playlistFile(t), wide(t.title), wide(t.artist), wide(t.album)});
         auto& tag = tags.back();
-        auto& record = records[i];
+        auto& record = records.emplace_back();
         record.filename = tag.url.data();
         record.title = tag.title.data();
         record.artist = tag.artist.data();
@@ -647,6 +651,7 @@ void App::sendTrackRecords(const std::vector<Track>& tracks, SelectionAction act
         record.year = t.year;
     }
     const int count = static_cast<int>(records.size());
+    if (!count) return;
     itemRecordListW list{records.data(), count, count};
     hostLibrary.sendTracks(list, action == SelectionAction::enqueue, action == SelectionAction::drop ? &drop : nullptr);
 }
@@ -1498,8 +1503,10 @@ bool serverContextMenu(UINT_PTR treeId, HWND owner, POINT position) {
     AppendMenuW(menu, MF_STRING, IDC_SERVER_SETTINGS, L"Server &Settings...");
     const auto accounts = app->store.servers();
     const auto account = std::find_if(accounts.begin(), accounts.end(), [server](const Server& s) { return s.id == server; });
-    if (account != accounts.end() && account->isNavidrome())
+    if (account != accounts.end() && account->isNavidrome()) {
         AppendMenuW(menu, app->store.networkAvailable(server) ? MF_STRING : MF_GRAYED, IDC_JUKEBOX, L"&Jukebox...");
+        AppendMenuW(menu, app->store.networkAvailable(server) ? MF_STRING : MF_GRAYED, IDC_MISSING_TRACKS, L"&Missing Tracks...");
+    }
     MLSKINNEDPOPUP popup{};
     popup.cbSize = sizeof(popup);
     popup.hmenu = menu;
@@ -1511,6 +1518,8 @@ bool serverContextMenu(UINT_PTR treeId, HWND owner, POINT position) {
     const UINT chosen = hostLibrary.popup(popup);
     DestroyMenu(menu);
     if (chosen == IDC_SERVER_SETTINGS && app) configure(owner, server);
+    if (chosen == IDC_MISSING_TRACKS && app && account != accounts.end())
+        app->missingWindows[server].open(plugin.hwndWinampParent, owner, plugin.hDllInstance, hostLibrary, app->store, app->http, app->catalog, *account);
     if (chosen == IDC_JUKEBOX && app && account != accounts.end())
         app->jukebox.open(owner, plugin.hDllInstance, hostLibrary, app->store, app->http, *account);
     return true;
@@ -1741,6 +1750,10 @@ public:
     void readList(std::optional<ViewOptions> layout = {});
     void searchChanged();
     void display(NMLVDISPINFOW& display);
+    bool missingRow(bool preview, size_t row) const {
+        if (preview) return row < static_cast<size_t>(previewCount()) && previewAt(row).metadata.missing;
+        return showTracks() && !groupedAlbums() && row < static_cast<size_t>(rowCount()) && trackAt(row).metadata.missing;
+    }
     void activate(int index);
     void command(int id, int notification);
     void sortColumn(int column, bool preview = false);
@@ -3202,10 +3215,10 @@ void View::play(bool enqueue) {
     auto items = selection();
     if (items.empty()) return;
     items.erase(std::remove_if(items.begin(), items.end(), [](const Track& track) {
-        return !app->store.networkAvailable(track.server) && app->store.track(track.key).bytes <= 0;
+        return (track.metadata.missing || !app->store.networkAvailable(track.server)) && app->store.track(track.key).bytes <= 0;
     }), items.end());
     if (items.empty()) {
-        message = "No selected tracks are downloaded.";
+        message = "No selected tracks are available for playback.";
         updateStatus();
         return;
     }
@@ -3304,6 +3317,7 @@ void View::popup(int button) {
         }
         if (sources.size() == 1 && selected() && selected()->isNavidrome()) {
             AppendMenuW(menu, app->store.networkAvailable(currentServer) ? MF_STRING : MF_GRAYED, IDC_JUKEBOX, L"&Jukebox...");
+            AppendMenuW(menu, app->store.networkAvailable(currentServer) ? MF_STRING : MF_GRAYED, IDC_MISSING_TRACKS, L"&Missing Tracks...");
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         }
         if (location.kind == BrowseKind::playlists && !playlistAccounts().empty()) {
@@ -3504,6 +3518,10 @@ void View::command(int id, int notification) {
             });
         break;
     }
+    case IDC_MISSING_TRACKS:
+        if (sources.size() == 1 && selected() && selected()->isNavidrome() && app->store.networkAvailable(currentServer))
+            app->missingWindows[currentServer].open(plugin.hwndWinampParent, hwnd, plugin.hDllInstance, hostLibrary, app->store, app->http, app->catalog, *selected());
+        break;
     case IDC_JUKEBOX: {
         if (sources.size() != 1 || !selected() || !selected()->isNavidrome() || !app->store.networkAvailable(currentServer)) break;
         JukeboxSelection items;
@@ -4599,6 +4617,22 @@ INT_PTR CALLBACK viewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         case WM_COMMAND: view->command(LOWORD(w), HIWORD(w)); return TRUE;
         case WM_NOTIFY: {
             auto notification = reinterpret_cast<NMHDR*>(l);
+            const bool previewList = notification->idFrom == IDC_RESULTS;
+            if (notification->code == NM_CUSTOMDRAW && (previewList || notification->hwndFrom == view->list)) {
+                auto& draw = *reinterpret_cast<NMLVCUSTOMDRAW*>(l);
+                if (draw.nmcd.dwDrawStage == CDDS_PREPAINT) {
+                    SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, CDRF_NOTIFYITEMDRAW);
+                    return TRUE;
+                }
+                const auto row = draw.nmcd.dwItemSpec;
+                if (draw.nmcd.dwDrawStage == CDDS_ITEMPREPAINT &&
+                    view->missingRow(previewList, row) &&
+                    !ListView_GetItemState(notification->hwndFrom, row, LVIS_SELECTED)) {
+                    draw.clrText = GetSysColor(COLOR_GRAYTEXT);
+                    SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, CDRF_NEWFONT);
+                    return TRUE;
+                }
+            }
             if (notification->idFrom == IDC_RESULTS || (notification->idFrom >= IDC_FILTER_FIRST && notification->idFrom <= IDC_FILTER_THIRD)) {
                 if (notification->code == LVN_GETDISPINFOW) { view->displayOther(*reinterpret_cast<NMLVDISPINFOW*>(l)); return TRUE; }
                 if (notification->idFrom == IDC_RESULTS) {
@@ -4876,6 +4910,7 @@ void refreshNavigation() {
 int locateJumpTrack(Id key) {
     auto track = app->store.track(key);
     if (!track.key) throw Error("This track is no longer available.");
+    if (track.metadata.missing && !track.bytes) throw Error("This track is missing from the server.");
     if (!app->store.networkAvailable(track.server) && !track.bytes)
         throw Error("This track is unavailable offline.");
     const auto player = plugin.hwndWinampParent;
