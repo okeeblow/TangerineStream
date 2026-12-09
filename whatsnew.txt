@@ -1,3 +1,12 @@
+Tangerine Stream 0.88 (December 9th, 2026):
+* added a Navidrome playlist editor
+* drag & drop songs or whole albums into the editor
+* move or remove duplicate songs individually
+* M3U and M3U8 import
+* add or remove playlist artwork
+* save the WACUP queue on the server and resume mid-song
+* selection timing in debug builds only
+
 Tangerine Stream 0.87 (December 9th, 2026):
 * create, edit, and delete Navidrome accounts
 * password resets and admin privileges
