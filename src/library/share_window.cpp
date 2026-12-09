@@ -8,8 +8,7 @@
 
 namespace tangerine {
 namespace {
-std::optional<SYSTEMTIME> localExpiry(const std::string& timestamp) {
-    auto ticks = catalogTimestamp(timestamp);
+std::optional<SYSTEMTIME> localTime(std::optional<int64_t> ticks) {
     constexpr int64_t epoch = 116444736000000000;
     if (!ticks || *ticks < -epoch || *ticks > INT64_MAX - epoch) return {};
     ULARGE_INTEGER value{};
@@ -18,6 +17,10 @@ std::optional<SYSTEMTIME> localExpiry(const std::string& timestamp) {
     SYSTEMTIME utc{}, local{};
     if (!FileTimeToSystemTime(&file, &utc) || !SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local)) return {};
     return local;
+}
+
+std::optional<SYSTEMTIME> localExpiry(const std::string& timestamp) {
+    return localTime(catalogTimestamp(timestamp));
 }
 
 std::string changedExpiry(HWND form, const std::string& previous) {
@@ -137,6 +140,12 @@ void ShareWindow::select() {
         auto local = localExpiry(share->expiresAt);
         if (local) date = *local;
         else { ready_ = false; SetDlgItemTextW(form, IDC_STATUS, L"Navidrome returned an unreadable expiration time."); }
+    } else {
+        // Checking Expires without changing the picker should leave time to use the link.
+        using Ticks = std::chrono::duration<int64_t, std::ratio<1,10000000>>;
+        const auto nextWeek = std::chrono::system_clock::now() + std::chrono::days(7);
+        if (auto suggested = localTime(std::chrono::duration_cast<Ticks>(nextWeek.time_since_epoch()).count()))
+            date = *suggested;
     }
     DateTime_SetSystemtime(GetDlgItem(form, IDC_SHARE_DATE), GDT_VALID, &date);
     DateTime_SetSystemtime(GetDlgItem(form, IDC_SHARE_TIME), GDT_VALID, &date);
