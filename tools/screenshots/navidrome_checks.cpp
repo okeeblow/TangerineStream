@@ -789,6 +789,17 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
         checkFailures(fixture,store,http,account);
         {std::lock_guard lock(fixture.mutex);fixture.overlay=false;}
         checkPlaylistEditor(http,account,songs);
+        auto queues=http.connect(account);
+        require(queues->savedQueue().tracks.empty(),"New account unexpectedly had a saved queue");
+        const std::vector<std::string> order{songs.at(1),songs.at(0),songs.at(1)};
+        queues->saveQueue(order,2,11223);
+        const auto saved=http.connect(account)->savedQueue();
+        require(saved.currentIndex==2 && saved.positionMs==11223 && saved.tracks.size()==order.size() &&
+                std::equal(order.begin(),order.end(),saved.tracks.begin(),[](const std::string& id,const Track& track){return id==track.id;}),
+                "Saved queue lost order, repeated-song index, or millisecond position");
+        queues->saveQueue({},-1,0);
+        require(queues->savedQueue().tracks.empty(),"Saving an empty player queue did not clear the server copy");
+        std::cout<<"PASS saved queue round trip with repeated tracks, resume position, and empty queue"<<std::endl;
         checkJukebox(*http.connect(account),jukeboxAllowed,songs);
         auto api=http.connect(account);
         auto limited=api->scanProgress(ScanCommand::status);

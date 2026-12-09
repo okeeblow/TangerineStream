@@ -78,6 +78,10 @@ struct ScanProgress {
     int files, folders;
     std::string lastScan, error, scanType;
 };
+struct SavedPlayQueue {
+    std::vector<Track> tracks;
+    int currentIndex = -1, positionMs = 0;
+};
 struct JukeboxQueue {
     std::vector<Track> entries;
     int currentIndex = -1;
@@ -154,6 +158,8 @@ public:
     virtual std::vector<std::string> libraryAlbumIds(const std::string& library, int offset) = 0;
     virtual void ping() = 0;
     virtual std::vector<RadioStation> radioStations() = 0;
+    virtual SavedPlayQueue savedQueue() = 0;
+    virtual void saveQueue(const std::vector<std::string>& ids, int currentIndex, int positionMs) = 0;
     virtual bool hasJukeboxRole() = 0;
     virtual bool hasShareRole() = 0;
     virtual ScanProgress scanProgress(ScanCommand command) = 0;

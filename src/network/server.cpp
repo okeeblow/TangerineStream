@@ -627,6 +627,38 @@ public:
         return ids;
     }
     void ping() override { api("ping"); }
+    SavedPlayQueue savedQueue() override {
+        const bool indexed = indexedQueue();
+        const auto response = api(indexed ? "getPlayQueueByIndex" : "getPlayQueue");
+        const auto queue = response.requiredObject(indexed ? "playQueueByIndex" : "playQueue");
+        SavedPlayQueue result;
+        appendTracks(result.tracks, server_.id, queue.at("entry"));
+        if (result.tracks.empty()) return result;
+        const auto index = queue.at("currentIndex").value.get_int64();
+        const auto current = queue.at("current").string();
+        auto entry = std::find_if(result.tracks.begin(), result.tracks.end(), [&](const Track& t) { return t.id == current; });
+        if (indexed && !index.error() && index.value_unsafe() >= 0 && static_cast<size_t>(index.value_unsafe()) < result.tracks.size())
+            result.currentIndex = static_cast<int>(index.value_unsafe());
+        else result.currentIndex = entry == result.tracks.end() ? 0 : static_cast<int>(entry - result.tracks.begin());
+        auto position = queue.at("position").value.get_int64();
+        if (!position.error()) result.positionMs = static_cast<int>(std::clamp<int64_t>(position.value_unsafe(), 0, INT_MAX));
+        return result;
+    }
+    void saveQueue(const std::vector<std::string>& ids, int currentIndex, int positionMs) override {
+        if ((!ids.empty() && (currentIndex < 0 || static_cast<size_t>(currentIndex) >= ids.size())) ||
+            !std::all_of(ids.begin(), ids.end(), usableId)) throw Error("The player queue is not ready to save.");
+        const bool indexed = indexedQueue();
+        if (!ids.empty() && !indexed && std::find(ids.begin(), ids.begin() + currentIndex, ids[currentIndex]) != ids.begin() + currentIndex)
+            throw Error("This server cannot save the playback position on a repeated track.");
+        Parameters body{{"position", std::to_string(ids.empty() ? 0 : std::max(0, positionMs))}};
+        if (!ids.empty()) {
+            if (indexed) body.emplace_back("currentIndex", std::to_string(currentIndex));
+            else body.emplace_back("current", ids[currentIndex]);
+        }
+        for (const auto& id : ids) body.emplace_back("id", id);
+        api(indexed ? "savePlayQueueByIndex" : "savePlayQueue", {}, nullptr, queryString(body).substr(1), nullptr,
+            L"Content-Type: application/x-www-form-urlencoded\r\n");
+    }
     std::vector<RadioStation> radioStations() override {
         auto response = api("getInternetRadioStations");
         std::vector<RadioStation> stations;
@@ -1206,6 +1238,21 @@ private:
             {"c", "ml_tangerinestream"}, {"f", "json"}});
         return server_.url + "/rest/" + endpoint + ".view" + queryString(parameters);
     }
+    bool indexedQueue() {
+        if (indexedQueueSupport_) return *indexedQueueSupport_;
+        bool supported = false;
+        try {
+            auto extensions = api("getOpenSubsonicExtensions");
+            for (Json item : extensions.at("openSubsonicExtensions").entries())
+                if (item.at("name").string() == "indexBasedQueue")
+                    for (Json version : item.at("versions").entries()) supported |= version.seconds() == 1;
+        } catch (const SubsonicError& error) {
+            if (error.code != 0 && error.code != 70) throw;
+        }
+        indexedQueueSupport_ = supported;
+        return supported;
+    }
+    std::optional<bool> indexedQueueSupport_;
     bool hasTranscoding() {
         using Clock = std::chrono::steady_clock;
         static std::mutex mutex;

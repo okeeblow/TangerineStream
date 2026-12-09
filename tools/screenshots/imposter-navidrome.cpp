@@ -300,6 +300,48 @@ std::string playlistPage(Catalog& catalog,SmartPlaylists& smart,int start,int co
     return page+existing.substr(1);
 }
 
+// cpp-httplib coalesces identical fields. A queue must preserve repeated song IDs.
+std::vector<std::string> orderedSongIds(const Request& request) {
+    const auto query=request.target.find('?');
+    std::istringstream fields(request.method=="POST" ? request.body :
+        query==std::string::npos ? std::string{} : request.target.substr(query+1));
+    std::vector<std::string> ids;
+    for (std::string field;std::getline(fields,field,'&');)
+        if (field.starts_with("id=")) ids.push_back(httplib::detail::decode_url(field.substr(3),true));
+    return ids;
+}
+
+struct AccountQueue {
+    std::mutex mutex;
+    std::vector<std::string> ids;
+    int current = 0, positionMs = 0;
+
+    void handle(Catalog& catalog,const Request& request,Reply& reply) {
+        std::lock_guard lock(mutex);
+        const auto route=request.matches[1].str();
+        const bool indexed=route.ends_with("ByIndex");
+        if (route.starts_with("save")) {
+            auto next=orderedSongIds(request);
+            for (const auto& id:next) {
+                if (catalog.object("song",id)=="{}") return subsonic(reply,R"("error":{"code":70,"message":"Unknown song"})",false);
+            }
+            const int selected=indexed ? index(request,"currentIndex",0) :
+                static_cast<int>(std::find(next.begin(),next.end(),param(request,"current"))-next.begin());
+            if (!next.empty() && (selected<0 || static_cast<size_t>(selected)>=next.size()))
+                return subsonic(reply,R"("error":{"code":10,"message":"Invalid queue index"})",false);
+            ids=std::move(next);
+            current=selected;
+            positionMs=index(request,"position",0);
+            return subsonic(reply);
+        }
+        std::string queue="{\"position\":"+std::to_string(positionMs);
+        if (!ids.empty()) queue+=indexed ? ",\"currentIndex\":"+std::to_string(current) : ",\"current\":"+jsonString(ids.at(current));
+        queue+=",\"entry\":[";
+        for (size_t i=0;i<ids.size();++i) {if (i) queue+=',';queue+=catalog.object("song",ids[i]);}
+        subsonic(reply,property(indexed?"playQueueByIndex":"playQueue",queue+"]}"));
+    }
+};
+
 struct Jukebox {
     std::mutex mutex;
     std::atomic_bool allowed{true};
@@ -316,14 +358,9 @@ struct Jukebox {
         if (!allowed) return fail("Jukebox is unavailable for this account");
         const auto action = param(request, "action");
         if (action == "add") {
-            // cpp-httplib coalesces identical parameters. A jukebox can queue the same ID twice.
-            const auto query = request.target.find('?');
-            std::istringstream fields(request.method == "POST" ? request.body :
-                query == std::string::npos ? std::string{} : request.target.substr(query + 1));
             std::vector<std::string> added;
-            for (std::string field; std::getline(fields, field, '&');) {
-                if (field.rfind("id=", 0) != 0) continue;
-                auto entry = db.object("song", httplib::detail::decode_url(field.substr(3), true));
+            for (const auto& id : orderedSongIds(request)) {
+                auto entry = db.object("song", id);
                 if (entry == "{}") return fail("Unknown song ID");
                 added.push_back(std::move(entry));
             }
@@ -411,7 +448,7 @@ void rest(Catalog& db,SmartPlaylists& smart,Jukebox& jukebox,ScanFixture& scanne
         return subsonic(reply);
     }
     if (route=="ping" || route=="scrobble") return subsonic(reply);
-    if (route=="getOpenSubsonicExtensions") return subsonic(reply,"\"openSubsonicExtensions\":[]");
+    if (route=="getOpenSubsonicExtensions") return subsonic(reply,R"("openSubsonicExtensions":[{"name":"indexBasedQueue","versions":[1]}])");
     if (route=="getCoverArt") { if (!db.cover(reply,id)) reply.status=404; return; }
     if (route=="stream") {
         simdjson::dom::parser parser;
@@ -488,6 +525,7 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
     Jukebox jukebox;
     ScanFixture scanner;
     ManagedShares shares;
+    AccountQueue savedQueue;
     std::atomic_bool sharingEnabled{true};
     std::atomic_bool accountIsAdmin{adminExample};
     std::mutex missingMutex;
@@ -677,6 +715,7 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
         auto salt=param(request,"s");
         if (param(request,"u")!=user || salt.empty() || param(request,"t")!=tangerine::md5(password+salt))
             return subsonic(reply,"\"error\":{\"code\":40,\"message\":\"Wrong credentials\"}",false);
+        if (request.matches[1].str().find("PlayQueue")!=std::string::npos) return savedQueue.handle(catalog,request,reply);
         rest(catalog,smart,jukebox,scanner,shares,accountIsAdmin,sharingEnabled,request,reply);
         if (request.matches[1]=="stream" && reply.status!=404) {
             std::lock_guard lock(streamMutex);
@@ -691,7 +730,7 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
         visualizationAudio(reply,33,"Signal & Sound");
     });
     http.Get(R"(/rest/([A-Za-z0-9]+)\.view)",authenticatedRest);
-    http.Post(R"(/rest/(jukeboxControl|createShare|startScan)\.view)",authenticatedRest);
+    http.Post(R"(/rest/(jukeboxControl|createShare|startScan|savePlayQueue|savePlayQueueByIndex)\.view)",authenticatedRest);
     if (checkNative) return checkNavidrome(http,loopback,user,password,token,jukebox.allowed,sharingEnabled,accountIsAdmin,
                                           catalog.music().playback,transcodingConfigured);
     int port=http.bind_to_any_port(loopback.address());

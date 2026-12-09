@@ -17,6 +17,7 @@
 #include "library/scan_window.hpp"
 #include "library/share_window.hpp"
 #include "library/user_access.hpp"
+#include "library/saved_queue.hpp"
 #include "library/smart_playlist_dialog.hpp"
 #include "library/ordinary_playlist.hpp"
 #include "ui/view_editor.hpp"
@@ -431,6 +432,7 @@ public:
     std::map<Id, ScanWindow> scanWindows;
     std::map<Id, ShareWindow> shareWindows;
     std::map<Id, UserAccessWindow> userWindows;
+    std::map<Id, SavedQueueWindow> queueWindows;
     HWND activeView = nullptr;
     HWND settingsForm = nullptr;
     Id selectedServer = 0;
@@ -1532,8 +1534,10 @@ bool serverContextMenu(UINT_PTR treeId, HWND owner, POINT position) {
     AppendMenuW(menu, MF_STRING, IDC_SERVER_SETTINGS, L"Server &Settings...");
     const auto accounts = app->store.servers();
     const auto account = std::find_if(accounts.begin(), accounts.end(), [server](const Server& s) { return s.id == server; });
-    if (account != accounts.end())
+    if (account != accounts.end()) {
+        AppendMenuW(menu, app->store.networkAvailable(server) ? MF_STRING : MF_GRAYED, IDC_SAVED_QUEUE, L"Saved Play &Queue...");
         AppendMenuW(menu, app->store.networkAvailable(server) ? MF_STRING : MF_GRAYED, IDC_INTERNET_RADIO, L"Internet &Radio...");
+    }
     if (account != accounts.end() && account->isNavidrome()) {
         AppendMenuW(menu, app->store.networkAvailable(server) ? MF_STRING : MF_GRAYED, IDC_SERVER_ADMIN, L"Server &Administration...");
         AppendMenuW(menu, app->store.networkAvailable(server) ? MF_STRING : MF_GRAYED, IDC_USER_ACCESS, L"&Users and Library Access...");
@@ -1554,6 +1558,8 @@ bool serverContextMenu(UINT_PTR treeId, HWND owner, POINT position) {
     if (chosen == IDC_SERVER_SETTINGS && app) configure(owner, server);
     if (chosen == IDC_USER_ACCESS && app && account != accounts.end())
         app->userWindows[server].open(plugin.hwndWinampParent, owner, plugin.hDllInstance, hostLibrary, app->store, app->http, *account);
+    if (chosen == IDC_SAVED_QUEUE && app && account != accounts.end())
+        app->queueWindows[server].open(plugin.hwndWinampParent, owner, plugin.hDllInstance, hostLibrary, hostPlayer, app->store, app->http, app->playback, *account);
     if (chosen == IDC_INTERNET_RADIO && app && account != accounts.end())
         app->radioWindows[server].open(plugin.hwndWinampParent, owner, plugin.hDllInstance, hostLibrary, hostPlayer, app->store, app->http, *account);
     if (chosen == IDC_MISSING_TRACKS && app && account != accounts.end())
@@ -3529,6 +3535,7 @@ void View::popup(int button) {
         if (sources.size() == 1 && selected()) {
             auto flags = app->store.networkAvailable(currentServer) ? MF_STRING : MF_GRAYED;
             AppendMenuW(menu, flags, IDC_INTERNET_RADIO, L"Internet &Radio...");
+            AppendMenuW(menu, flags, IDC_SAVED_QUEUE, L"Saved Play &Queue...");
             if (selected()->isNavidrome()) {
                 AppendMenuW(menu, flags, IDC_SERVER_ADMIN, L"Server &Administration...");
                 AppendMenuW(menu, flags, IDC_USER_ACCESS, L"&Users and Library Access...");
@@ -3743,6 +3750,10 @@ void View::command(int id, int notification) {
     case IDC_INTERNET_RADIO:
         if (sources.size() == 1 && selected() && app->store.networkAvailable(currentServer))
             app->radioWindows[currentServer].open(plugin.hwndWinampParent, hwnd, plugin.hDllInstance, hostLibrary, hostPlayer, app->store, app->http, *selected());
+        break;
+    case IDC_SAVED_QUEUE:
+        if (sources.size() == 1 && selected() && app->store.networkAvailable(currentServer))
+            app->queueWindows[currentServer].open(plugin.hwndWinampParent, hwnd, plugin.hDllInstance, hostLibrary, hostPlayer, app->store, app->http, app->playback, *selected());
         break;
     case IDC_MISSING_TRACKS:
         if (sources.size() == 1 && selected() && selected()->isNavidrome() && app->store.networkAvailable(currentServer))
