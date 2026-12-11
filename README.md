@@ -1,9 +1,9 @@
+# Tangerine Stream
+
 - Main repo: [cooltrainer.dev/okeeblow/TangerineStream](https://cooltrainer.dev/okeeblow/TangerineStream)
 - Mirror repo: [github.com/okeeblow/TangerineStream](https://github.com/okeeblow/TangerineStream)
 
-# Tangerine Stream
-
-Play music from Navidrome and other OpenSubsonic servers in the Media Library of 32-bit WACUP. Browse by cover art, drag albums onto the Playlist Editor, and follow along in WACUP’s Album Art and Lyrics windows.
+Play music from Navidrome and other OpenSubsonic servers in the Media Library of 32-bit [WACUP](https://getwacup.com/), [Winamp 5.x](https://winamp.com/player/legacy), and [Winamp 2.9](https://www.reddit.com/r/winamp/comments/1qbfox1/winamp_295_modernized_build_win11friendly/). Browse by cover art, drag albums onto the Playlist Editor, and follow along in WACUP’s Album Art and Lyrics windows.
 
 ![Tangerine Stream shows favorite albums below the player, lyrics, and album art in WACUP’s olive Classic Modern skin.](screenshots/classic-modern-olive-playback.png)
 
