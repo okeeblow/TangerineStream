@@ -646,7 +646,8 @@ function Set-CapturePosition($name,$slot,$playIndex,$only,$visualPreset) {
             $ms -ge 1000*$seconds -and $ms -lt 1000*($seconds+2)
         } 'assigned playback position' 8)
     } catch {throw "Could not seek $name to ${seconds}s (result $seekResult, time $($ui.Send($main,0x400,0,105))ms, index $($ui.Send($main,0x400,0,125)), state $($ui.Send($main,0x400,0,104)), title $($ui.Text($main)))."}
-    Start-Sleep -Milliseconds 250
+    # Big Bento updates the elapsed time less often than its seek thumb.
+    Start-Sleep -Milliseconds $(if ($skin -eq 'Big Bento Modern') {1111} else {250})
     if ($visualizer -ne [IntPtr]::Zero -and $only -eq [IntPtr]::Zero) {
         [void](Wait-For {$ui.SpectrumMoving($ui.Root($visualizer))} "the $visualPreset spectrum to animate" 8)
     }
@@ -770,10 +771,11 @@ function Set-LibraryViewport($name,$slot) {
                 } 'the now-playing track reference'
                 $coverPath=Join-Path $marker.DirectoryName 'cover.jpg'
                 if (!(Test-Path -LiteralPath $coverPath)) {[IO.File]::Copy($reference,$coverPath)}
-                $ui.Post($main,0x111,40047,0)
-                [void](Wait-For {$ui.Send($main,0x400,0,104) -eq 0} 'stopped before reloading the track artwork')
+                # Replaying the same filename can leave both panes on the placeholder.
+                Start-PoseTrack 'classic-modern-offline-cache'
+                Start-Sleep -Milliseconds 1111
                 Start-PoseTrack $name
-                try {[void](Wait-For {$ui.ArtworkMatches($layoutPlayer,$reference,$panes)} 'both Big Bento playback covers' 15)}
+                try {[void](Wait-For {$ui.ArtworkMatches($layoutPlayer,$reference,$panes)} 'both Big Bento playback covers' 33)}
                 catch {throw "$($_.Exception.Message) $($ui.ArtworkStatus)"}
             }
         }
