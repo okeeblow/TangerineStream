@@ -191,11 +191,8 @@ void Flight::drawCockpit(Pixels& output, double visibility, double bank) {
     frame.fill(0);
     depth.fill(0);
     if (drop+212 < height) {
-        for (int side = 0; side < 2; ++side) {
-            drawInstrument(side,side ? 601 : 119,264+drop);
-            if (drop+253 < height)
-                plTextPutStr(camera.get(), side ? 658 : 54, 240+drop, 0, 43, side ? "R" : "L");
-        }
+        drawInstrument(0,119,264+drop);
+        drawInstrument(1,601,264+drop);
     }
     // A banking attitude indicator, seen through the small central lens.
     int z = 319+drop;
