@@ -1,0 +1,10 @@
+prefix=${pcfiledir}/@PLUSH_PC_PREFIX@
+includedir=@PLUSH_PC_INCLUDEDIR@
+libdir=@PLUSH_PC_LIBDIR@
+
+Name: Plush
+Description: Portable 8-bit software renderer
+Version: @PROJECT_VERSION@
+Cflags: -I${includedir} -DPL_MAX_LIGHTS=@PLUSH_MAX_LIGHTS@ -DPL_MAX_TRIANGLES=@PLUSH_MAX_TRIANGLES@
+Libs: -L${libdir} -lplush
+Libs.private: @PLUSH_MATH_LIBS@
