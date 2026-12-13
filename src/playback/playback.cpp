@@ -210,7 +210,9 @@ std::filesystem::path Playback::reference(const Track& track) const {
 
 std::wstring Playback::playlistFile(const Track& track, bool ansiHost) const {
     auto file = reference(track);
-    if (ansiHost) file.replace_filename(L"Song.tstream");
+    // A long profile path can put even a shortened title past Winamp's path
+    // limit. The parent directory identifies the track, not the display name.
+    if (ansiHost || file.native().size() >= MAX_PATH) file.replace_filename(L"Song.tstream");
     std::filesystem::create_directories(file.parent_path());
     File marker(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                             nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));

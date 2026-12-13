@@ -340,7 +340,7 @@ void seedAlbums(const fs::path& directory) {
         allTracks.tracks.push_back(std::move(intro));
     }
     store.rememberPage(server,{BrowseKind::tracks,{},{}},true,0,allTracks);
-    for (const auto& song : store.browseList(server,radioIntros.target,{}).tracks) {
+    for (const auto& song : allTracks.tracks) {
         if (!song.discNumber) continue;
         auto file=store.partialPath(song.key);
         require(store.reserve(song.key,1,false),"Could not reserve offline album fixture");
@@ -430,7 +430,7 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     resize(1050,290);
     pumpUntil("The first Albums page did not arrive",[&] {return ListView_GetItemCount(albums)==3;});
     require(!IsWindowVisible(tracks),"The compact Albums view split the pane");
-    auto dropAlbum=[&](HWND control,int row) {
+    auto dropAlbum=[&](HWND control,int row,const std::vector<std::wstring>& expected) {
         verifyDesktop(GetWindowThreadProcessId(control,nullptr));
         droppedTitles.clear();
         NMLISTVIEW drag{};
@@ -440,10 +440,13 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
         require(GetCapture()==view,"The album did not start dragging");
         SendMessageW(view,WM_LBUTTONUP,0,MAKELPARAM(10,10));
         pumpUntil("The playlist did not receive the album",[]{return !droppedTitles.empty();});
-        require(droppedTitles==std::vector<std::wstring>{L"! Intro 4",L"! Intro 2",L"! Intro 3",L"! Intro 1"},
+        require(droppedTitles==expected,
                 "The playlist received the album out of disc and track order");
     };
-    dropAlbum(albums,2);
+    // The remix credit and title exceed MAX_PATH under the disposable profile.
+    dropAlbum(albums,1,{L"Work It Out",L"Work It Out (Extended Instrumental Mix)"});
+    const std::vector<std::wstring> intros{L"! Intro 4",L"! Intro 2",L"! Intro 3",L"! Intro 1"};
+    dropAlbum(albums,2,intros);
     resize(1050,1600);
     require(IsWindowVisible(tracks) && IsWindowVisible(picker),"Roomy Albums did not show the track list and column picker");
     auto select=[&](int index) {
@@ -581,7 +584,7 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     menu(L"Filtered View");
     auto albumFilter=GetDlgItem(view,IDC_FILTER_FIRST);
     pumpUntil("Missing album filter rows",[&]{return ListView_GetItemCount(albumFilter)==4;});
-    dropAlbum(albumFilter,3);
+    dropAlbum(albumFilter,3,intros);
     DestroyWindow(view);
     view=reinterpret_cast<HWND>(plugin->MessageProc(ML_MSG_TREE_ONCREATEVIEW,tracksNavigationId,
                                                     reinterpret_cast<INT_PTR>(library),0));
