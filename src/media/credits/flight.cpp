@@ -243,11 +243,15 @@ void Flight::draw(Pixels& output, double elapsedSeconds, Music music, bool showC
         });
 
     if (showCredits) {
-        constexpr auto credit = "COOLTRAINER Allison";
-        int left = exterior < .69 ? width/2-76 : 22;
-        int line = exterior < .69 ? 18 : height-35;
-        plTextPutStr(camera.get(), left+1, line+1, 0, 0, credit);
-        plTextPutStr(camera.get(), left, line, 0, 47, credit);
+        int center = exterior < .69 ? width/2 : 98;
+        int top = exterior < .69 ? 15 : height-53;
+        auto credit = [&](const auto& text, int y, int ink) {
+            int left = center - 4*(int(sizeof(text))-1); // Plush's 8-pixel font
+            plTextPutStr(camera.get(), left+1, y+1, 0, 0, text);
+            plTextPutStr(camera.get(), left, y, 0, ink, text);
+        };
+        credit("Brought to you by", top, 42);
+        credit("COOLTRAINER Allison", top+18, 47);
     }
     std::uint32_t colors[256];
     for (int i = 0; i < 256; ++i) {
