@@ -1,4 +1,5 @@
 #include "library/about_window.hpp"
+#include "host/flight_meter.hpp"
 #include "media/credits/flight.hpp"
 #include "media/credits/title.hpp"
 #include "resources/resources.h"
@@ -131,9 +132,12 @@ LRESULT CALLBACK tabProc(HWND tabs, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWOR
 struct AboutWindow::Animation {
     using Clock = std::chrono::steady_clock;
     HWND scene;
+    FlightMeter meter;
+    Music music;
     std::atomic<Page> page{Page::about};
     std::atomic<Effect> effect{Effect::flare};
     std::atomic<bool> showCredits{true};
+    std::atomic<bool> cockpit{false};
     std::atomic<int> rate{60};
     std::mutex mutex;
     Pixels ready, displayed;
@@ -141,7 +145,7 @@ struct AboutWindow::Animation {
     HANDLE stop = nullptr;
     std::thread worker;
 
-    Animation(HWND button, HINSTANCE module) : scene(button) {
+    Animation(HWND button, HWND player, HINSTANCE module) : scene(button), meter(player) {
         stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!stop) throw Error("Could not start the About animation.");
         try {
@@ -176,6 +180,7 @@ struct AboutWindow::Animation {
         std::unique_ptr<void, decltype(&CloseHandle)> timer(
             CreateWaitableTimerExW(nullptr, nullptr, highResolution, TIMER_ALL_ACCESS), CloseHandle);
         double elapsed = 0, cost = 0;
+        bool parked = false, lastCaption = false, lastCockpit = false;
         auto last = Clock::now();
         Page previous = Page::about;
         for (;;) {
@@ -186,15 +191,33 @@ struct AboutWindow::Animation {
                 last = Clock::now();
                 continue;
             }
-            elapsed = previous == current ? elapsed + std::chrono::duration<double>(start-last).count() : 0;
+            bool redraw = true;
+            double dt = previous == current ? std::chrono::duration<double>(start-last).count() : 0;
+            elapsed = previous == current ? elapsed + dt : 0;
             previous = current;
             last = start;
-            if (current == Page::about) title.draw(back, effect, elapsed);
-            else {
+            if (current == Page::about) {
+                parked = false;
+                flight.reset();
+                title.draw(back, effect, elapsed);
+            } else {
                 if (!flight) flight = std::make_unique<Flight>();
-                flight->draw(back, elapsed, showCredits);
+                Music sample;
+                {
+                    std::lock_guard lock(mutex);
+                    sample = music;
+                }
+                // Keep polling for Play, but don't re-render a stationary scene.
+                bool caption = showCredits, inside = cockpit;
+                redraw = !parked || sample.playing || caption != lastCaption || inside != lastCockpit;
+                if (redraw) {
+                    flight->draw(back, dt, sample, caption, inside);
+                    parked = flight->atRest() && dt > 0;
+                    lastCaption = caption;
+                    lastCockpit = inside;
+                }
             }
-            {
+            if (redraw) {
                 std::lock_guard lock(mutex);
                 ready.swap(back);
                 pending = true;
@@ -205,6 +228,7 @@ struct AboutWindow::Animation {
             double work = std::chrono::duration<double>(Clock::now()-start).count();
             cost += (work-cost)*.08;
             double period = std::min(1./60, std::max(1./rate.load(), 4*cost));
+            if (parked) period = .053;
             double delay = std::max(.0001, period-work);
             LARGE_INTEGER due{};
             due.QuadPart = -LONGLONG(delay*1e7);
@@ -218,9 +242,13 @@ struct AboutWindow::Animation {
     void paint(const DRAWITEMSTRUCT& item) {
         auto dc = item.hDC;
         RECT rect = item.rcItem;
+        // Never send synchronous player messages from the rendering thread:
+        // the UI thread joins it when the listener closes the window.
+        Music sample = page == Page::credits ? meter.sample() : Music{};
         bool error;
         {
             std::lock_guard lock(mutex);
+            music = sample;
             if (pending) displayed.swap(ready);
             pending = false;
             error = failed;
@@ -261,7 +289,7 @@ void AboutWindow::open(HWND player, HWND owner, HINSTANCE module, const HostLibr
     window_.show(player, owner, module, IDD_ABOUT, dialog, reinterpret_cast<LPARAM>(this),
                  L"About " TS_PRODUCT_NAME_W, 576, 370);
     if (!animation_) {
-        animation_ = std::make_unique<Animation>(GetDlgItem(window_.form, IDC_ABOUT_SCENE), module);
+        animation_ = std::make_unique<Animation>(GetDlgItem(window_.form, IDC_ABOUT_SCENE), player, module);
         TabCtrl_SetCurSel(GetDlgItem(window_.form, IDC_ABOUT_TABS), 0);
         selectPage();
     }
@@ -307,6 +335,7 @@ void AboutWindow::selectPage() {
     HWND form = window_.form, tabs = GetDlgItem(form, IDC_ABOUT_TABS);
     auto page = static_cast<Page>(TabCtrl_GetCurSel(tabs));
     animation_->page = page;
+    if (page != Page::credits) animation_->meter.stop();
     auto scene = GetDlgItem(form, IDC_ABOUT_SCENE);
     SetWindowTextW(scene, page == Page::about ? L"Next logo effect" : L"Show or hide credits");
     layout();
@@ -359,7 +388,10 @@ INT_PTR CALLBACK AboutWindow::dialog(HWND form, UINT msg, WPARAM w, LPARAM l) {
         if (!self->animation_) return FALSE;
         auto& animation = *self->animation_;
         if (msg == WM_SIZE || msg == 0x02e3) self->layout();
-        if (msg == WM_TIMER && w == 1 && IsWindowVisible(form)) animation.rate = refreshRate(form);
+        if (msg == WM_TIMER && w == 1) {
+            if (!IsWindowVisible(form) || IsIconic(GetAncestor(form, GA_ROOT))) animation.meter.stop();
+            else animation.rate = refreshRate(form);
+        }
         if (msg == WM_SETCURSOR && reinterpret_cast<HWND>(w) == GetDlgItem(form, IDC_ABOUT_SCENE)) {
             SetCursor(LoadCursorW(nullptr, IDC_HAND));
             return TRUE;
@@ -370,9 +402,14 @@ INT_PTR CALLBACK AboutWindow::dialog(HWND form, UINT msg, WPARAM w, LPARAM l) {
             animation.paint(*reinterpret_cast<DRAWITEMSTRUCT*>(l));
             return TRUE;
         }
-        if (msg == WM_COMMAND && LOWORD(w) == IDC_ABOUT_SCENE && HIWORD(w) == BN_CLICKED) {
+        if (msg == WM_COMMAND && LOWORD(w) == IDC_ABOUT_SCENE &&
+            (HIWORD(w) == BN_CLICKED || HIWORD(w) == BN_DOUBLECLICKED)) {
             if (animation.page == Page::about) animation.effect = next(animation.effect);
-            else animation.showCredits = !animation.showCredits;
+            else {
+                // A double click includes the first BN_CLICKED. Undo its caption toggle.
+                animation.showCredits = !animation.showCredits;
+                if (HIWORD(w) == BN_DOUBLECLICKED) animation.cockpit = !animation.cockpit;
+            }
             return TRUE;
         }
     } catch (const std::exception& error) {

@@ -21,6 +21,14 @@ UINT_PTR nextNavigationId=40, albumsNavigationId=0, tracksNavigationId=0;
 int nativeQueries=0;
 bool jumpRequested=false;
 HWND toolFrame=nullptr;
+int playerState=0, analyzerRequests=0, analyzerReads=0;
+void __cdecl requestAnalyzer(int want) { analyzerRequests+=want ? 1 : -1; }
+char* __cdecl readAnalyzer(char* bins) {
+    ++analyzerReads;
+    std::fill_n(bins,75,6);
+    return bins;
+}
+int __cdecl readMeter(int channel) { return channel ? 0 : 255; }
 std::vector<std::wstring> droppedTitles;
 
 void require(bool ok,const char* why) {if (!ok) throw Error(why);}
@@ -77,6 +85,10 @@ LRESULT CALLBACK hostProc(HWND window,UINT msg,WPARAM w,LPARAM l) {
         }
         if (l==1335) return reinterpret_cast<LRESULT>(profile.c_str());
         if (l==IPC_GETVERSION) return 0x5666;
+        if (l==IPC_ISPLAYING) return playerState;
+        if (l==IPC_GETSADATAFUNC && w==1) return reinterpret_cast<LRESULT>(requestAnalyzer);
+        if (l==IPC_GETSADATAFUNC && w==2) return reinterpret_cast<LRESULT>(readAnalyzer);
+        if (l==IPC_GETVUDATAFUNC) return reinterpret_cast<LRESULT>(readMeter);
         return 0;
     }
     if (msg==WM_ML_IPC) {
@@ -472,11 +484,32 @@ void checkAbout(HWND player) {
         return letters>50;
     };
     pumpUntil("Missing credit over the flight scene",[&]{return checkScene(creditVisible);});
+    require(!analyzerRequests,"Credits requested spectrum data from a stopped player");
+    int reads=analyzerReads;
+    playerState=1;
+    pumpUntil("Credits did not start sampling the player",[&]{return analyzerRequests==1 && analyzerReads>reads;});
+    playerState=3;
+    pumpUntil("Pausing left the analyzer on",[]{return analyzerRequests==0;});
+    playerState=1;
+    pumpUntil("Credits did not reconnect on resume",[]{return analyzerRequests==1;});
     SendMessageW(scene,BM_CLICK,0,0);
     pumpUntil("The credit stayed visible after a click",[&]{return !checkScene(creditVisible);});
+    verifyDesktop(GetWindowThreadProcessId(scene,nullptr));
+    SendMessageW(scene,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(16,16));
+    SendMessageW(scene,WM_LBUTTONUP,0,MAKELPARAM(16,16));
+    SendMessageW(scene,WM_LBUTTONDBLCLK,MK_LBUTTON,MAKELPARAM(16,16));
+    SendMessageW(scene,WM_LBUTTONUP,0,MAKELPARAM(16,16));
+    auto stereo=[](const RGBQUAD* pixels,int width,int height) {
+        auto row=pixels+(height*11/15)*width;
+        auto left=row[width/6], right=row[width*5/6];
+        return left.rgbRed>2*left.rgbGreen && right.rgbGreen>2*right.rgbRed;
+    };
+    pumpUntil("Double-click did not show the two channel meters",[&]{return checkScene(stereo);});
     SendMessageW(tabs,WM_KEYDOWN,VK_RIGHT,1);
     require(IsWindowVisible(history) && !IsWindowVisible(scene) &&
             caption(history).find(L"Tangerine Stream " TS_VERSION_STRING)==0,"Missing version history");
+    require(!analyzerRequests,"Leaving Credits kept the host analyzer active");
+    playerState=0;
     SendMessageW(form,WM_CLOSE,0,0);
     require(!IsWindowVisible(toolFrame),"Closing About left its frame visible");
     HWND original=toolFrame;
@@ -485,7 +518,7 @@ void checkAbout(HWND player) {
             "Input About did not reopen the same window");
     DestroyWindow(toolFrame);
     toolFrame=nullptr;
-    std::cout<<"PASS About: logo cycle, Credits, history, close, and reopen at "<<windowDpi(player)<<" DPI"<<std::endl;
+    std::cout<<"PASS About: logo cycle, Credits playback, stereo cockpit, history, close, and reopen at "<<windowDpi(player)<<" DPI"<<std::endl;
 }
 
 void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {

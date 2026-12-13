@@ -2,6 +2,14 @@
 
 namespace tangerine::credits {
 namespace {
+constexpr float fieldOfView = 119;
+constexpr float skyDepth = 144;
+
+double smooth(double x) {
+    x = std::clamp(x, 0., 1.);
+    return x*x*(3-2*x);
+}
+
 struct Point { float x, y, z; };
 struct Triangle { Point points[3]; int finish; };
 enum Finish { pearl, hull, steel, recess, trim, orange, core, glass };
@@ -40,16 +48,21 @@ Object spacecraft(const std::array<Material, 8>& materials) {
     tube({0,.49f,.74f},.55f,.36f, {0,.26f,1.72f},0,0,glass);
     triangle({0,.45f,-.15f},{0,1.3f,-1.63f},{0,.52f,-1.5f},hull);
     for (float side : {-1.f,1.f}) {
-        Point root{side*.53f,.05f,1.8f}, tip{side*3.77f,.82f,-2.33f};
-        Point leading{side*2.05f,.26f,-.48f}, trailing{side*2.18f,.12f,-1.47f};
-        Point ridge{side*2.09f,.46f,-.92f}, tail{side*.61f,-.16f,-1.5f};
-        Point stripe{side*2.12f,.43f,-1.06f};
-        triangle(root,leading,ridge,pearl);
-        triangle(root,ridge,tail,hull);
-        triangle(leading,tip,ridge,trim);
-        triangle(ridge,tip,stripe,orange);
-        quad(tail,ridge,stripe,trailing,steel);
-        triangle(stripe,tip,trailing,hull);
+        Point tip{side*3.77f,.82f,-2.33f};
+        Point front[] = {{side*.53f,.05f,1.8f}, {side*1.18f,.15f,.64f},
+                         {side*2.05f,.26f,-.48f}, {side*2.92f,.45f,-1.43f}};
+        Point rear[] = {{side*.61f,-.16f,-1.5f}, {side*1.34f,-.08f,-1.42f},
+                        {side*2.18f,.12f,-1.47f}, {side*2.98f,.39f,-1.77f}};
+        Point ridge[4];
+        for (int i = 0; i < 4; ++i) {
+            ridge[i] = {(front[i].x+rear[i].x)/2, (front[i].y+rear[i].y)/2+.045f*(4-i),
+                        (front[i].z+rear[i].z)/2};
+            if (!i) continue;
+            quad(front[i-1],front[i],ridge[i],ridge[i-1],i == 3 ? trim : pearl);
+            quad(ridge[i-1],ridge[i],rear[i],rear[i-1],i == 2 ? steel : hull);
+        }
+        triangle(front[3],tip,ridge[3],orange);
+        triangle(rear[3],ridge[3],tip,hull);
     }
     for (const auto& engine : engineOutlets) {
         float x = float(engine.x), y = float(engine.y), z = float(engine.z), r = float(engine.radius);
@@ -82,7 +95,7 @@ Object spacecraft(const std::array<Material, 8>& materials) {
 }
 }
 
-Flight::Flight() : camera(plCamCreate(width, height, 1, 131, frame.data(), depth.data()), plCamDelete) {
+Flight::Flight() : camera(plCamCreate(width, height, 1, fieldOfView, frame.data(), depth.data()), plCamDelete) {
     if (!camera) throw std::bad_alloc();
     sky.prepare();
     Haze::Palette clouds;
@@ -114,54 +127,127 @@ Flight::Flight() : camera(plCamCreate(width, height, 1, 131, frame.data(), depth
         plMatMapToPal(&m, palette.data(), 64+i*20, 83+i*20);
     }
     ship = spacecraft(hull);
+    prepareInstruments();
     Exhaust::setColors(palette.data());
     if (!exhaust.prepare(palette.data())) throw std::bad_alloc();
+    // Finish the fixed geometry before flight, not halfway into a camera move.
+    buildConsole();
 }
 
-void Flight::draw(Pixels& output, double seconds, bool showCredits) {
-    Haze::Palette clouds;
-    sky.draw(frame, clouds, .22, .19, seconds*.3);
+void Flight::advance(double dt, Music music, bool cockpit) {
+    // Turn around smoothly even if the listener pauses halfway through launch.
+    dt = std::clamp(dt, 0., .1);
+    exterior = std::clamp(exterior + (cockpit ? -dt : dt)/2.4, 0., 1.);
+    launch = std::clamp(launch + (music.playing ? dt/1.65 : -dt/1.1), 0., 1.);
+    if (!music.playing) music = {};
+    auto follow = [dt](double value, double target, double attack, double release) {
+        return target + (value-target)*std::exp(-dt/(target>value ? attack : release));
+    };
+    bass = follow(bass, music.bass, .085, .32);
+    treble = follow(treble, music.treble, .027, .14);
+    // The host VU gives peaks rather than the demo DSP's short-window RMS.
+    meters[0] = follow(meters[0], smooth((music.left-.10)/.33), .009, .053);
+    meters[1] = follow(meters[1], smooth((music.right-.10)/.33), .009, .053);
+    engines.advance(music.bass, music.treble, dt);
+    if (!launch && !music.playing) {
+        bass = treble = meters[0] = meters[1] = 0;
+        engines = {};
+    }
+    clock += dt*smooth(launch)*(.77+.66*bass);
+    drift += dt*smooth(launch)*bass*1.8;
+    speed = smooth(launch)*(11+22*engines.thrust());
+    travel = std::fmod(travel + dt*speed, skyDepth);
+}
+
+void Flight::drawStars(float* view) {
+    // Project stars in the same rotating camera as the hull. The trail spans a
+    // short, fixed exposure in world space, independent of the display rate.
+    const float focal = width/std::tan(fieldOfView*float(PL_PI)/360);
     std::uint32_t seed = 19097;
     auto random = [&] {
         seed = 1664525*seed + 1013904223;
-        return (seed >> 8)/16777216.;
+        return (seed >> 8)/16777216.f;
     };
-    for (int i = 0; i < 1500; ++i) {
-        double x = (random()-.5)*width, y = (random()-.5)*height;
-        double z = 1 - std::fmod(random()+seconds*.058, 1.);
-        int u = width/2 + int(x/(z+.03)), v = height/2 + int(y/(z+.03));
-        if (u < 1 || v < 1 || u >= width-1 || v >= height-1) continue;
-        int index = v*width+u;
-        frame[index] = 47-int(z*15);
-        if (z < .28) frame[index-1] = frame[index+width] = 37;
+    for (int i = 0; i < 2777; ++i) {
+        float x = (random()-.5f)*310, y = (random()-.5f)*236;
+        float z = random()*skyDepth - float(travel);
+        if (z < 0) z += skyDepth;
+        Point p;
+        plMatrixApply(view, x, y, z-6, &p.x, &p.y, &p.z);
+        if (p.z < 2) continue;
+        float u = p.x*focal/p.z, v = p.y*focal/p.z;
+        int cx = width/2 + int(u), cy = height/2 - int(v);
+        if (cx < 1 || cy < 1 || cx >= width-1 || cy >= height-1) continue;
+        float streak = float(speed*.037/(p.z+speed*.037*view[10]));
+        float dx = streak*(focal*view[2]-u*view[10]);
+        float dy = streak*(v*view[10]-focal*view[6]);
+        int length = std::min(22, int(std::max(std::abs(dx), std::abs(dy))));
+        double glint = std::max(0., std::sin(i*1.7+clock*3.7));
+        int tint = std::clamp(46-int(p.z/9)+int(12*treble*glint*glint), 32, 47);
+        for (int j = 1; j <= length; ++j) {
+            int px = cx + int(dx*j/length), py = cy + int(dy*j/length);
+            if (px < 0 || px >= width || py < 0 || py >= height) break;
+            frame[py*width+px] = 32+(tint-32)*(length-j)/length;
+        }
+        int index = cy*width+cx;
+        frame[index] = tint;
+        if (tint >= 45) frame[index-1] = frame[index+width] = tint-7;
+        if (tint == 47) frame[index+1] = frame[index-width] = 40;
     }
+}
 
-    // Use the same transform for the hull and the separate translucent pass.
-    float t = float(seconds), matrix[16];
-    plMatrixRotate(ship->RotMatrix, 1, 27 + 12*std::sin(t*.49f));
-    plMatrixRotate(matrix, 2, 38*std::sin(t*.34f));
-    plMatrixMultiply(ship->RotMatrix, matrix);
-    plMatrixRotate(matrix, 3, 34*std::sin(t*.56f+.7f));
-    plMatrixMultiply(ship->RotMatrix, matrix);
+void Flight::draw(Pixels& output, double elapsedSeconds, Music music, bool showCredits, bool cockpit) {
+    advance(elapsedSeconds, music, cockpit);
+    const float fly = float(smooth(launch)), pull = float(smooth(exterior));
+    const float t = float(clock), power = float(engines.thrust());
+    Haze::Palette clouds;
+    sky.draw(frame, clouds, bass*fly, treble*fly, drift);
+
+    // The camera lags behind the turn. Bank into it first, then let the nose
+    // and the camera sweep across the starfield at different rates.
+    float bank = fly*(33+16*float(bass))*std::sin(.89f*t+.47f);
+    float orbit = -17 + fly*(21 + 32*std::sin(.63f*t-.5f));
+    float elevation = 24 + fly*(9*std::cos(.82f*t) - 6);
+    float range = 9.3f + fly*(4 + 1.8f*std::cos(.72f*t) + .8f*power);
+    // Level with the wings and pass above the tail on the way to the canopy.
+    float chase = float(smooth((pull-.24f)/.76f));
+    float x = fly*chase*1.93f*std::sin(.89f*t-.36f);
+    float y = chase*(.16f + fly*(.69f*std::sin(1.16f*t) + .32f*power))
+              - (1-chase)*(1.22f + 1.13f*std::sin(3.14f*pull));
+    float z = pull*range + .48f*(1-pull);
+    float view[16], matrix[16];
+    plMatrixRotate(view, 2, orbit*chase);
+    plMatrixRotate(matrix, 1, elevation*chase);
+    plMatrixMultiply(view, matrix);
+    plMatrixRotate(matrix, 3, -bank*(1-.78f*chase));
+    plMatrixMultiply(view, matrix);
+    plMatrixRotate(ship->RotMatrix, 3, bank);
+    plMatrixMultiply(ship->RotMatrix, view);
     std::copy_n(ship->RotMatrix, 16, ship->Matrix);
-    plMatrixTranslate(matrix, .53f*std::sin(t*.42f), .42f, 11.2f+2*std::cos(t*.45f));
+    plMatrixTranslate(matrix, x, y, z);
     plMatrixMultiply(ship->Matrix, matrix);
+    plMatrixMultiply(view, matrix);
+    drawStars(view);
+
     depth.fill(0);
     pl_Light sun{};
     plRenderBegin(camera.get());
     plRenderLight(plLightSet(&sun, PL_LIGHT_VECTOR, -55, -34, 0, 1, 0));
     plRenderObj(ship.get());
     plRenderEnd();
-    exhaust.draw(camera.get(), seconds, .96, engines, [&](float x, float y, float z) {
-        Point p{};
-        plMatrixApply(ship->Matrix, x, y, z, &p.x, &p.y, &p.z);
-        return p;
-    });
+    exhaust.draw(camera.get(), clock, smooth(launch*5)*smooth((z-3)/2)*(.84+.16*bass), engines,
+        [&](float x, float y, float z) {
+            Point p;
+            plMatrixApply(ship->Matrix, x, y, z, &p.x, &p.y, &p.z);
+            return p;
+        });
 
     if (showCredits) {
         constexpr auto credit = "COOLTRAINER Allison";
-        plTextPutStr(camera.get(), 23, height-34, 0, 0, credit);
-        plTextPutStr(camera.get(), 22, height-35, 0, 47, credit);
+        int left = exterior < .69 ? width/2-76 : 22;
+        int line = exterior < .69 ? 18 : height-35;
+        plTextPutStr(camera.get(), left+1, line+1, 0, 0, credit);
+        plTextPutStr(camera.get(), left, line, 0, 47, credit);
     }
     std::uint32_t colors[256];
     for (int i = 0; i < 256; ++i) {
@@ -172,8 +258,12 @@ void Flight::draw(Pixels& output, double seconds, bool showCredits) {
         auto c = clouds[i];
         colors[Haze::firstColor+i] = (c.red<<16) | (c.green<<8) | c.blue;
     }
+    // Coals at rest, white-hot at ignition.
+    int heat = int(255*smooth(launch*5));
+    colors[64+core*20+19] = ((135+120*heat/255)<<16) | ((42+203*heat/255)<<8) | (12+190*heat/255);
     output.resize(frame.size());
     std::transform(frame.begin(), frame.end(), output.begin(), [&](auto index) { return colors[index]; });
+    if (exterior < .49) drawCockpit(output, 1-smooth(exterior/.49), bank);
 }
 
 } // namespace tangerine::credits
