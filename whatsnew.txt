@@ -1,3 +1,6 @@
+Tangerine Stream 0.89 (December 13th, 2026):
+* fixed Server Administration windows shrinking when dragged
+
 Tangerine Stream 0.88 (December 9th, 2026):
 * added a Navidrome playlist editor
 * drag & drop songs or whole albums into the editor
