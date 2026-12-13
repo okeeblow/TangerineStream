@@ -204,7 +204,7 @@ void Title::draw(Pixels& frame, Effect effect, double seconds) {
             int i = row*width+col;
             if (!(art[i]&255)) { frame[i] = 0; continue; }
             int texture = noise[((row&255)<<8) + ((col+drift)&255)];
-            int g = int(149 + 30*pulse) + (texture-128)/3 + (310-row)*2;
+            int g = int(149 + 30*pulse) + (texture-128)/3 + (324-row)*2;
             frame[i] = tint(rgb(255, g, g/5), art[i] & 255);
         }
     }
