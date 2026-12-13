@@ -512,7 +512,7 @@ function Get-Top($class,$caption='') {
     }
 }
 function Find-Form($id) {
-    $companion = switch ($id) {1001 {1017} 1021 {1034} 1003 {1016} 1060 {1053} 1067 {1068} 1082 {1080} 29013 {1206} default {throw "Unknown form control $id."}}
+    $companion = switch ($id) {1001 {1017} 1021 {1034} 1003 {1016} 1060 {1053} 1067 {1068} 1082 {1080} 1340 {1341} 1342 {1351} 29013 {1206} default {throw "Unknown form control $id."}}
     foreach ($window in $ui.Windows([IntPtr]::Zero)) {
         foreach ($child in @($window)+$ui.Windows($window)) {
             if ($ui.Class($child) -eq '#32770' -and [CaptureWindows]::IsWindowVisible($child) -and
@@ -520,6 +520,20 @@ function Find-Form($id) {
                 [CaptureWindows]::IsWindowVisible($ui.Item($child,$id))) {return $child}
         }
     }
+}
+function Test-ServerWindowDrags {
+    Command (Wait-Library) 1200
+    $admin=Wait-For {Find-Form 1340} 'Server Administration'
+    $ui.CheckTitleDrag($ui.Root($admin))
+    foreach ($command in 1340,1341) {
+        Command $admin $command
+        $editor=Wait-For {Find-Form 1342} 'Registered Players or Transcoding Profiles'
+        $ui.CheckTitleDrag($ui.Root($editor))
+        $ui.Post($editor,0x10,0,0)
+        [void](Wait-For {![CaptureWindows]::IsWindowVisible($editor)} 'hidden server editor')
+    }
+    $ui.Post($admin,0x10,0,0)
+    Write-Log 'PASS Server Administration, Registered Players, and Transcoding Profiles kept their size during title bar drags.'
 }
 function Select-View($name) {
     $path = if ($name) { $serverRow + '/' + $name } else { $serverRow }
@@ -1064,6 +1078,7 @@ show_art=0
             $song=$pose.queue[0]
             if ($observed -ne $song.id) {throw "Expected stream $($song.id), observed [$observed]."}
             Write-Log "PASS WACUP x86 playback: $($song.title), stream $observed, decoder clock advanced."
+            Test-ServerWindowDrags
             return
         }
         Start-Sleep -Milliseconds 450

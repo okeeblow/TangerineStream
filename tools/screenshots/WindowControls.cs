@@ -16,6 +16,7 @@ public sealed partial class CaptureWindows
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern int GetPrivateProfileString(string section,string key,string fallback,StringBuilder value,int size,string path);
     [DllImport("user32.dll",SetLastError=true)] static extern bool AttachThreadInput(uint from,uint to,bool attach);
+    [DllImport("user32.dll",SetLastError=true)] static extern bool SetKeyboardState(byte[] state);
     [DllImport("user32.dll")] static extern IntPtr SetActiveWindow(IntPtr window);
     [DllImport("user32.dll")] static extern IntPtr SetFocus(IntPtr window);
     [DllImport("user32.dll")] static extern IntPtr GetActiveWindow();
@@ -97,6 +98,31 @@ public sealed partial class CaptureWindows
         var value=new StringBuilder(256);
         GetPrivateProfileString(section,key,"",value,value.Capacity,file);
         return value.ToString();
+    }
+    public void CheckTitleDrag(IntPtr frame) {
+        Check(frame);
+        Send(frame,0,0,0); // Let the host finish opening the frame.
+        var before=Rect(frame);
+        int owner;
+        uint from=GetCurrentThreadId(),to=GetWindowThreadProcessId(frame,out owner);
+        if(!AttachThreadInput(from,to,true)) throw new Win32Exception();
+        // Wasabi checks the thread's left-button state, not just WM_MOUSEMOVE's flags.
+        // Simulate a drag on the private desktop without moving the system pointer.
+        var keys=new byte[256];
+        try {
+            Send(frame,0x200,0,(12<<16)|81);
+            keys[1]=0x80;
+            if(!SetKeyboardState(keys)) throw new Win32Exception();
+            Send(frame,0x201,1,(12<<16)|81);
+            Send(frame,0x200,1,(33<<16)|108);
+            Send(frame,0x200,1,(39<<16)|131);
+            keys[1]=0;
+            if(!SetKeyboardState(keys)) throw new Win32Exception();
+            Send(frame,0x202,0,(39<<16)|131);
+        } finally {AttachThreadInput(from,to,false);}
+        var after=Rect(frame);
+        if(after.Location==before.Location || after.Size!=before.Size)
+            throw new InvalidOperationException("Expected "+Text(frame)+" to move without resizing: "+before+" -> "+after);
     }
     public void FocusFrame(IntPtr frame,IntPtr field) {
         Check(frame);Check(field);

@@ -2,9 +2,9 @@
 #include "catalog/sync.hpp"
 #include "catalog/jump_search.hpp"
 #include "host/host_library.hpp"
+#include "host/skin_layout.hpp"
 #include "storage/store.hpp"
 #include <Winamp/wa_dlg.h>
-#include <api/service/waservicefactory.h>
 #include "ui/dpi.hpp"
 #include "ui/list_scroll.hpp"
 #include <commctrl.h>
@@ -51,24 +51,15 @@ RECT bounds(HWND window, HWND parent) {
 }
 
 // Wasabi skins draw the container name. WM_SETTEXT only changes the HWND caption.
-// Dispatch IDs from Wasabi's api_wnd.h and api_window.h, omitted from the packaged SDK.
 void setSkinTitle(HWND frame, const wchar_t* title) {
-    constexpr GUID windowService = {0xabb8fbc7, 0x6255, 0x4d41, {0xac,0xab,0xd3,0xd6,0x1d,0xdd,0x74,0xee}};
-    constexpr int rootWndFromOSHandle = 65, invalidate = 2100, setWindowTitle = 7120;
-    auto* services = hostApiServices(player);
-    auto* factory = services ? services->service_getServiceByGuid(windowService) : nullptr;
-    auto* windows = factory ? static_cast<Dispatchable*>(factory->getInterface(FALSE)) : nullptr;
-    if (!windows) return;
-    Dispatchable* layout = nullptr;
-    void* handleArgs[] = {&frame};
-    windows->_dispatch(rootWndFromOSHandle, &layout, handleArgs, 1);
-    if (layout) {
+    withSkinLayout(player, frame, [&](Dispatchable* layout) {
+        constexpr int invalidate = 2100, setWindowTitle = 7120;
         void* titleArgs[] = {&title};
-        layout->_dispatch(setWindowTitle, nullptr, titleArgs, 1);
+        const bool changed = layout->_dispatch(setWindowTitle, nullptr, titleArgs, 1);
         // The inactive skin can retain the old title's pixels until its next resize.
         layout->_dispatch(invalidate, nullptr, nullptr, 0);
-    }
-    factory->releaseInterface(windows);
+        return changed;
+    });
 }
 
 struct Dialog {

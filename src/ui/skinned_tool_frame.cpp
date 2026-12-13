@@ -1,7 +1,34 @@
 #include "ui/skinned_tool_frame.hpp"
+#include "host/skin_layout.hpp"
 #include "ui/dpi.hpp"
+#include <cmath>
 
 namespace tangerine {
+namespace {
+// A drag uses the dimensions stored by ifc_window::resize. SetWindowPos
+// alone leaves the skin's layout at its original size.
+bool resizeSkinLayout(HWND player, HWND container, int width, int height) {
+    RECT bounds{};
+    if (!GetWindowRect(container, &bounds)) return false;
+    return withSkinLayout(player, container, [&](Dispatchable* layout) {
+        constexpr int getRenderRatio = 3600, handleRatio = 3620, resize = 3701;
+        int scaled = 0;
+        layout->_dispatch(handleRatio, &scaled, nullptr, 0);
+        if (scaled) {
+            double ratio = 1;
+            layout->_dispatch(getRenderRatio, &ratio, nullptr, 0);
+            if (ratio > 0 && ratio != 1) {
+                width = static_cast<int>(std::ceil(width / ratio));
+                height = static_cast<int>(std::ceil(height / ratio));
+            }
+        }
+        int x = bounds.left, y = bounds.top, notify = 1;
+        void* args[] = {&x, &y, &width, &height, &notify};
+        return layout->_dispatch(resize, nullptr, args, 5) != 0;
+    });
+}
+}
+
 void SkinnedToolFrame::hide() const {
     // Keep a floating Wasabi container registered while its dialog is hidden.
     // Docked tools must not hide the player or Media Library with them.
@@ -40,8 +67,9 @@ void SkinnedToolFrame::show(HWND player, HWND owner, HINSTANCE module, int resou
     if (floating && container != frame && !IsWindowVisible(container)) ShowWindow(container, SW_SHOW);
     if (creating && floating) {
         const auto dpi = windowDpi(container);
-        SetWindowPos(container, nullptr, 0, 0, MulDiv(width, dpi, 96), MulDiv(height, dpi, 96),
-                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        const int cx = MulDiv(width, dpi, 96), cy = MulDiv(height, dpi, 96);
+        if (container == frame || !resizeSkinLayout(player, container, cx, cy))
+            SetWindowPos(container, nullptr, 0, 0, cx, cy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
     SetForegroundWindow(frame);
 }
