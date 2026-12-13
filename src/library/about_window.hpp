@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ui/skinned_tool_frame.hpp"
+#include "wasabi/textarea.hpp"
 #include <memory>
 
 namespace tangerine {
@@ -15,6 +16,8 @@ private:
     struct Animation;
     std::unique_ptr<Animation> animation_;
     SkinnedToolFrame window_;
+    wasabi::TextArea history_;
+    HWND player_ = nullptr;
     const HostLibrary* library_ = nullptr;
     HINSTANCE module_ = nullptr;
 

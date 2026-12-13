@@ -58,85 +58,6 @@ std::wstring history(HINSTANCE module) {
     return wide(lines);
 }
 
-// The multiline EDIT repaints its own Windows scrollbar when the text
-// scrolls. Give Wasabi the scrollable window and keep the borderless edit
-// inside it for wrapping, selection, copying and keyboard navigation.
-void syncHistory(HWND pane, HWND text, UINT pageLines = 0) {
-    SCROLLINFO info{};
-    info.cbSize = sizeof(info);
-    info.fMask = SIF_POS;
-    info.nPos = int(SendMessageW(text, EM_GETFIRSTVISIBLELINE, 0, 0));
-    if (pageLines) {
-        info.fMask |= SIF_PAGE | SIF_RANGE;
-        info.nPage = pageLines;
-        info.nMax = int(SendMessageW(text, EM_GETLINECOUNT, 0, 0))-1;
-    }
-    bool skinned = MLSkinnedWnd_GetType(pane) == SKINNEDWND_TYPE_SCROLLWND;
-    SetScrollInfo(pane, SB_VERT, &info, !skinned);
-    if (skinned) MLSkinnedScrollWnd_UpdateBars(pane, TRUE);
-}
-
-void layoutHistory(HWND pane, HWND text) {
-    RECT area{};
-    GetClientRect(pane, &area);
-    if (!area.right || !area.bottom) return;
-    MoveWindow(text, 0, 0, area.right, area.bottom, FALSE);
-    HDC dc = GetDC(text);
-    auto font = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(text, WM_GETFONT, 0, 0)));
-    TEXTMETRICW metrics{};
-    GetTextMetricsW(dc, &metrics);
-    SelectObject(dc, font);
-    ReleaseDC(text, dc);
-    int inset = MulDiv(4, windowDpi(text), 96);
-    int line = std::max(1L, metrics.tmHeight);
-    int lines = std::max(1, (int(area.bottom)-2*inset)/line);
-    RECT format{inset, inset, std::max<LONG>(inset+1, area.right-inset), inset+lines*line};
-    SendMessageW(text, EM_SETRECT, 0, reinterpret_cast<LPARAM>(&format));
-    syncHistory(pane, text, lines);
-}
-
-LRESULT CALLBACK historyProc(HWND pane, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
-    auto text = reinterpret_cast<HWND>(data);
-    switch (msg) {
-    case WM_GETTEXT: case WM_GETTEXTLENGTH:
-        return SendMessageW(text, msg, w, l);
-    case WM_CTLCOLORSTATIC:
-        return SendMessageW(GetParent(pane), msg, w, l);
-    case WM_ML_IPC:
-        if (l != ML_IPC_SKINNEDWND_SKINUPDATED) break;
-        [[fallthrough]];
-    case WM_SIZE:
-        layoutHistory(pane, text);
-        break;
-    case WM_COMMAND:
-        if (HIWORD(w) == EN_VSCROLL) syncHistory(pane, text);
-        break;
-    case WM_VSCROLL:
-        if (LOWORD(w) == SB_THUMBTRACK || LOWORD(w) == SB_THUMBPOSITION) {
-            auto first = SendMessageW(text, EM_GETFIRSTVISIBLELINE, 0, 0);
-            SendMessageW(text, EM_LINESCROLL, 0, HIWORD(w)-first);
-        } else {
-            SendMessageW(text, msg, w, l);
-        }
-        syncHistory(pane, text);
-        return 0;
-    }
-    return DefSubclassProc(pane, msg, w, l);
-}
-
-void initHistory(HWND pane, const HostLibrary& library, HINSTANCE module) {
-    library.skin(pane, SKINNEDWND_TYPE_SCROLLWND, 0);
-    auto text = CreateWindowExW(0, WC_EDITW, history(module).c_str(),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
-        0, 0, 0, 0, pane, nullptr, module, nullptr);
-    if (!text || !SetWindowSubclass(pane, historyProc, 1, reinterpret_cast<DWORD_PTR>(text)))
-        throw Error("Could not open Version history.");
-    SendMessageW(text, WM_SETFONT, SendMessageW(pane, WM_GETFONT, 0, 0), FALSE);
-    library.skin(text, SKINNEDWND_TYPE_EDIT, 0);
-    MLSkinnedScrollWnd_ShowHorzBar(pane, FALSE);
-    layoutHistory(pane, text);
-}
-
 int refreshRate(HWND scene) {
     MONITORINFOEXW monitor{};
     monitor.cbSize = sizeof(monitor);
@@ -196,6 +117,8 @@ void paintTabs(HWND tabs, HDC dc) {
 // SysTabControl32 handles selection, arrow keys and accessibility. The Media
 // Library SDK has no tab skin, so draw just the strip in the dialog colors.
 LRESULT CALLBACK tabProc(HWND tabs, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+    if (msg == WM_MOUSEWHEEL && TabCtrl_GetCurSel(tabs) == int(Page::history))
+        return SendDlgItemMessageW(GetParent(tabs), IDC_ABOUT_HISTORY, msg, w, l);
     if (msg == WM_ERASEBKGND) return TRUE;
     if (msg == WM_PAINT || msg == WM_PRINTCLIENT || msg == WM_PRINT) {
         PAINTSTRUCT ps{};
@@ -357,6 +280,7 @@ AboutWindow::~AboutWindow() {
 }
 
 void AboutWindow::open(HWND player, HWND owner, HINSTANCE module, const HostLibrary& library) {
+    player_ = player;
     module_ = module;
     library_ = &library;
     window_.show(player, owner, module, IDD_ABOUT, dialog, reinterpret_cast<LPARAM>(this),
@@ -397,7 +321,10 @@ void AboutWindow::selectPage() {
     HWND form = window_.form, tabs = GetDlgItem(form, IDC_ABOUT_TABS);
     auto page = static_cast<Page>(TabCtrl_GetCurSel(tabs));
     animation_->page = page;
-    if (page == Page::history) animation_->meter.stop();
+    if (page == Page::history) {
+        animation_->meter.stop();
+        library_->skinTextArea(player_, history_);
+    }
     auto scene = GetDlgItem(form, IDC_ABOUT_SCENE);
     SetWindowTextW(scene, page == Page::about ? L"Next logo effect" : L"Show or hide credits");
     layout();
@@ -416,7 +343,11 @@ INT_PTR CALLBACK AboutWindow::dialog(HWND form, UINT msg, WPARAM w, LPARAM l) {
             SetWindowLongPtrW(form, DWLP_USER, l);
             self->library_->skin(form, SKINNEDWND_TYPE_DIALOG, 0);
             self->library_->skin(GetDlgItem(form, IDC_ABOUT_VERSION), SKINNEDWND_TYPE_STATIC, 0);
-            initHistory(GetDlgItem(form, IDC_ABOUT_HISTORY), *self->library_, self->module_);
+            auto pane = GetDlgItem(form, IDC_ABOUT_HISTORY);
+            if (!self->history_.attach(pane, history(self->module_).c_str(),
+                                       RegisterWindowMessageW(L"WINAMP_WM_DIRECT_MOUSE_WHEEL")))
+                throw Error("Could not open Version history.");
+            self->library_->skin(self->history_.edit(), SKINNEDWND_TYPE_EDIT, 0);
             auto tabs = GetDlgItem(form, IDC_ABOUT_TABS);
             SetWindowSubclass(tabs, tabProc, 1, 0);
             for (auto name : pages) {
@@ -448,6 +379,12 @@ INT_PTR CALLBACK AboutWindow::dialog(HWND form, UINT msg, WPARAM w, LPARAM l) {
         }
         if (!self->animation_) return FALSE;
         auto& animation = *self->animation_;
+        if (msg == WM_MOUSEWHEEL && animation.page == Page::history) {
+            SendDlgItemMessageW(form, IDC_ABOUT_HISTORY, msg, w, l);
+            return TRUE;
+        }
+        if (msg == WM_ML_IPC && l == ML_IPC_SKINNEDWND_SKINUPDATED && animation.page == Page::history)
+            self->library_->skinTextArea(self->player_, self->history_);
         if (msg == WM_SIZE || msg == 0x02e3) self->layout();
         if (msg == WM_TIMER && w == 1) {
             if (!IsWindowVisible(form) || IsIconic(GetAncestor(form, GA_ROOT))) animation.meter.stop();

@@ -152,6 +152,7 @@ target_link_libraries(in_tangerinestream PRIVATE user32)
 
 add_wacup_plugin(ml_tangerinestream
     src/library/about_window.cpp src/host/flight_meter.cpp
+    src/wasabi/textarea.cpp src/wasabi/scrollbar.cpp src/host/text_area_skin.cpp
     src/library/plugin.cpp src/library/backup_dialog.cpp src/library/smart_playlist_dialog.cpp src/library/library_view.cpp src/library/server_icons.cpp
     src/library/jukebox_dialog.cpp
     src/library/missing_tracks.cpp

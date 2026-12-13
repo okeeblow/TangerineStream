@@ -512,6 +512,44 @@ void checkAbout(HWND player) {
     require(IsWindowVisible(history) && !IsWindowVisible(scene) &&
             caption(history).find(L"Tangerine Stream " TS_VERSION_STRING)==0,"Missing version history");
     require(!analyzerRequests,"Leaving Credits kept the host analyzer active");
+    auto text=FindWindowExW(history,nullptr,WC_EDITW,nullptr);
+    require(text && (GetWindowLongPtrW(text,GWL_STYLE)&(ES_READONLY|ES_MULTILINE))==(ES_READONLY|ES_MULTILINE),
+            "Version history is not a read-only multiline document");
+    verifyDesktop(GetWindowThreadProcessId(text,nullptr));
+    require(!((GetWindowLongPtrW(text,GWL_STYLE)|GetWindowLongPtrW(history,GWL_STYLE))&WS_VSCROLL),
+            "Version history exposed a Windows scrollbar");
+    auto first=[&]{return SendMessageW(text,EM_GETFIRSTVISIBLELINE,0,0);};
+    UINT lines=3;
+    SystemParametersInfoW(SPI_GETWHEELSCROLLLINES,0,&lines,0);
+    SendMessageW(text,WM_MOUSEWHEEL,MAKEWPARAM(0,-WHEEL_DELTA),0);
+    require(!lines || first()>0,"Rolling the wheel over Version history did not scroll the text");
+    SendMessageW(history,WM_VSCROLL,SB_TOP,0);
+    SendMessageW(text,WM_KEYDOWN,VK_NEXT,1);
+    require(first()>0,"Page Down did not advance Version history");
+    SendMessageW(history,WM_VSCROLL,SB_TOP,0);
+    RECT pane{};
+    GetClientRect(history,&pane);
+    const int arrow=MulDiv(16,windowDpi(history),96);
+    const int x=pane.right-arrow/2;
+    auto press=[&](int y){
+        SendMessageW(history,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(x,y));
+    };
+    auto release=[&](int y){
+        SendMessageW(history,WM_LBUTTONUP,0,MAKELPARAM(x,y));
+    };
+    press(pane.bottom-arrow/2);
+    release(pane.bottom-arrow/2);
+    require(first()==1,"The Wasabi down arrow did not scroll one line");
+    press(arrow+arrow/2);
+    SendMessageW(history,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(x,pane.bottom/2));
+    release(pane.bottom/2);
+    require(first()>1 && GetCapture()!=history,"Dragging the Version history thumb failed");
+    SendMessageW(text,EM_SETSEL,4,31);
+    int oldLines=int(SendMessageW(text,EM_GETLINECOUNT,0,0));
+    MoveWindow(form,0,0,rect.right/2,rect.bottom,TRUE);
+    require(SendMessageW(text,EM_GETLINECOUNT,0,0)>oldLines &&
+            SendMessageW(text,EM_GETSEL,0,0)==MAKELONG(4,31),"Rewrapping Version history lost the text selection");
+    MoveWindow(form,0,0,rect.right,rect.bottom,TRUE);
     playerState=0;
     SendMessageW(form,WM_CLOSE,0,0);
     require(!IsWindowVisible(toolFrame),"Closing About left its frame visible");
@@ -519,6 +557,7 @@ void checkAbout(HWND player) {
     require(SendMessageW(player,aboutMessage(),0,0) && original==toolFrame && IsWindowVisible(toolFrame) &&
             TabCtrl_GetCurSel(tabs)==0 && IsWindowVisible(scene),
             "Input About did not reopen the same window");
+    waitForColor(violet,"Reopening About did not start with the violet beams");
     DestroyWindow(toolFrame);
     toolFrame=nullptr;
     std::cout<<"PASS About: logo cycle, Credits playback, stereo cockpit, history, close, and reopen at "<<windowDpi(player)<<" DPI"<<std::endl;

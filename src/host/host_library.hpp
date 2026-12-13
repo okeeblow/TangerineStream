@@ -8,6 +8,7 @@
 #include <set>
 
 namespace tangerine {
+namespace wasabi { class TextArea; }
 
 struct NavigationClick {
     UINT_PTR id = 0;
@@ -41,6 +42,7 @@ public:
     using SkinDialogMessage = INT_PTR (__cdecl *)(HWND, UINT, WPARAM, LPARAM);
     SkinDialogMessage dialogColors() const;
     bool skin(HWND control, UINT type, UINT style) const;
+    void skinTextArea(HWND player, wasabi::TextArea& area) const;
     void divider(HWND control, bool vertical, MLDIVIDERMOVED callback, LPARAM context) const;
     UINT popup(MLSKINNEDPOPUP& popup) const;
     int recordType() const { return unicodePlaylist_ ? ML_TYPE_ITEMRECORDLISTW : ML_TYPE_ITEMRECORDLIST; }
