@@ -177,7 +177,7 @@ void Title::project(float x, float y, float spread, float time, float gain) {
     }
 }
 
-void Title::draw(Pixels& frame, Effect effect, double seconds, float bass, float treble) {
+void Title::draw(Pixels& frame, Effect effect, double seconds, float bass, float treble, int displayWidth) {
     const float t = static_cast<float>(seconds);
     const float pulse = .66f + .39f*std::sin(t*1.257f+1.f);
     std::fill(light.begin(), light.end(), 0);
@@ -204,13 +204,19 @@ void Title::draw(Pixels& frame, Effect effect, double seconds, float bass, float
         int level = std::min(255, edge.light + (light[i]*edge.fade >> 8));
         frame[i] = tint(colors[level], 256-edge.coverage) + tint(colors[edge.wall], edge.coverage);
     }
-    const int drift = int(23*t);
+    // Halftone reduction softens the peel. Boost its contrast down to 40% size,
+    // then cap it so the darker flecks don't break up the small letters.
+    const float peelContrast = width / (3.f * std::clamp(displayWidth, width*2/5, width));
+    const float drift = float(std::fmod(23*seconds, 256.));
+    const float fraction = drift - int(drift);
     for (int row = rows; row < height; ++row) {
+        const auto* peel = noise.data() + (row&255)*256;
         for (int col = 0; col < width; ++col) {
             int i = row*width+col;
             if (!(art[i]&255)) { frame[i] = 0; continue; }
-            int texture = noise[((row&255)<<8) + ((col+drift)&255)];
-            int g = int(149 + 30*pulse) + (texture-128)/3 + (324-row)*2;
+            int x = (col+int(drift))&255;
+            float texture = peel[x] + fraction*(peel[(x+1)&255]-peel[x]);
+            int g = int(149 + 30*pulse) + int((texture-128)*peelContrast) + (324-row)*2;
             frame[i] = tint(rgb(255, g, g/5), art[i] & 255);
         }
     }

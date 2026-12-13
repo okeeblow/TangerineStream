@@ -14,7 +14,7 @@ class Title {
 public:
     static constexpr int width = 1024, height = 448;
     explicit Title(Pixels artwork);
-    void draw(Pixels& frame, Effect effect, double seconds, float bass, float treble);
+    void draw(Pixels& frame, Effect effect, double seconds, float bass, float treble, int displayWidth);
 
 private:
     static constexpr int rows = 284;

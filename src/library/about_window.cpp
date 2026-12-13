@@ -145,6 +145,7 @@ struct AboutWindow::Animation {
     std::atomic<bool> showCredits{true};
     std::atomic<bool> cockpit{true};
     std::atomic<int> rate{60};
+    std::atomic<int> titleWidth{Title::width};
     std::mutex mutex;
     Pixels ready, displayed;
     bool pending = false, failed = false;
@@ -210,7 +211,7 @@ struct AboutWindow::Animation {
                 flight.reset();
                 if (sample.playing) halo.advance(sample.bass, sample.treble, dt);
                 else halo = {};
-                title.draw(back, effect, elapsed, float(halo.thrust()), float(halo.rimHeat()));
+                title.draw(back, effect, elapsed, float(halo.thrust()), float(halo.rimHeat()), titleWidth);
             } else {
                 halo = {};
                 if (!flight) flight = std::make_unique<Flight>();
@@ -314,6 +315,7 @@ void AboutWindow::layout() {
     int available = std::max(1, h-footer-gap);
     int width = main ? Title::width : Flight::width, height = main ? Title::height : Flight::height;
     int cx = std::min(w, MulDiv(available,width,height)), cy = MulDiv(cx,height,width);
+    if (main) animation_->titleWidth = cx;
     int y = top + (available-cy)/2;
     MoveWindow(GetDlgItem(form, IDC_ABOUT_SCENE), (w-cx)/2, y, cx, cy, TRUE);
     MoveWindow(GetDlgItem(form, IDC_ABOUT_VERSION), 0, y+cy+gap, w, footer/2, TRUE);
