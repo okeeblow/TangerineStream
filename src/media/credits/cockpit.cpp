@@ -93,8 +93,8 @@ void Flight::drawInstrument(int channel, int cx, int cy) {
         rgb[2] = std::uint8_t((47+44*(1-level))*light);
     }
 
-    double yaw = clock*.51+(channel ? -.53 : .53);
-    double pitch = .38+.19*std::sin(clock*.38+channel), roll = channel ? -.11 : .11;
+    double yaw = instrumentClock*.51+(channel ? -.53 : .53);
+    double pitch = .38+.19*std::sin(instrumentClock*.38+channel), roll = channel ? -.11 : .11;
     auto transform = [&](Vertex p) {
         p = p*(1-level)+unit(p)*(1.39*level);
         double x = std::cos(yaw)*p.x+std::sin(yaw)*p.z;

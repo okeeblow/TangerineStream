@@ -3,7 +3,6 @@
 namespace tangerine::credits {
 namespace {
 constexpr float fieldOfView = 119;
-constexpr float skyDepth = 144;
 
 double smooth(double x) {
     x = std::clamp(x, 0., 1.);
@@ -136,7 +135,6 @@ Flight::Flight() : camera(plCamCreate(width, height, 1, fieldOfView, frame.data(
 
 void Flight::advance(double dt, Music music, bool cockpit) {
     // Turn around smoothly even if the listener pauses halfway through launch.
-    dt = std::clamp(dt, 0., .1);
     exterior = std::clamp(exterior + (cockpit ? -dt : dt)/2.4, 0., 1.);
     launch = std::clamp(launch + (music.playing ? dt/1.65 : -dt/1.1), 0., 1.);
     if (!music.playing) music = {};
@@ -153,25 +151,34 @@ void Flight::advance(double dt, Music music, bool cockpit) {
         bass = treble = meters[0] = meters[1] = 0;
         engines = {};
     }
-    clock += dt*smooth(launch)*(.77+.66*bass);
-    drift += dt*smooth(launch)*bass*1.8;
-    speed = smooth(launch)*(11+22*engines.thrust());
-    travel = std::fmod(travel + dt*speed, skyDepth);
+    double fly = smooth(launch);
+    clock += dt*fly*(.77+.66*bass);
+    instrumentClock += dt*(.77+.66*bass*fly);
+    drift += dt*fly*bass*1.8;
 }
 
-void Flight::drawStars(float* view) {
+void Flight::drawStars(float* view, double dt, float fly) {
+    // At idle move along the camera's right vector, so the stars drift left
+    // in either view. Keep the displacement on takeoff, not the sideways speed.
+    constexpr float span[] = {310,236,144};
+    double speed = fly*(11+22*engines.thrust());
+    for (int i = 0; i < 3; ++i) {
+        double step = dt*(.24*(1-fly)*view[i] + (i == 2 ? speed : 0));
+        travel[i] = std::fmod(travel[i]+step+span[i],span[i]);
+    }
+
     // Project stars in the same rotating camera as the hull. The trail spans a
     // short, fixed exposure in world space, independent of the display rate.
     const float focal = width/std::tan(fieldOfView*float(PL_PI)/360);
     std::uint32_t seed = 19097;
-    auto random = [&] {
+    auto coordinate = [&](int i) {
         seed = 1664525*seed + 1013904223;
-        return (seed >> 8)/16777216.f;
+        float value = (seed >> 8)/16777216.f*span[i]-float(travel[i]);
+        return value < 0 ? value+span[i] : value;
     };
     for (int i = 0; i < 2777; ++i) {
-        float x = (random()-.5f)*310, y = (random()-.5f)*236;
-        float z = random()*skyDepth - float(travel);
-        if (z < 0) z += skyDepth;
+        float x = coordinate(0)-span[0]/2, y = coordinate(1)-span[1]/2;
+        float z = coordinate(2);
         Point p;
         plMatrixApply(view, x, y, z-6, &p.x, &p.y, &p.z);
         if (p.z < 2) continue;
@@ -190,6 +197,25 @@ void Flight::drawStars(float* view) {
             frame[py*width+px] = 32+(tint-32)*(length-j)/length;
         }
         int index = cy*width+cx;
+        if (fly < 1 && !length) {
+            // Split a slow point between pixels instead of stepping a whole
+            // pixel once a second. Ease back to the original sharp flight trails.
+            float offset = (u-int(u))*(1-fly);
+            int first = index-(offset < 0);
+            float fraction = offset < 0 ? 1+offset : offset;
+            // Levels 1–4 are the fractional shades, 5–20 the normal star ramp.
+            auto light = [&](int at, float amount) {
+                int level = int(amount+.5f);
+                if (level) frame[at] = level < 5 ? 48+(level-1) : 32+(level-5);
+            };
+            int center = (tint-32)+5, halo = tint >= 45 ? center-7 : 0;
+            if (cx > 1) light(first-1, halo*(1-fraction));
+            light(first, center*(1-fraction)+halo*fraction);
+            light(first+1, center*fraction);
+            light(first+width, halo*(1-fraction));
+            light(first+width+1, halo*fraction);
+            continue;
+        }
         frame[index] = tint;
         if (tint >= 45) frame[index-1] = frame[index+width] = tint-7;
         if (tint == 47) frame[index+1] = frame[index-width] = 40;
@@ -197,6 +223,7 @@ void Flight::drawStars(float* view) {
 }
 
 void Flight::draw(Pixels& output, double elapsedSeconds, Music music, bool showCredits, bool cockpit) {
+    elapsedSeconds = std::clamp(elapsedSeconds, 0., .1);
     advance(elapsedSeconds, music, cockpit);
     const float fly = float(smooth(launch)), pull = float(smooth(exterior));
     const float t = float(clock), power = float(engines.thrust());
@@ -227,7 +254,7 @@ void Flight::draw(Pixels& output, double elapsedSeconds, Music music, bool showC
     plMatrixTranslate(matrix, x, y, z);
     plMatrixMultiply(ship->Matrix, matrix);
     plMatrixMultiply(view, matrix);
-    drawStars(view);
+    drawStars(view, elapsedSeconds, fly);
 
     depth.fill(0);
     pl_Light sun{};
@@ -261,6 +288,12 @@ void Flight::draw(Pixels& output, double elapsedSeconds, Music music, bool showC
     for (size_t i = 0; i < clouds.size(); ++i) {
         auto c = clouds[i];
         colors[Haze::firstColor+i] = (c.red<<16) | (c.green<<8) | c.blue;
+    }
+    // The instruments use their own pass, leaving room below the dimmest
+    // star for four fractional intensities in the sky pass.
+    for (int i = 1; i <= 4; ++i) {
+        auto dim = palette.data()+32*3;
+        colors[47+i] = ((dim[0]*i/5)<<16) | ((dim[1]*i/5)<<8) | (dim[2]*i/5);
     }
     // Coals at rest, white-hot at ignition.
     int heat = int(255*smooth(launch*5));

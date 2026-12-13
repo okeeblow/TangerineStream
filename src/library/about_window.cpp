@@ -137,7 +137,7 @@ struct AboutWindow::Animation {
     std::atomic<Page> page{Page::about};
     std::atomic<Effect> effect{Effect::flare};
     std::atomic<bool> showCredits{true};
-    std::atomic<bool> cockpit{false};
+    std::atomic<bool> cockpit{true};
     std::atomic<int> rate{60};
     std::mutex mutex;
     Pixels ready, displayed;
@@ -180,7 +180,6 @@ struct AboutWindow::Animation {
         std::unique_ptr<void, decltype(&CloseHandle)> timer(
             CreateWaitableTimerExW(nullptr, nullptr, highResolution, TIMER_ALL_ACCESS), CloseHandle);
         double elapsed = 0, cost = 0;
-        bool parked = false, lastCaption = false, lastCockpit = false;
         auto last = Clock::now();
         Page previous = Page::about;
         for (;;) {
@@ -191,13 +190,11 @@ struct AboutWindow::Animation {
                 last = Clock::now();
                 continue;
             }
-            bool redraw = true;
             double dt = previous == current ? std::chrono::duration<double>(start-last).count() : 0;
             elapsed = previous == current ? elapsed + dt : 0;
             previous = current;
             last = start;
             if (current == Page::about) {
-                parked = false;
                 flight.reset();
                 title.draw(back, effect, elapsed);
             } else {
@@ -207,17 +204,9 @@ struct AboutWindow::Animation {
                     std::lock_guard lock(mutex);
                     sample = music;
                 }
-                // Keep polling for Play, but don't re-render a stationary scene.
-                bool caption = showCredits, inside = cockpit;
-                redraw = !parked || sample.playing || caption != lastCaption || inside != lastCockpit;
-                if (redraw) {
-                    flight->draw(back, dt, sample, caption, inside);
-                    parked = flight->atRest() && dt > 0;
-                    lastCaption = caption;
-                    lastCockpit = inside;
-                }
+                flight->draw(back, dt, sample, showCredits, cockpit);
             }
-            if (redraw) {
+            {
                 std::lock_guard lock(mutex);
                 ready.swap(back);
                 pending = true;
@@ -228,7 +217,6 @@ struct AboutWindow::Animation {
             double work = std::chrono::duration<double>(Clock::now()-start).count();
             cost += (work-cost)*.08;
             double period = std::min(1./60, std::max(1./rate.load(), 4*cost));
-            if (parked) period = .053;
             double delay = std::max(.0001, period-work);
             LARGE_INTEGER due{};
             due.QuadPart = -LONGLONG(delay*1e7);

@@ -17,18 +17,18 @@ public:
     static constexpr int width = Haze::width, height = Haze::height;
     Flight();
     void draw(Pixels& output, double elapsedSeconds, Music music, bool showCredits, bool cockpit);
-    bool atRest() const { return launch == 0 && (exterior == 0 || exterior == 1); }
 
 private:
     void advance(double dt, Music music, bool cockpit);
-    void drawStars(float* view);
+    void drawStars(float* view, double dt, float fly);
     void prepareInstruments();
     void drawInstrument(int channel, int x, int y);
     void buildConsole();
     void drawCockpit(Pixels& output, double visibility, double bank);
     Pixels console, canopy;
-    double launch = 0, exterior = 1;
-    double clock = 0, travel = 0, speed = 0, drift = 0;
+    double launch = 0, exterior = 0;
+    double clock = 0, instrumentClock = 0, drift = 0;
+    std::array<double, 3> travel{};
     double bass = 0, treble = 0;
     double meters[2]{};
     Haze sky;

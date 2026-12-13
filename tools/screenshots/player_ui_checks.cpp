@@ -476,14 +476,21 @@ void checkAbout(HWND player) {
             "Could not switch to Credits");
     auto creditVisible=[](const RGBQUAD* pixels,int width,int height) {
         int letters=0;
-        for (int y=height*9/10;y<height*19/20;++y)
-            for (int x=width/40;x<width/4;++x) {
+        for (int y=height/30;y<height/7;++y)
+            for (int x=width*3/8;x<width*5/8;++x) {
                 auto p=pixels[y*width+x];
                 if (p.rgbRed>110 && p.rgbGreen>110 && p.rgbBlue>110) ++letters;
             }
         return letters>50;
     };
-    pumpUntil("Missing credit over the flight scene",[&]{return checkScene(creditVisible);});
+    auto cockpit=[](const RGBQUAD* pixels,int width,int height) {
+        auto row=pixels+(height*11/15)*width;
+        auto left=row[width/6], right=row[width*5/6];
+        return right.rgbGreen>2*right.rgbRed && (playerState==1 ?
+            left.rgbRed>2*left.rgbGreen : left.rgbGreen>2*left.rgbRed);
+    };
+    pumpUntil("Credits did not open in the cockpit",[&]{return checkScene(cockpit);});
+    require(checkScene(creditVisible),"Missing credit over the windscreen");
     require(!analyzerRequests,"Credits requested spectrum data from a stopped player");
     int reads=analyzerReads;
     playerState=1;
@@ -492,6 +499,7 @@ void checkAbout(HWND player) {
     pumpUntil("Pausing left the analyzer on",[]{return analyzerRequests==0;});
     playerState=1;
     pumpUntil("Credits did not reconnect on resume",[]{return analyzerRequests==1;});
+    pumpUntil("The meters did not follow the stereo input",[&]{return checkScene(cockpit);});
     SendMessageW(scene,BM_CLICK,0,0);
     pumpUntil("The credit stayed visible after a click",[&]{return !checkScene(creditVisible);});
     verifyDesktop(GetWindowThreadProcessId(scene,nullptr));
@@ -499,12 +507,7 @@ void checkAbout(HWND player) {
     SendMessageW(scene,WM_LBUTTONUP,0,MAKELPARAM(16,16));
     SendMessageW(scene,WM_LBUTTONDBLCLK,MK_LBUTTON,MAKELPARAM(16,16));
     SendMessageW(scene,WM_LBUTTONUP,0,MAKELPARAM(16,16));
-    auto stereo=[](const RGBQUAD* pixels,int width,int height) {
-        auto row=pixels+(height*11/15)*width;
-        auto left=row[width/6], right=row[width*5/6];
-        return left.rgbRed>2*left.rgbGreen && right.rgbGreen>2*right.rgbRed;
-    };
-    pumpUntil("Double-click did not show the two channel meters",[&]{return checkScene(stereo);});
+    pumpUntil("Double-click did not leave the cockpit",[&]{return !checkScene(cockpit);});
     SendMessageW(tabs,WM_KEYDOWN,VK_RIGHT,1);
     require(IsWindowVisible(history) && !IsWindowVisible(scene) &&
             caption(history).find(L"Tangerine Stream " TS_VERSION_STRING)==0,"Missing version history");
