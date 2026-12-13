@@ -5,6 +5,7 @@ set "ts_config=Release"
 set "ts_arch=x86"
 set "ts_target=wacup_plugins"
 set "ts_screenshots=OFF"
+set "ts_plush_test=OFF"
 set "ts_no_pause="
 set "ts_pushed="
 set "ts_exit=1"
@@ -28,6 +29,9 @@ if /i "%~1"=="msys2" (
 ) else if /i "%~1"=="--screenshot-host" (
     set "ts_screenshots=ON"
     set "ts_target=screenshot-host"
+) else if /i "%~1"=="--plush-test" (
+    set "ts_plush_test=ON"
+    set "ts_target=check-plush"
 ) else if /i "%~1"=="--wasabi" (
     set "ts_target=tangerinestream_wac"
 ) else if /i "%~1"=="--release-payload" (
@@ -37,7 +41,7 @@ if /i "%~1"=="msys2" (
 ) else if /i "%~1"=="--no-pause" (
     set "ts_no_pause=1"
 ) else (
-    echo Usage: %~nx0 [msys2^|vs] [x86^|x64] [--debug] [--install^|--wasabi^|--winamp3^|--release-payload] [--screenshots^|--screenshot-host] [--no-pause]
+    echo Usage: %~nx0 [msys2^|vs] [x86^|x64] [--debug] [--install^|--wasabi^|--winamp3^|--release-payload^|--plush-test] [--screenshots^|--screenshot-host] [--no-pause]
     goto finish
 )
 shift
@@ -95,7 +99,7 @@ if defined TANGERINE_BUILD_ROOT set "ts_build=%TANGERINE_BUILD_ROOT%\%ts_build%"
 cmake.exe -S . -B "%ts_build%" -G Ninja -DCMAKE_BUILD_TYPE=%ts_config% ^
     "-DCMAKE_C_COMPILER=%ts_mingw_cmake%/gcc.exe" ^
     "-DCMAKE_CXX_COMPILER=%ts_mingw_cmake%/g++.exe" "-DCMAKE_RC_COMPILER=%ts_mingw_cmake%/windres.exe" ^
-    "-DCMAKE_MAKE_PROGRAM=%ts_ninja_cmake%" -DTANGERINE_SCREENSHOTS=%ts_screenshots%
+    "-DCMAKE_MAKE_PROGRAM=%ts_ninja_cmake%" -DTANGERINE_SCREENSHOTS=%ts_screenshots% -DTANGERINE_PLUSH_TEST=%ts_plush_test%
 goto build
 
 :setup_vs
@@ -131,7 +135,7 @@ if "%ts_screenshots%"=="ON" set "ts_build=build-screenshots-vs-v143"
 set "ts_parallel="
 if "%ts_config%"=="Debug" set "ts_build=%ts_build%-debug"
 if defined TANGERINE_BUILD_ROOT set "ts_build=%TANGERINE_BUILD_ROOT%\%ts_build%"
-cmake.exe -S . -B "%ts_build%" -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=%ts_config% -DTANGERINE_SCREENSHOTS=%ts_screenshots%
+cmake.exe -S . -B "%ts_build%" -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=%ts_config% -DTANGERINE_SCREENSHOTS=%ts_screenshots% -DTANGERINE_PLUSH_TEST=%ts_plush_test%
 goto build
 
 :missing_cmake

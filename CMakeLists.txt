@@ -183,3 +183,11 @@ endif()
 if(TANGERINE_SCREENSHOTS)
     add_subdirectory(tools/screenshots)
 endif()
+
+option(TANGERINE_PLUSH_TEST "Build and exercise the Plush software renderer" OFF)
+if(TANGERINE_PLUSH_TEST)
+    # COOLTRAINER's modified Plush fork. Keep its standalone install rules
+    # out of the plug-in installation.
+    add_subdirectory(tools/plush EXCLUDE_FROM_ALL)
+    add_subdirectory(src/media/credits)
+endif()
