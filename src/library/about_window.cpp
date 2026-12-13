@@ -6,6 +6,7 @@
 #include "tangerine_product.h"
 
 #include <wincodec.h>
+#include <shellapi.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <atomic>
@@ -19,6 +20,7 @@ using namespace credits;
 using Microsoft::WRL::ComPtr;
 enum class Page { about, credits, history };
 constexpr const wchar_t* pages[] = {L"About", L"Credits", L"Version history"};
+constexpr wchar_t website[] = L"https://cooltrainer.org";
 
 std::string_view resource(HINSTANCE module, int id) {
     auto info = FindResourceW(module, MAKEINTRESOURCEW(id), RT_RCDATA);
@@ -314,7 +316,16 @@ void AboutWindow::layout() {
     int cx = std::min(w, MulDiv(available,width,height)), cy = MulDiv(cx,height,width);
     int y = top + (available-cy)/2;
     MoveWindow(GetDlgItem(form, IDC_ABOUT_SCENE), (w-cx)/2, y, cx, cy, TRUE);
-    MoveWindow(GetDlgItem(form, IDC_ABOUT_VERSION), 0, y+cy+gap, w, footer, TRUE);
+    MoveWindow(GetDlgItem(form, IDC_ABOUT_VERSION), 0, y+cy+gap, w, footer/2, TRUE);
+    auto link = GetDlgItem(form, IDC_ABOUT_WEBSITE);
+    auto dc = GetDC(link);
+    auto font = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(link, WM_GETFONT, 0, 0)));
+    SIZE label{};
+    GetTextExtentPoint32W(dc, website, ARRAYSIZE(website)-1, &label);
+    SelectObject(dc, font);
+    ReleaseDC(link, dc);
+    int linkWidth = std::min(w, int(label.cx)+px(6));
+    MoveWindow(link, (w-linkWidth)/2, y+cy+gap+footer/2, linkWidth, footer-footer/2, TRUE);
 }
 
 void AboutWindow::selectPage() {
@@ -330,6 +341,7 @@ void AboutWindow::selectPage() {
     layout();
     ShowWindow(scene, page == Page::history ? SW_HIDE : SW_SHOW);
     ShowWindow(GetDlgItem(form, IDC_ABOUT_VERSION), page == Page::about ? SW_SHOW : SW_HIDE);
+    ShowWindow(GetDlgItem(form, IDC_ABOUT_WEBSITE), page == Page::about ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(form, IDC_ABOUT_HISTORY), page == Page::history ? SW_SHOW : SW_HIDE);
     InvalidateRect(tabs, nullptr, FALSE);
 }
@@ -343,6 +355,23 @@ INT_PTR CALLBACK AboutWindow::dialog(HWND form, UINT msg, WPARAM w, LPARAM l) {
             SetWindowLongPtrW(form, DWLP_USER, l);
             self->library_->skin(form, SKINNEDWND_TYPE_DIALOG, 0);
             self->library_->skin(GetDlgItem(form, IDC_ABOUT_VERSION), SKINNEDWND_TYPE_STATIC, 0);
+            // Hosts without version 6 common controls keep the resource button.
+            auto button = GetDlgItem(form, IDC_ABOUT_WEBSITE);
+            INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_LINK_CLASS};
+            InitCommonControlsEx(&controls);
+            std::wstring markup = std::wstring(L"<a href=\"") + website + L"\">" + website + L"</a>";
+            auto link = CreateWindowExW(0, WC_LINK, markup.c_str(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 0, 0, 0, form,
+                reinterpret_cast<HMENU>(IDC_ABOUT_WEBSITE), self->module_, nullptr);
+            if (link) {
+                SendMessageW(link, WM_SETFONT, SendMessageW(button, WM_GETFONT, 0, 0), FALSE);
+                SetWindowPos(link, button, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                LITEM item{};
+                item.mask = LIF_ITEMINDEX | LIF_STATE;
+                item.state = item.stateMask = LIS_DEFAULTCOLORS;
+                SendMessageW(link, LM_SETITEM, 0, reinterpret_cast<LPARAM>(&item));
+                DestroyWindow(button);
+            } else self->library_->skin(button, SKINNEDWND_TYPE_BUTTON, 0);
             auto pane = GetDlgItem(form, IDC_ABOUT_HISTORY);
             if (!self->history_.attach(pane, history(self->module_).c_str(),
                                        RegisterWindowMessageW(L"WINAMP_WM_DIRECT_MOUSE_WHEEL")))
@@ -356,13 +385,12 @@ INT_PTR CALLBACK AboutWindow::dialog(HWND form, UINT msg, WPARAM w, LPARAM l) {
                 tab.pszText = const_cast<wchar_t*>(name);
                 TabCtrl_InsertItem(tabs, TabCtrl_GetItemCount(tabs), &tab);
             }
-            SetDlgItemTextW(form, IDC_ABOUT_VERSION, TS_PRODUCT_NAME_W L" " TS_VERSION_STRING
 #ifdef _WIN64
-                L" (x64)"
+            constexpr auto version = TS_PRODUCT_NAME_W L" " TS_VERSION_STRING L" (x64)";
 #else
-                L" (x86)"
+            constexpr auto version = TS_PRODUCT_NAME_W L" " TS_VERSION_STRING L" (x86)";
 #endif
-                L"\r\nCopyright \u00a9 2026 COOLTRAINER");
+            SetDlgItemTextW(form, IDC_ABOUT_VERSION, version);
             return TRUE;
         }
         if (!self) return FALSE;
@@ -379,6 +407,12 @@ INT_PTR CALLBACK AboutWindow::dialog(HWND form, UINT msg, WPARAM w, LPARAM l) {
         }
         if (!self->animation_) return FALSE;
         auto& animation = *self->animation_;
+        if ((msg == WM_COMMAND && LOWORD(w) == IDC_ABOUT_WEBSITE && HIWORD(w) == BN_CLICKED) ||
+            (msg == WM_NOTIFY && w == IDC_ABOUT_WEBSITE &&
+             (reinterpret_cast<NMHDR*>(l)->code == NM_CLICK || reinterpret_cast<NMHDR*>(l)->code == NM_RETURN))) {
+            ShellExecuteW(form, L"open", website, nullptr, nullptr, SW_SHOWNORMAL);
+            return TRUE;
+        }
         if (msg == WM_MOUSEWHEEL && animation.page == Page::history) {
             SendDlgItemMessageW(form, IDC_ABOUT_HISTORY, msg, w, l);
             return TRUE;
