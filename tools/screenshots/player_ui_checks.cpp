@@ -467,10 +467,10 @@ void checkAbout(HWND player) {
     auto amber=[](int r,int g,int b){return r>120 && r>g+40 && b<50;};
     auto blue=[](int r,int g,int b){return b>130 && b>r+105 && g>r+50;};
     auto violet=[](int r,int g,int b){return b>130 && r>g+40 && b>g+85;};
-    waitForColor(amber,"Missing amber backlight on the About logo");
+    waitForColor(violet,"Missing initial violet beams on the About logo");
+    SendMessageW(scene,BM_CLICK,0,0); waitForColor(amber,"Missing amber backlight");
     SendMessageW(scene,BM_CLICK,0,0); waitForColor(blue,"Missing blue sweep");
-    SendMessageW(scene,BM_CLICK,0,0); waitForColor(violet,"Missing violet beams");
-    SendMessageW(scene,BM_CLICK,0,0); waitForColor(amber,"The third click did not restore the amber backlight");
+    SendMessageW(scene,BM_CLICK,0,0); waitForColor(violet,"The third click did not restore the violet beams");
     SendMessageW(tabs,WM_KEYDOWN,VK_RIGHT,1);
     require(TabCtrl_GetCurSel(tabs)==1 && IsWindowVisible(scene) && !IsWindowVisible(version),
             "Could not switch to Credits");

@@ -216,7 +216,7 @@ struct AboutWindow::Animation {
     FlightMeter meter;
     Music music;
     std::atomic<Page> page{Page::about};
-    std::atomic<Effect> effect{Effect::flare};
+    std::atomic<Effect> effect{Effect::twin};
     std::atomic<bool> showCredits{true};
     std::atomic<bool> cockpit{true};
     std::atomic<int> rate{60};
