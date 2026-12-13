@@ -981,7 +981,9 @@ function Set-DemoQueue([int]$trackCount,[switch]$queueOnly,[switch]$replace) {
         Command $view 1051
         for ($i=0;$i -lt $trackCount;++$i) {
             $song=$pose.queue[$i]
-            $ui.SetText($ui.Item($view,1003),$song.title)
+            # Different mixes can share a title. Find the intended album before selecting the song.
+            $query=if ($song.album) {$song.album} else {$song.title}
+            $ui.SetText($ui.Item($view,1003),$query)
             Command $view 1004
             try {[void](Wait-For {$ui.SelectListItem($ui.Item($view,1006),$song.title)} ('queue track '+$song.title))}
             catch {throw "$($_.Exception.Message) Search field [$($ui.ControlText($ui.Item($view,1003)))], status [$($ui.ControlText($ui.Item($view,1013)))]."}
