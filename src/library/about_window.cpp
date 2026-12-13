@@ -58,6 +58,85 @@ std::wstring history(HINSTANCE module) {
     return wide(lines);
 }
 
+// The multiline EDIT repaints its own Windows scrollbar when the text
+// scrolls. Give Wasabi the scrollable window and keep the borderless edit
+// inside it for wrapping, selection, copying and keyboard navigation.
+void syncHistory(HWND pane, HWND text, UINT pageLines = 0) {
+    SCROLLINFO info{};
+    info.cbSize = sizeof(info);
+    info.fMask = SIF_POS;
+    info.nPos = int(SendMessageW(text, EM_GETFIRSTVISIBLELINE, 0, 0));
+    if (pageLines) {
+        info.fMask |= SIF_PAGE | SIF_RANGE;
+        info.nPage = pageLines;
+        info.nMax = int(SendMessageW(text, EM_GETLINECOUNT, 0, 0))-1;
+    }
+    bool skinned = MLSkinnedWnd_GetType(pane) == SKINNEDWND_TYPE_SCROLLWND;
+    SetScrollInfo(pane, SB_VERT, &info, !skinned);
+    if (skinned) MLSkinnedScrollWnd_UpdateBars(pane, TRUE);
+}
+
+void layoutHistory(HWND pane, HWND text) {
+    RECT area{};
+    GetClientRect(pane, &area);
+    if (!area.right || !area.bottom) return;
+    MoveWindow(text, 0, 0, area.right, area.bottom, FALSE);
+    HDC dc = GetDC(text);
+    auto font = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(text, WM_GETFONT, 0, 0)));
+    TEXTMETRICW metrics{};
+    GetTextMetricsW(dc, &metrics);
+    SelectObject(dc, font);
+    ReleaseDC(text, dc);
+    int inset = MulDiv(4, windowDpi(text), 96);
+    int line = std::max(1L, metrics.tmHeight);
+    int lines = std::max(1, (int(area.bottom)-2*inset)/line);
+    RECT format{inset, inset, std::max<LONG>(inset+1, area.right-inset), inset+lines*line};
+    SendMessageW(text, EM_SETRECT, 0, reinterpret_cast<LPARAM>(&format));
+    syncHistory(pane, text, lines);
+}
+
+LRESULT CALLBACK historyProc(HWND pane, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
+    auto text = reinterpret_cast<HWND>(data);
+    switch (msg) {
+    case WM_GETTEXT: case WM_GETTEXTLENGTH:
+        return SendMessageW(text, msg, w, l);
+    case WM_CTLCOLORSTATIC:
+        return SendMessageW(GetParent(pane), msg, w, l);
+    case WM_ML_IPC:
+        if (l != ML_IPC_SKINNEDWND_SKINUPDATED) break;
+        [[fallthrough]];
+    case WM_SIZE:
+        layoutHistory(pane, text);
+        break;
+    case WM_COMMAND:
+        if (HIWORD(w) == EN_VSCROLL) syncHistory(pane, text);
+        break;
+    case WM_VSCROLL:
+        if (LOWORD(w) == SB_THUMBTRACK || LOWORD(w) == SB_THUMBPOSITION) {
+            auto first = SendMessageW(text, EM_GETFIRSTVISIBLELINE, 0, 0);
+            SendMessageW(text, EM_LINESCROLL, 0, HIWORD(w)-first);
+        } else {
+            SendMessageW(text, msg, w, l);
+        }
+        syncHistory(pane, text);
+        return 0;
+    }
+    return DefSubclassProc(pane, msg, w, l);
+}
+
+void initHistory(HWND pane, const HostLibrary& library, HINSTANCE module) {
+    library.skin(pane, SKINNEDWND_TYPE_SCROLLWND, 0);
+    auto text = CreateWindowExW(0, WC_EDITW, history(module).c_str(),
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
+        0, 0, 0, 0, pane, nullptr, module, nullptr);
+    if (!text || !SetWindowSubclass(pane, historyProc, 1, reinterpret_cast<DWORD_PTR>(text)))
+        throw Error("Could not open Version history.");
+    SendMessageW(text, WM_SETFONT, SendMessageW(pane, WM_GETFONT, 0, 0), FALSE);
+    library.skin(text, SKINNEDWND_TYPE_EDIT, 0);
+    MLSkinnedScrollWnd_ShowHorzBar(pane, FALSE);
+    layoutHistory(pane, text);
+}
+
 int refreshRate(HWND scene) {
     MONITORINFOEXW monitor{};
     monitor.cbSize = sizeof(monitor);
@@ -303,22 +382,7 @@ void AboutWindow::layout() {
     int tabWidth = std::min(px(111), (w-px(8))/3);
     TabCtrl_SetItemSize(tabs, std::max(1, tabWidth), tabHeight);
     MoveWindow(tabs, 0, 0, w, top, TRUE);
-    auto log = GetDlgItem(form, IDC_ABOUT_HISTORY);
-    MoveWindow(log, 0, top, w, h, TRUE);
-    // Fit whole lines inside the edit without shortening its scrollbar.
-    HDC dc = GetDC(log);
-    auto font = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(log, WM_GETFONT, 0, 0)));
-    TEXTMETRICW metrics{};
-    GetTextMetricsW(dc, &metrics);
-    SelectObject(dc, font);
-    ReleaseDC(log, dc);
-    RECT text{};
-    SendMessageW(log, EM_SETRECTNP, 0, 0);
-    SendMessageW(log, EM_GETRECT, 0, reinterpret_cast<LPARAM>(&text));
-    if (metrics.tmHeight > 0 && text.bottom-text.top >= metrics.tmHeight) {
-        text.bottom -= (text.bottom-text.top)%metrics.tmHeight;
-        SendMessageW(log, EM_SETRECT, 0, reinterpret_cast<LPARAM>(&text));
-    }
+    MoveWindow(GetDlgItem(form, IDC_ABOUT_HISTORY), 0, top, w, h, TRUE);
     bool main = TabCtrl_GetCurSel(tabs) == 0;
     int footer = main ? px(36) : 0, gap = main ? px(8) : 0;
     int available = std::max(1, h-footer-gap);
@@ -352,7 +416,7 @@ INT_PTR CALLBACK AboutWindow::dialog(HWND form, UINT msg, WPARAM w, LPARAM l) {
             SetWindowLongPtrW(form, DWLP_USER, l);
             self->library_->skin(form, SKINNEDWND_TYPE_DIALOG, 0);
             self->library_->skin(GetDlgItem(form, IDC_ABOUT_VERSION), SKINNEDWND_TYPE_STATIC, 0);
-            self->library_->skin(GetDlgItem(form, IDC_ABOUT_HISTORY), SKINNEDWND_TYPE_SCROLLWND, 0);
+            initHistory(GetDlgItem(form, IDC_ABOUT_HISTORY), *self->library_, self->module_);
             auto tabs = GetDlgItem(form, IDC_ABOUT_TABS);
             SetWindowSubclass(tabs, tabProc, 1, 0);
             for (auto name : pages) {
@@ -368,7 +432,6 @@ INT_PTR CALLBACK AboutWindow::dialog(HWND form, UINT msg, WPARAM w, LPARAM l) {
                 L" (x86)"
 #endif
                 L"\r\nCopyright \u00a9 2026 COOLTRAINER");
-            SetDlgItemTextW(form, IDC_ABOUT_HISTORY, history(self->module_).c_str());
             return TRUE;
         }
         if (!self) return FALSE;
