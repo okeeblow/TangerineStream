@@ -165,6 +165,7 @@ add_wacup_plugin(ml_tangerinestream
     src/playback/playback.cpp src/media/artwork.cpp
     src/host/jump_to_file.cpp src/host/host_metadata.cpp ${host_player_sources} src/host/host_library.cpp src/host/navigation_tree.cpp
     src/host/compat/winamp-2.9x/library.cpp src/host/compat/winamp-2.9x/skin.cpp src/resources/plugin.rc)
+target_compile_definitions(ml_tangerinestream PRIVATE "$<$<CONFIG:Debug>:TANGERINE_DEBUG_TIMING>")
 # The 5.666 package omits the Wasabi service headers.
 foreach(target IN ITEMS in_tangerinestream ml_tangerinestream)
     target_include_directories(${target} SYSTEM PRIVATE

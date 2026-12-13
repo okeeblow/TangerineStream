@@ -213,7 +213,9 @@ struct SearchResult {
     CustomTagFields customTags;
     bool serverHasDiscNumbers = false;
     std::string error;
+#ifdef TANGERINE_DEBUG_TIMING
     double seconds = 0;
+#endif
 };
 using ReadList = std::function<SearchResult(const Cancelled&)>;
 struct Search {
@@ -707,7 +709,9 @@ void App::browse() {
             search = std::move(*request);
             request.reset();
         }
+#ifdef TANGERINE_DEBUG_TIMING
         const auto started = Clock::now();
+#endif
         SearchResult rows;
         try {
             rows = search.read([&] {
@@ -716,7 +720,9 @@ void App::browse() {
             });
         } catch (const std::exception& e) { rows.error = e.what(); }
         rows.view = search.view;
+#ifdef TANGERINE_DEBUG_TIMING
         rows.seconds = std::chrono::duration<double>(Clock::now() - started).count();
+#endif
         std::scoped_lock lock(searchMutex);
         if (!stopping && serial == search.serial) {
             result = std::move(rows);
@@ -1879,7 +1885,9 @@ private:
     HIMAGELIST touchRowHeight = nullptr;
     int touchRowPixels = 0;
     void sizeReportRows();
+#ifdef TANGERINE_DEBUG_TIMING
     double browseSeconds = 0;
+#endif
     std::wstring selectionSummary;
     std::string message;
     std::vector<LRESULT> legacySkins;
@@ -2108,7 +2116,9 @@ void View::resetContent() {
     fillingFilters = false;
     loading = false;
     sources.clear();
+#ifdef TANGERINE_DEBUG_TIMING
     browseSeconds = 0;
+#endif
     selectionSummary.clear();
     message.clear();
     clearList();
@@ -2263,7 +2273,9 @@ void View::fillTiles() {
 void View::receive(SearchResult search) {
     loading = false;
     if (!search.error.empty()) { message = std::move(search.error); updateStatus(); return; }
+#ifdef TANGERINE_DEBUG_TIMING
     browseSeconds = search.seconds;
+#endif
     serverHasDiscNumbers = search.serverHasDiscNumbers;
     for (auto& source : sources) source.revision = search.revisions.at(source.server);
     app->submitDetails(hwnd, {});
@@ -3079,7 +3091,9 @@ void View::back() {
 
 void View::updateSelection() {
     selectionPending = false;
+#ifdef TANGERINE_DEBUG_TIMING
     const auto started = Clock::now();
+#endif
     if (hasPreview()) updatePreview();
     const bool preview = hasPreview() && previewFocus;
     HWND active = preview ? GetDlgItem(hwnd, IDC_RESULTS) : list;
@@ -3121,12 +3135,14 @@ void View::updateSelection() {
             selectionSummary = wide(title) + L" selected";
         }
     }
+#ifdef TANGERINE_DEBUG_TIMING
     const auto elapsed = selectedRows ? std::chrono::duration<double>(Clock::now() - started).count() : browseSeconds;
     if (!touch && count && elapsed > 0) {
         wchar_t timing[64]{};
         std::swprintf(timing, std::size(timing), L" in %.4f sec.", elapsed);
         selectionSummary += timing;
     }
+#endif
     updateStatus();
     updateButtons();
 }
