@@ -38,9 +38,11 @@ double ExhaustAudio::thrust() const {
     return std::min(1., .60 * lowEnvelope + 1.20 * std::max(0., lowEnvelope - lowAverage));
 }
 
-void Exhaust::setColors(void (*color)(int, int, int, int)) {
-    for (int i = 0; i < 11; ++i)
-        color(i < 6 ? 242 + i : 251 + i - 6, rgb[i][0], rgb[i][1], rgb[i][2]);
+void Exhaust::setColors(std::uint8_t* palette) {
+    for (int i = 0; i < 11; ++i) {
+        int index = i < 6 ? 242 + i : 251 + i - 6;
+        std::copy_n(rgb[i], 3, palette + index*3);
+    }
 }
 
 bool Exhaust::prepare(const std::uint8_t* palette) {

@@ -308,9 +308,14 @@ void quit() {
     shuttingDown = false;
 }
 
-void about(HWND w) {
+void configure(HWND w) {
     MessageBoxW(w, TS_PRODUCT_NAME_W L" input by COOLTRAINER. Configure servers in the "
                 TS_PRODUCT_NAME_W L" Media Library view.", TS_PRODUCT_NAME_W, MB_OK);
+}
+
+void about(HWND w) {
+    const UINT message = tangerine::aboutMessage();
+    if (!message || !SendMessageW(input.hMainWindow, message, 0, 0)) configure(w);
 }
 
 void registerDescription() noexcept {
@@ -361,7 +366,8 @@ extern "C" __declspec(dllexport) HostInputModule* winampGetInModule2() {
         input.UnPause = [] { setPaused(false); };
 #endif
         input.UsesOutputPlug = IN_MODULE_FLAG_USES_OUTPUT_PLUGIN;
-        input.Config = input.About = about;
+        input.Config = configure;
+        input.About = about;
         input.Quit = quit;
         input.GetFileInfo = getFileInfo;
         input.InfoBox = [](const wchar_t*, HWND) { return 1; }; // File info unchanged

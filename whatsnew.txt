@@ -1,3 +1,8 @@
+Tangerine Stream 0.90 (December 13th, 2026):
+* added About Tangerine Stream to the View options menu
+* Version history in the About box
+* new AVS preset: Yellow Black And Rectangular
+
 Tangerine Stream 0.89 (December 13th, 2026):
 * fixed Server Administration windows shrinking when dragged
 

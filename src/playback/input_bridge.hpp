@@ -5,6 +5,11 @@
 // The input DLL borrows the library's open profile. All buffers and the cache
 // file handle are owned by the caller. No C++ objects cross the DLL boundary.
 namespace tangerine {
+inline UINT aboutMessage() {
+    static const UINT message = RegisterWindowMessageW(L"ml_tangerinestream.About");
+    return message;
+}
+
 enum class InputRequest { recognize, metadata, begin, fetch, ended };
 struct PlaybackProgress {
     void* context = nullptr;

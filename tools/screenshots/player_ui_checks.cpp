@@ -3,6 +3,8 @@
 #include "resources/resources.h"
 #include "storage/store.hpp"
 #include "ui/dpi.hpp"
+#include "playback/input_bridge.hpp"
+#include "tangerine_product.h"
 #include <fstream>
 #include <sstream>
 #include <thread>
@@ -18,6 +20,7 @@ bool editorChecksMatched = false;
 UINT_PTR nextNavigationId=40, albumsNavigationId=0, tracksNavigationId=0;
 int nativeQueries=0;
 bool jumpRequested=false;
+HWND toolFrame=nullptr;
 std::vector<std::wstring> droppedTitles;
 
 void require(bool ok,const char* why) {if (!ok) throw Error(why);}
@@ -66,6 +69,12 @@ LRESULT CALLBACK hostProc(HWND window,UINT msg,WPARAM w,LPARAM l) {
         return 0;
     }
     if (msg==WM_WA_IPC) {
+        if (l==IPC_GET_EMBEDIF && w) {
+            auto& bounds=reinterpret_cast<embedWindowState*>(w)->r;
+            toolFrame=CreateWindowExW(0,L"Static",L"",WS_POPUP,0,0,bounds.right-bounds.left,
+                                      bounds.bottom-bounds.top,window,nullptr,GetModuleHandleW(nullptr),nullptr);
+            return reinterpret_cast<LRESULT>(toolFrame);
+        }
         if (l==1335) return reinterpret_cast<LRESULT>(profile.c_str());
         if (l==IPC_GETVERSION) return 0x5666;
         return 0;
@@ -399,6 +408,86 @@ void CALLBACK pinSessionWriter(HWND view, UINT, UINT_PTR timer, DWORD) {
     SendMessageW(frame,WM_COMMAND,IDOK,0);
 }
 
+void checkAbout(HWND player) {
+    require(IsWindow(toolFrame) && caption(toolFrame)==L"About Tangerine Stream","Missing About window");
+    verifyDesktop(GetWindowThreadProcessId(toolFrame,nullptr));
+    auto form=GetWindow(toolFrame,GW_CHILD);
+    RECT rect{};
+    GetClientRect(toolFrame,&rect);
+    MoveWindow(form,0,0,rect.right,rect.bottom,TRUE);
+    auto tabs=GetDlgItem(form,IDC_ABOUT_TABS), scene=GetDlgItem(form,IDC_ABOUT_SCENE);
+    auto version=GetDlgItem(form,IDC_ABOUT_VERSION), history=GetDlgItem(form,IDC_ABOUT_HISTORY);
+    require(TabCtrl_GetItemCount(tabs)==3 && TabCtrl_GetCurSel(tabs)==0 &&
+            IsWindowVisible(scene) && !IsWindowVisible(history) &&
+            caption(version).find(L"Tangerine Stream " TS_VERSION_STRING)==0,"Incorrect initial About page");
+
+    auto checkScene=[&](auto inspect) {
+        RECT area{};
+        GetClientRect(scene,&area);
+        auto dc=CreateCompatibleDC(nullptr);
+        BITMAPINFO info{};
+        info.bmiHeader={sizeof(BITMAPINFOHEADER),area.right,-area.bottom,1,32,BI_RGB,0,0,0,0,0};
+        void* data=nullptr;
+        auto bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&data,nullptr,0);
+        auto previous=SelectObject(dc,bitmap);
+        bool matches=false;
+        if (data) {
+            SendMessageW(scene,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(dc),PRF_CLIENT);
+            GdiFlush();
+            matches=inspect(static_cast<const RGBQUAD*>(data),area.right,area.bottom);
+        }
+        SelectObject(dc,previous); DeleteObject(bitmap); DeleteDC(dc);
+        require(data!=nullptr,"Could not capture the About scene");
+        return matches;
+    };
+    auto waitForColor=[&](auto matches,const char* failure) {
+        auto lit=[&](const RGBQUAD* pixels,int width,int height) {
+            int count=0;
+            for (int y=height/7;y<height/2;y+=5)
+                for (int x=width/8;x<width*7/8;x+=5) {
+                    auto p=pixels[y*width+x];
+                    if (matches(p.rgbRed,p.rgbGreen,p.rgbBlue)) ++count;
+                }
+            return count>10;
+        };
+        pumpUntil(failure,[&]{return checkScene(lit);});
+    };
+    auto amber=[](int r,int g,int b){return r>120 && r>g+40 && b<50;};
+    auto blue=[](int r,int g,int b){return b>130 && b>r+105 && g>r+50;};
+    auto violet=[](int r,int g,int b){return b>130 && r>g+40 && b>g+85;};
+    waitForColor(amber,"Missing amber backlight on the About logo");
+    SendMessageW(scene,BM_CLICK,0,0); waitForColor(blue,"Missing blue sweep");
+    SendMessageW(scene,BM_CLICK,0,0); waitForColor(violet,"Missing violet beams");
+    SendMessageW(scene,BM_CLICK,0,0); waitForColor(amber,"The third click did not restore the amber backlight");
+    SendMessageW(tabs,WM_KEYDOWN,VK_RIGHT,1);
+    require(TabCtrl_GetCurSel(tabs)==1 && IsWindowVisible(scene) && !IsWindowVisible(version),
+            "Could not switch to Credits");
+    auto creditVisible=[](const RGBQUAD* pixels,int width,int height) {
+        int letters=0;
+        for (int y=height*9/10;y<height*19/20;++y)
+            for (int x=width/40;x<width/4;++x) {
+                auto p=pixels[y*width+x];
+                if (p.rgbRed>110 && p.rgbGreen>110 && p.rgbBlue>110) ++letters;
+            }
+        return letters>50;
+    };
+    pumpUntil("Missing credit over the flight scene",[&]{return checkScene(creditVisible);});
+    SendMessageW(scene,BM_CLICK,0,0);
+    pumpUntil("The credit stayed visible after a click",[&]{return !checkScene(creditVisible);});
+    SendMessageW(tabs,WM_KEYDOWN,VK_RIGHT,1);
+    require(IsWindowVisible(history) && !IsWindowVisible(scene) &&
+            caption(history).find(L"Tangerine Stream " TS_VERSION_STRING)==0,"Missing version history");
+    SendMessageW(form,WM_CLOSE,0,0);
+    require(!IsWindowVisible(toolFrame),"Closing About left its frame visible");
+    HWND original=toolFrame;
+    require(SendMessageW(player,aboutMessage(),0,0) && original==toolFrame && IsWindowVisible(toolFrame) &&
+            TabCtrl_GetCurSel(tabs)==0 && IsWindowVisible(scene),
+            "Input About did not reopen the same window");
+    DestroyWindow(toolFrame);
+    toolFrame=nullptr;
+    std::cout<<"PASS About: logo cycle, Credits, history, close, and reopen at "<<windowDpi(player)<<" DPI"<<std::endl;
+}
+
 void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     HWND view=reinterpret_cast<HWND>(plugin->MessageProc(ML_MSG_TREE_ONCREATEVIEW,albumsNavigationId,
                                                          reinterpret_cast<INT_PTR>(library),0));
@@ -430,6 +519,8 @@ void checkLayout(winampMediaLibraryPlugin* plugin, HWND library) {
     resize(1050,290);
     pumpUntil("The first Albums page did not arrive",[&] {return ListView_GetItemCount(albums)==3;});
     require(!IsWindowVisible(tracks),"The compact Albums view split the pane");
+    menu(L"&About Tangerine Stream...");
+    checkAbout(plugin->hwndWinampParent);
     auto dropAlbum=[&](HWND control,int row,const std::vector<std::wstring>& expected) {
         verifyDesktop(GetWindowThreadProcessId(control,nullptr));
         droppedTitles.clear();

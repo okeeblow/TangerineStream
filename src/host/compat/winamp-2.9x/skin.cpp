@@ -241,8 +241,13 @@ LRESULT CALLBACK dialogProc(HWND window, UINT msg, WPARAM w, LPARAM l, UINT_PTR 
         return DefSubclassProc(window, msg, w, l);
     }
     if (msg == WM_DRAWITEM && l && reinterpret_cast<DRAWITEMSTRUCT*>(l)->CtlType == ODT_BUTTON) {
-        skin.button(*reinterpret_cast<DRAWITEMSTRUCT*>(l));
-        return TRUE;
+        // Leave application-owned surfaces (such as the About animation) alone.
+        const auto& item = *reinterpret_cast<DRAWITEMSTRUCT*>(l);
+        for (const auto& control : skin.controls)
+            if (control.type == SKINNEDWND_TYPE_BUTTON && control.window == item.hwndItem) {
+                skin.button(item);
+                return TRUE;
+            }
     }
     if (msg == WM_DISPLAYCHANGE) {
         skin.loadButtons();
@@ -284,9 +289,10 @@ bool skinLegacyControl(HWND library, HWND player, HWND control, UINT type) {
     } else if (type == SKINNEDWND_TYPE_BUTTON) {
         const auto style = GetWindowLongPtrW(control, GWL_STYLE);
         const auto buttonType = style & BS_TYPEMASK;
-        if (buttonType == BS_PUSHBUTTON || buttonType == BS_DEFPUSHBUTTON)
+        if (buttonType == BS_PUSHBUTTON || buttonType == BS_DEFPUSHBUTTON) {
+            skin->controls.push_back({control, type, 0, true});
             SetWindowLongPtrW(control, GWL_STYLE, (style & ~BS_TYPEMASK) | BS_OWNERDRAW);
-        else if (skin->color && (buttonType == BS_AUTOCHECKBOX || buttonType == BS_CHECKBOX ||
+        } else if (skin->color && (buttonType == BS_AUTOCHECKBOX || buttonType == BS_CHECKBOX ||
                  buttonType == BS_AUTORADIOBUTTON || buttonType == BS_RADIOBUTTON))
             SetWindowSubclass(control, checkProc, skinSubclass, reinterpret_cast<DWORD_PTR>(skin));
     }

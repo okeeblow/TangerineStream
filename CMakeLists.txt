@@ -11,7 +11,7 @@ HunterGate(
     SHA1 6498c5d0dec25d7fffb2b0574ebaf265179b894d
     LOCAL
 )
-project(ml_tangerinestream VERSION 0.89 LANGUAGES C CXX RC)
+project(ml_tangerinestream VERSION 0.90 LANGUAGES C CXX RC)
 set(TANGERINE_PRODUCT_NAME "Tangerine Stream")
 # Use decimal fields in VERSIONINFO. Each extra six after .66 is one revision.
 string(SUBSTRING "${PROJECT_VERSION_MINOR}" 0 2 release_minor)
@@ -136,7 +136,8 @@ set_property(SOURCE src/resources/input.rc src/resources/plugin.rc APPEND PROPER
     "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/tangerine.ico"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/tangerine_product.h")
 file(GLOB_RECURSE navigation_icons CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/navigation/*.png")
-set_property(SOURCE src/resources/plugin.rc APPEND PROPERTY OBJECT_DEPENDS ${navigation_icons})
+set_property(SOURCE src/resources/plugin.rc APPEND PROPERTY OBJECT_DEPENDS ${navigation_icons}
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/about.png" "${CMAKE_CURRENT_SOURCE_DIR}/whatsnew.txt")
 set(host_player_sources src/host/host_player.cpp src/host/compat/winamp-2.9x/player.cpp)
 add_wacup_plugin(in_tangerinestream
     src/playback/input.cpp src/playback/progressive_input.cpp
@@ -150,6 +151,7 @@ target_compile_definitions(in_tangerinestream PRIVATE UNICODE_INPUT_PLUGIN)
 target_link_libraries(in_tangerinestream PRIVATE user32)
 
 add_wacup_plugin(ml_tangerinestream
+    src/library/about_window.cpp
     src/library/plugin.cpp src/library/backup_dialog.cpp src/library/smart_playlist_dialog.cpp src/library/library_view.cpp src/library/server_icons.cpp
     src/library/jukebox_dialog.cpp
     src/library/missing_tracks.cpp
@@ -172,8 +174,12 @@ foreach(target IN ITEMS in_tangerinestream ml_tangerinestream)
         "${CMAKE_CURRENT_SOURCE_DIR}/SDKs/Winamp-5.55/Wasabi"
         "${CMAKE_CURRENT_SOURCE_DIR}/SDKs/Winamp-5.55/Agave")
 endforeach()
+# Keep the standalone Plush install rules out of the plug-in installation.
+option(TANGERINE_PLUSH_TEST "Build and exercise the Plush software renderer" OFF)
+add_subdirectory(tools/plush EXCLUDE_FROM_ALL)
+add_subdirectory(src/media/credits)
 target_link_libraries(ml_tangerinestream PRIVATE
-    tangerine_catalog date::date comctl32 comdlg32 windowscodecs ole32 gdi32 uuid uxtheme)
+    tangerine_credits tangerine_catalog date::date comctl32 comdlg32 windowscodecs ole32 gdi32 uuid uxtheme)
 
 set(avs_preset "${CMAKE_CURRENT_SOURCE_DIR}/src/media/avs/Yellow Black And Rectangular.avs")
 if(plugin_destination)
@@ -192,12 +198,4 @@ endif()
 
 if(TANGERINE_SCREENSHOTS)
     add_subdirectory(tools/screenshots)
-endif()
-
-option(TANGERINE_PLUSH_TEST "Build and exercise the Plush software renderer" OFF)
-if(TANGERINE_PLUSH_TEST)
-    # COOLTRAINER's modified Plush fork. Keep its standalone install rules
-    # out of the plug-in installation.
-    add_subdirectory(tools/plush EXCLUDE_FROM_ALL)
-    add_subdirectory(src/media/credits)
 endif()

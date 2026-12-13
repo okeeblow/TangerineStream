@@ -37,7 +37,7 @@ public:
 
     // Call after setting the scene palette, including the eleven exhaust colors.
     bool prepare(const std::uint8_t* rgb);
-    static void setColors(void (*color)(int, int, int, int));
+    static void setColors(std::uint8_t* palette);
 
     template<class ToCamera>
     void draw(pl_Cam* camera, double seconds, double visibility, const ExhaustAudio& audio, ToCamera toCamera) {

@@ -10,7 +10,7 @@ namespace tangerine::credits {
 
 class Haze {
 public:
-    static constexpr int width = 480;
+    static constexpr int width = 720;
     static constexpr int height = 360;
     static constexpr int firstColor = 1;
     struct Color { std::uint8_t red, green, blue; };

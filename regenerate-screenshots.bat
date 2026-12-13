@@ -936,7 +936,18 @@ function Save-ServerPlaylists {
         [void]$ui.Send($main,0x400,0,101)
         Command $form 1010 # Enqueue the selected server playlist in its original order.
         [void](Wait-For {$ui.Send($main,0x400,0,124) -eq $songs.Count} 'complete Burnout Revenge queue')
+        # Leave room for the whole View options menu beneath the toolbar.
+        $lowerFrames=@($ui.Root($tree),(Get-Frame 'Playlist Editor'))
+        $original=@($lowerFrames | ForEach-Object {$ui.Rect($_)})
+        foreach ($h in $lowerFrames) {
+            $r=$ui.Rect($h)
+            $ui.Place($h,$r.X,$r.Y,$r.Width,($r.Height+36))
+        }
         Save-Shot 'classic-modern-playlists' -playIndex $cky -song $songs[$cky]
+        for ($i=0;$i -lt $lowerFrames.Count;++$i) {
+            $r=$original[$i]
+            $ui.Place($lowerFrames[$i],$r.X,$r.Y,$r.Width,$r.Height)
+        }
         Command $form 1008
         [void](Wait-For {$ui.ControlText($ui.Item($form,1013)).Contains($pose.playlist)} 'opened Burnout Revenge')
         Command $form 1051

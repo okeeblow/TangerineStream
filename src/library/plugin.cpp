@@ -8,6 +8,7 @@
 #include "catalog/browse_sort.hpp"
 #include "catalog/collection.hpp"
 #include "library/server_icons.hpp"
+#include "library/about_window.hpp"
 #include "library/report_columns.hpp"
 #include "library/filename_columns.hpp"
 #include "library/backup_dialog.hpp"
@@ -427,6 +428,7 @@ public:
     Playback playback;
     ArtworkLoader artwork;
     HostMetadataServices hostMetadata;
+    AboutWindow about;
     JukeboxController jukebox;
     OrdinaryPlaylistWindow playlistEditor;
     std::map<Id, MissingTracksWindow> missingWindows;
@@ -1014,6 +1016,11 @@ constexpr int coverSizeCommand = 1600;
 constexpr int coverSizes[] = {0, 100, 200, 300, 400, 600}; // 0 follows display DPI.
 
 LRESULT CALLBACK playerProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+    if (app && msg && msg == aboutMessage()) {
+        try { app->about.open(hwnd, plugin.hwndLibraryParent, plugin.hDllInstance, hostLibrary); }
+        catch (const std::exception& error) { showError(plugin.hwndLibraryParent, error); }
+        return TRUE;
+    }
     if (app && app->activeView && (msg == WM_DEVICECHANGE || msg == WM_SETTINGCHANGE))
         PostMessageW(app->activeView, inputDevicesChanged, 0, 0);
     if (app && msg && (msg == app->navigationChanged || msg == app->serverSoftwareChanged)) {
@@ -3669,6 +3676,8 @@ void View::popup(int button) {
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING | (app->store.offlineMode() ? MF_CHECKED : 0), IDC_OFFLINE, L"Work offline");
         if (!hostLibrary.nativeControls()) option(IDC_SERVER_SETTINGS, L"Server settings...");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, IDC_ABOUT, L"&About " TS_PRODUCT_NAME_W L"...");
     } else {
         AppendMenuW(menu, MF_STRING | (app->sourceServers.empty() ? MF_CHECKED : 0), allServersCommand, L"<All>");
         UINT choice = allServersCommand + 1;
@@ -3835,6 +3844,7 @@ void View::command(int id, int notification) {
         break;
     }
     case IDC_SORT_MENU: case IDC_VIEW_OPTIONS: case IDC_SOURCE_MENU: case IDC_CACHE_MENU: popup(id); break;
+    case IDC_ABOUT: app->about.open(plugin.hwndWinampParent, hwnd, plugin.hDllInstance, hostLibrary); break;
     case IDC_QUERY:
         if (notification == EN_CHANGE) SetTimer(hwnd, searchTimer, 300, nullptr);
         break;
@@ -5313,7 +5323,7 @@ int init() {
         closingInput = false;
         hostPlayer.attach(plugin.hwndWinampParent);
         hostLibrary.attach(plugin.hwndLibraryParent, plugin.hwndWinampParent, hostPlayer.unicode(), plugin.hDllInstance, onBranchClick);
-        INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES};
+        INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES | ICC_TAB_CLASSES};
         if (!InitCommonControlsEx(&controls)) throw Error("Windows could not initialize Media Library controls.");
         const auto settings = settingsDirectory(plugin.hwndWinampParent);
         if (settings.empty()) throw Error("The player did not provide its profile directory.");
