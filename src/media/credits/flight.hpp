@@ -27,7 +27,7 @@ private:
     void drawCockpit(Pixels& output, double visibility, double bank);
     Pixels console, canopy;
     double launch = 0, exterior = 0;
-    double clock = 0, instrumentClock = 0, drift = 0;
+    double clock = 0, instrumentClock = 0, creditSeconds = 0, drift = 0;
     std::array<double, 3> travel{};
     double bass = 0, treble = 0;
     double meters[2]{};

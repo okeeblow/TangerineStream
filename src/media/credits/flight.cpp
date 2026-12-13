@@ -3,6 +3,7 @@
 namespace tangerine::credits {
 namespace {
 constexpr float fieldOfView = 119;
+constexpr double creditInterval = 5;
 
 double smooth(double x) {
     x = std::clamp(x, 0., 1.);
@@ -154,6 +155,7 @@ void Flight::advance(double dt, Music music, bool cockpit) {
     double fly = smooth(launch);
     clock += dt*fly*(.77+.66*bass);
     instrumentClock += dt*(.77+.66*bass*fly);
+    creditSeconds += dt;
     drift += dt*fly*bass*1.8;
 }
 
@@ -272,13 +274,21 @@ void Flight::draw(Pixels& output, double elapsedSeconds, Music music, bool showC
     if (showCredits) {
         int center = exterior < .69 ? width/2 : 98;
         int top = exterior < .69 ? 15 : height-53;
+        double phase = std::fmod(creditSeconds, 2*creditInterval);
+        double into = std::fmod(phase, creditInterval);
+        double fade = smooth((creditInterval-into)/.222);
+        if (creditSeconds >= creditInterval) fade *= smooth(into/.222);
         auto credit = [&](const auto& text, int y, int ink) {
             int left = center - 4*(int(sizeof(text))-1); // Plush's 8-pixel font
             plTextPutStr(camera.get(), left+1, y+1, 0, 0, text);
-            plTextPutStr(camera.get(), left, y, 0, ink, text);
+            plTextPutStr(camera.get(), left, y, 0, 32+int((ink-32)*fade+.5), text);
         };
-        credit("Brought to you by", top, 42);
-        credit("COOLTRAINER Allison", top+18, 47);
+        if (phase < creditInterval) {
+            credit("Brought to you by", top, 42);
+            credit("COOLTRAINER Allison", top+18, 47);
+        } else {
+            credit("cooltrainer.org", top+9, 47);
+        }
     }
     std::uint32_t colors[256];
     for (int i = 0; i < 256; ++i) {

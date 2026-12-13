@@ -54,6 +54,19 @@ void checkDrift(const Pixels& before, const Pixels& after) {
     }
     require(stars > 20 && left > stars/2 && right < stars/10, "Expected gentle leftward drift.");
 }
+
+int captionLines(const Pixels& image, int left, int top) {
+    int lines = 0;
+    bool ink = false;
+    for (int y = top; y < top+34; ++y) {
+        auto row = image.begin()+y*Flight::width+left;
+        // Ignore stars and the occasional descender below a line of type.
+        bool letters = std::count_if(row,row+152,[](unsigned p){ return (p>>16)>140; })>20;
+        if (!ink && letters) ++lines;
+        ink = letters;
+    }
+    return lines;
+}
 }
 
 int main() {
@@ -63,6 +76,7 @@ int main() {
         for (int i = 0; i < frames; ++i) flight->draw(image, .1, input, true, cockpit);
     };
     flight->draw(image,0,{},true,true);
+    require(captionLines(image,284,15)==2, "Credits did not start with the two-line attribution.");
     require(meter(image,119)<0 && meter(image,601)<0, "The first frame must show both green cubes.");
     before = image;
     draw({false,1,1,1,1},10);
@@ -79,12 +93,16 @@ int main() {
     draw({},10);
     checkDrift(before,image);
     require(spinning(before,image,119) && spinning(before,image,601), "The cubes froze after pause.");
+    require(captionLines(image,284,15)==1, "The website did not replace the credit while paused.");
+    flight->draw(image,0,{},false,true);
+    require(!captionLines(image,284,15), "Hiding the credit left the website visible.");
     draw({},26,false);
     auto engine = [](unsigned p) { return (p>>16)>110 && ((p>>8)&255)<60 && (p&255)<40; };
     require(std::count_if(image.begin(),image.end(),engine)>100, "The camera could not leave the cockpit.");
     draw({true},19,false);
     before = image;
     draw({true},2,false);
+    require(captionLines(image,22,Flight::height-53)==2, "The two-line attribution did not return.");
     auto hull = [](unsigned p) { return (p>>16)>60 && ((p>>8)&255)>80 && (p&255)>70; };
     require(std::count_if(before.begin(),before.end(),hull)>500 &&
             !std::equal(before.begin()+Flight::width*110,before.begin()+Flight::width*260,
