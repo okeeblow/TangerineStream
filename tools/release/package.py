@@ -57,10 +57,10 @@ def nsis_compiler():
 
 
 def package(manifest):
-    version, file_version, picker, component, preset, *plugins = manifest.read_text(encoding="utf-8").splitlines()
-    preset = Path(preset)
-    if preset.suffix.lower() != ".avs" or not preset.name.isascii():
-        raise ValueError(f"Expected an AVS preset with an ASCII filename: {preset}")
+    version, file_version, picker, component, avs_plugin, *plugins = manifest.read_text(encoding="utf-8").splitlines()
+    avs_plugin = Path(avs_plugin)
+    if avs_plugin.suffix.lower() != ".ape" or not avs_plugin.name.isascii():
+        raise ValueError(f"Expected an AVS plug-in with an ASCII filename: {avs_plugin}")
     stem = "tangerine_stream_" + version.replace(".", "")
     compiler = nsis_compiler()
     with tempfile.TemporaryDirectory(prefix="release-", dir=manifest.parent) as temp:
@@ -78,7 +78,7 @@ def package(manifest):
                 if not dll.name.isascii():
                     raise ValueError(f"Classic ZIP filenames must be ASCII: {dll.name}")
                 out.write(dll, dll.name)
-            out.write(preset, "AVS/" + preset.name)
+            out.write(avs_plugin, "AVS/" + avs_plugin.name)
             out.writestr("README.txt", readme("zip").encode("utf-8-sig"))
         installer_readme = readme("installer")
         (stage / "README.txt").write_bytes(installer_readme.encode("utf-8-sig"))
@@ -87,7 +87,7 @@ def package(manifest):
         installer = stage / (stem + ".exe")
         subprocess.run([compiler, "/V2", "/WX", f"/DSTAGE={stage}", f"/DOUTPUT={installer}",
                         f"/DPICKER={Path(picker)}", f"/DCOMPONENT={Path(component)}", f"/DVERSION={version}",
-                        f"/DAVS_PRESET={preset}", f"/DVERSION_TUPLE={file_version}",
+                        f"/DAVS_PLUGIN={avs_plugin}", f"/DVERSION_TUPLE={file_version}",
                         ROOT / "tools/release/installer.nsi"], check=True)
         release = ROOT / "release"
         release.mkdir(exist_ok=True)

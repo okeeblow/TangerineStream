@@ -26,4 +26,4 @@ file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/payload_names.hpp"
 target_include_directories(player_picker PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
 string(REPLACE "," "." file_version "${TANGERINE_VERSION_TUPLE}")
 file(GENERATE OUTPUT "${PROJECT_BINARY_DIR}/release-payload-$<CONFIG>.txt"
-    CONTENT "${PROJECT_VERSION}\n${file_version}\n$<TARGET_FILE:player_picker>\n$<TARGET_FILE:tangerinestream_wac>\n${avs_preset}\n${plugin_paths}\n")
+    CONTENT "${PROJECT_VERSION}\n${file_version}\n$<TARGET_FILE:player_picker>\n$<TARGET_FILE:tangerinestream_wac>\n$<TARGET_FILE:tangerine_avs>\n${plugin_paths}\n")
