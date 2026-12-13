@@ -78,7 +78,7 @@ void paintTabs(HWND tabs, HDC dc) {
     auto font = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(tabs, WM_GETFONT, 0, 0)));
     SetBkMode(dc, TRANSPARENT);
     int selected = TabCtrl_GetCurSel(tabs);
-    int pad = MulDiv(4, windowDpi(tabs), 96);
+    const UINT dpi = windowDpi(tabs);
     const COLORREF ink = GetTextColor(dc);
     LOGBRUSH fill{};
     if (!brush || !GetObjectW(brush, sizeof(fill), &fill)) fill.lbColor = GetSysColor(COLOR_BTNFACE);
@@ -89,13 +89,14 @@ void paintTabs(HWND tabs, HDC dc) {
                                     mix(GetBValue(fill.lbColor), GetBValue(ink))));
     };
     auto line = shade(42), inactive = shade(11);
-    int thickness = std::max(1, pad/4);
+    int thickness = std::max(1, MulDiv(1, dpi, 96));
     RECT rule{0, area.bottom-thickness, area.right, area.bottom};
     FillRect(dc, &rule, line);
     for (int i = 0; i < TabCtrl_GetItemCount(tabs); ++i) {
         RECT tab{};
         TabCtrl_GetItemRect(tabs, i, &tab);
-        tab.top = i == selected ? 0 : pad;
+        if (i == 0) tab.left = area.left;
+        tab.top = area.top;
         tab.bottom = area.bottom;
         FillRect(dc, &tab, line);
         InflateRect(&tab, -thickness, -thickness);
@@ -103,7 +104,8 @@ void paintTabs(HWND tabs, HDC dc) {
         FillRect(dc, &tab, i == selected && brush ? brush : inactive);
         DrawTextW(dc, pages[i], -1, &tab, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         if (i == selected && GetFocus() == tabs && !(SendMessageW(tabs, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
-            InflateRect(&tab, -2, -2);
+            int inset = MulDiv(2, dpi, 96);
+            InflateRect(&tab, -inset, -inset);
             DrawFocusRect(dc, &tab);
         }
     }
@@ -290,33 +292,37 @@ void AboutWindow::layout() {
     RECT area{};
     GetClientRect(form, &area);
     auto px = [dpi=windowDpi(form)](int n) { return MulDiv(n, dpi, 96); };
-    int pad = px(8), w = std::max(1, int(area.right)-2*pad);
-    int tabHeight = px(28), top = tabHeight+pad, h = std::max(1, int(area.bottom)-top-pad);
+    // The player already frames the client. Use its full width for the strip
+    // and give the selected page everything below the tab rule.
+    int w = std::max(1, int(area.right));
+    int tabHeight = px(28), top = tabHeight+px(2), h = std::max(1, int(area.bottom)-top);
     int tabWidth = std::min(px(111), (w-px(8))/3);
     TabCtrl_SetItemSize(tabs, std::max(1, tabWidth), tabHeight);
-    MoveWindow(tabs, pad, 0, w, tabHeight+px(2), TRUE);
+    MoveWindow(tabs, 0, 0, w, top, TRUE);
     auto log = GetDlgItem(form, IDC_ABOUT_HISTORY);
-    // Size the edit to whole lines in the skin's font, including its border.
+    MoveWindow(log, 0, top, w, h, TRUE);
+    // Fit whole lines inside the edit without shortening its scrollbar.
     HDC dc = GetDC(log);
     auto font = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(log, WM_GETFONT, 0, 0)));
     TEXTMETRICW metrics{};
     GetTextMetricsW(dc, &metrics);
     SelectObject(dc, font);
     ReleaseDC(log, dc);
-    RECT client{}, outer{};
-    GetClientRect(log, &client);
-    GetWindowRect(log, &outer);
-    int border = outer.bottom-outer.top-client.bottom;
-    int spare = metrics.tmHeight && h > border ? (h-border)%metrics.tmHeight : 0;
-    MoveWindow(log, pad, top, w, h-spare, TRUE);
+    RECT text{};
+    SendMessageW(log, EM_SETRECTNP, 0, 0);
+    SendMessageW(log, EM_GETRECT, 0, reinterpret_cast<LPARAM>(&text));
+    if (metrics.tmHeight > 0 && text.bottom-text.top >= metrics.tmHeight) {
+        text.bottom -= (text.bottom-text.top)%metrics.tmHeight;
+        SendMessageW(log, EM_SETRECT, 0, reinterpret_cast<LPARAM>(&text));
+    }
     bool main = TabCtrl_GetCurSel(tabs) == 0;
-    int footer = main ? px(36) : 0;
-    int available = std::max(1, h-footer-(main ? pad : 0));
+    int footer = main ? px(36) : 0, gap = main ? px(8) : 0;
+    int available = std::max(1, h-footer-gap);
     int width = main ? Title::width : Flight::width, height = main ? Title::height : Flight::height;
     int cx = std::min(w, MulDiv(available,width,height)), cy = MulDiv(cx,height,width);
     int y = top + (available-cy)/2;
-    MoveWindow(GetDlgItem(form, IDC_ABOUT_SCENE), pad+(w-cx)/2, y, cx, cy, TRUE);
-    MoveWindow(GetDlgItem(form, IDC_ABOUT_VERSION), pad, y+cy+pad, w, footer, TRUE);
+    MoveWindow(GetDlgItem(form, IDC_ABOUT_SCENE), (w-cx)/2, y, cx, cy, TRUE);
+    MoveWindow(GetDlgItem(form, IDC_ABOUT_VERSION), 0, y+cy+gap, w, footer, TRUE);
 }
 
 void AboutWindow::selectPage() {
