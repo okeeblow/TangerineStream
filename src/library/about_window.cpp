@@ -175,6 +175,7 @@ struct AboutWindow::Animation {
 
     void run(HINSTANCE module) {
         Title title(artwork(module));
+        ExhaustAudio halo;
         std::unique_ptr<Flight> flight;
         Pixels back;
         // High-resolution timers are optional on older Windows versions.
@@ -196,16 +197,19 @@ struct AboutWindow::Animation {
             elapsed = previous == current ? elapsed + dt : 0;
             previous = current;
             last = start;
+            Music sample;
+            {
+                std::lock_guard lock(mutex);
+                sample = music;
+            }
             if (current == Page::about) {
                 flight.reset();
-                title.draw(back, effect, elapsed);
+                if (sample.playing) halo.advance(sample.bass, sample.treble, dt);
+                else halo = {};
+                title.draw(back, effect, elapsed, float(halo.thrust()), float(halo.rimHeat()));
             } else {
+                halo = {};
                 if (!flight) flight = std::make_unique<Flight>();
-                Music sample;
-                {
-                    std::lock_guard lock(mutex);
-                    sample = music;
-                }
                 flight->draw(back, dt, sample, showCredits, cockpit);
             }
             {
@@ -234,7 +238,7 @@ struct AboutWindow::Animation {
         RECT rect = item.rcItem;
         // Never send synchronous player messages from the rendering thread:
         // the UI thread joins it when the listener closes the window.
-        Music sample = page == Page::credits ? meter.sample() : Music{};
+        Music sample = page == Page::history ? Music{} : meter.sample();
         bool error;
         {
             std::lock_guard lock(mutex);
@@ -329,7 +333,7 @@ void AboutWindow::selectPage() {
     HWND form = window_.form, tabs = GetDlgItem(form, IDC_ABOUT_TABS);
     auto page = static_cast<Page>(TabCtrl_GetCurSel(tabs));
     animation_->page = page;
-    if (page != Page::credits) animation_->meter.stop();
+    if (page == Page::history) animation_->meter.stop();
     auto scene = GetDlgItem(form, IDC_ABOUT_SCENE);
     SetWindowTextW(scene, page == Page::about ? L"Next logo effect" : L"Show or hide credits");
     layout();

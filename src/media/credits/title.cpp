@@ -177,18 +177,24 @@ void Title::project(float x, float y, float spread, float time, float gain) {
     }
 }
 
-void Title::draw(Pixels& frame, Effect effect, double seconds) {
+void Title::draw(Pixels& frame, Effect effect, double seconds, float bass, float treble) {
     const float t = static_cast<float>(seconds);
     const float pulse = .66f + .39f*std::sin(t*1.257f+1.f);
     std::fill(light.begin(), light.end(), 0);
+    // Bass opens the shafts toward the viewer. Highs stir the light inside
+    // them without changing the idle lamp paths or the faces of the letters.
+    auto lamp = [&](float x, float y, float spread, float time, float gain) {
+        project(x, y+16*bass, spread+.048f*bass, time+.087f*treble,
+                gain*(1+.32f*bass+.27f*treble));
+    };
     if (effect == Effect::flare) {
-        project(21*std::sin(t*.57f), 36+9*pulse, .093f+.089f*pulse, t, pulse);
+        lamp(21*std::sin(t*.57f), 36+9*pulse, .093f+.089f*pulse, t, pulse);
     } else if (effect == Effect::sweep) {
-        project(77*std::sin(t*1.26f), 26+26*std::cos(t*1.26f), .095f, t, .94f);
+        lamp(77*std::sin(t*1.26f), 26+26*std::cos(t*1.26f), .095f, t, .94f);
     } else {
         float dx = 55*std::cos(t*1.53f), dy = 32*std::sin(t*1.53f);
-        project(dx, 27+dy, .12f, t, .67f);
-        project(-dx, 27-dy, .12f, t+4, .67f);
+        lamp(dx, 27+dy, .12f, t, .67f);
+        lamp(-dx, 27-dy, .12f, t+4, .67f);
     }
 
     const auto& colors = palette[static_cast<int>(effect)];
