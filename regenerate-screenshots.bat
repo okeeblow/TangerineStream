@@ -157,6 +157,11 @@ function Save-ClassicModernGallery {
     Save-Shot 'classic-modern-offline-cache'
     Command $form 1015
     [void](Wait-For {!$ui.ControlText($ui.Item($form,1013)).StartsWith('Offline')} 'online library')
+    Select-View 'Internet Radio'
+    $form=Wait-Library
+    $stations=$ui.Item($form,1006)
+    [void](Wait-For {$ui.SelectListItem($stations,'Old Skool Rave Tapes')} 'Old Skool Rave Tapes')
+    Save-Shot 'classic-modern-internet-radio' -focusField $stations -playIndex $radioTrack -song $pose.queue[$radioTrack]
 }
 
 function Open-JumpSearch {
@@ -1263,7 +1268,7 @@ function Invoke-Capture {
     $env:LOCALAPPDATA=Join-Path $run 'Local'
     $env:TEMP=$env:TMP=Join-Path $run 'Temp'
     if ($action -eq 'libraries') {Invoke-LibraryExample; return}
-    Invoke-DemoServer $imposter $demo $run {
+    Invoke-DemoServer $imposter $demo $run -Gallery:($action -eq 'capture') -runScenario {
         param($api,$token,$demoUser,$demoPassword)
         $pose = Invoke-RestMethod ($api+'/api/pose') -Headers @{'x-nd-authorization'='Bearer '+$token}
         if ($action -eq 'playback') {
@@ -1279,9 +1284,14 @@ function Invoke-Capture {
             'classic-modern-offline-cache','big-bento-modern-albums','wacup-classic-albums','classic-modern-olive-playback',
             'classic-modern-winamp3-albums','jump-to-song')
         if ($shotOrder.Count -ne $pose.queue.Count) {throw 'Refresh the demo database to match the current screenshot poses.'}
+        # The playlist poses use the Burnout Revenge queue, leaving this demo track free.
+        $radioTrack=[array]::IndexOf($shotOrder,'classic-modern-playlist-tracks')
+        if ($radioTrack -lt 0) {$radioTrack=[array]::IndexOf($shotOrder,'classic-modern-playlists')}
+        $shotOrder+='classic-modern-internet-radio'
         $seekPositions=@()
-        for ($i=0;$i -lt $pose.queue.Count;++$i) {
-            $duration=[Math]::Min(1800,[Math]::Floor($pose.queue[$i].duration))
+        for ($i=0;$i -lt $shotOrder.Count;++$i) {
+            $track=if ($shotOrder[$i] -eq 'classic-modern-internet-radio') {$radioTrack} else {$i}
+            $duration=[Math]::Min(1800,[Math]::Floor($pose.queue[$track].duration))
             $percent=12+(24+37*$i)%79
             $position=[int][Math]::Floor($duration*$percent/100)
             if ($shotOrder[$i] -eq 'big-bento-modern-albums') {$position=[int]$pose.bentoSeek}

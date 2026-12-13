@@ -119,6 +119,7 @@ const Column* findColumn(const Columns& fields, std::string_view key) {
 }
 
 static Columns standardViewFields(BrowseKind kind) {
+    if (kind == BrowseKind::radio) return {{"name", L"Station", 180}, {"details", L"Stream host", 150}};
     if (trackView(kind)) return {title, artist, album, duration, {"cache", L"Cache", 84}, albumArtist,
         {"disc", L"Disc", 4}, {"track", L"Track", 6}, genre, year, rating, plays, added, played,
         favorite, format, bitrate, channels, rate, depth, {"bpm", L"BPM", 45}, {"comment", L"Comment", 150},
@@ -212,7 +213,8 @@ ViewOptions readViewOptions(BrowseKind kind, const SortTags& values, bool textCa
         return it == values.end() ? std::string{} : it->second;
     };
     auto mode = get("mode");
-    if (mode == "filtered") o.mode = ViewMode::filtered;
+    if (kind == BrowseKind::radio) o.mode = ViewMode::list;
+    else if (mode == "filtered") o.mode = ViewMode::filtered;
     else if (mode == "list" || (mode.empty() && (trackView(kind) || (textCatalog && kind != BrowseKind::albums))))
         o.mode = ViewMode::list;
     o.albumArt = get("albumArt") != "0" && !(mode.empty() && textCatalog && kind == BrowseKind::albums);

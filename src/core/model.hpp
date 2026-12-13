@@ -107,7 +107,7 @@ struct Track {
 // These values are also stored in the catalog database.
 enum class BrowseKind {
     albums, genres, albumArtists, artists, folders, playlists, favorites, tracks, offline,
-    genreAlbums, artistAlbums, folderIndex, directory, albumTracks, playlistTracks, song
+    genreAlbums, artistAlbums, folderIndex, directory, albumTracks, playlistTracks, song, radio
 };
 
 struct BrowseLocation {
@@ -190,11 +190,11 @@ struct SearchScope {
     }
 };
 
-inline std::vector<SearchScope> searchScopes(const std::vector<Server>& servers) {
+inline std::vector<SearchScope> searchScopes(const std::vector<Server>& servers, bool includeLibraries = true) {
     std::vector<SearchScope> scopes;
     for (const auto& server : servers) {
         scopes.push_back({server.id, {}, server.name});
-        if (server.libraries.size() > 1)
+        if (includeLibraries && server.libraries.size() > 1)
             for (const auto& [id, name] : server.libraries) scopes.push_back({server.id, id, name});
     }
     return scopes;

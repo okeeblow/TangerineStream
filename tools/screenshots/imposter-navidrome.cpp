@@ -519,7 +519,7 @@ void rest(Catalog& db,SmartPlaylists& smart,Jukebox& jukebox,ScanFixture& scanne
 }
 } // namespace
 
-void serve(const std::filesystem::path& file,Loopback loopback,const std::string& user,const std::string& password,bool checkNative,bool libraryExample,bool adminExample) {
+void serve(const std::filesystem::path& file,Loopback loopback,const std::string& user,const std::string& password,bool checkNative,bool libraryExample,bool adminExample,bool gallery) {
     Catalog catalog(file,libraryExample);
     SmartPlaylists smart(catalog.music());
     Jukebox jukebox;
@@ -716,6 +716,13 @@ void serve(const std::filesystem::path& file,Loopback loopback,const std::string
         if (param(request,"u")!=user || salt.empty() || param(request,"t")!=tangerine::md5(password+salt))
             return subsonic(reply,"\"error\":{\"code\":40,\"message\":\"Wrong credentials\"}",false);
         if (request.matches[1].str().find("PlayQueue")!=std::string::npos) return savedQueue.handle(catalog,request,reply);
+        if (gallery && request.matches[1]=="getInternetRadioStations") {
+            // Display the saved station in the gallery. Playback tests use the loopback stream.
+            return subsonic(reply,R"("internetRadioStations":{"internetRadioStation":[{
+                "id":"3jqIEnlctgwg8Tsz6Lv7sI","name":"Old Skool Rave Tapes",
+                "streamUrl":"https://azuracast.oldskoolravetapes.co.uk/public/old_skool_rave_tapes/playlist.pls",
+                "homePageUrl":"https://oldskoolravetapes.co.uk"}]})");
+        }
         rest(catalog,smart,jukebox,scanner,shares,accountIsAdmin,sharingEnabled,request,reply);
         if (request.matches[1]=="stream" && reply.status!=404) {
             std::lock_guard lock(streamMutex);
@@ -812,10 +819,10 @@ int wmain(int argc,wchar_t** argv) {
             else demo::checkRecovery(origin,user,password);
         }
         else if (command==L"refresh") demo::exportLibrary(argv[2],user,password,gallery?argv[3]:L"");
-        else if (command==L"serve" || command==L"serve-libraries" || command==L"serve-missing" ||
+        else if (command==L"serve" || command==L"serve-gallery" || command==L"serve-libraries" || command==L"serve-missing" ||
                  command==L"serve-users" || command==L"check-navidrome")
             demo::serve(argv[2],loopback,user,password,command==L"check-navidrome",command==L"serve-libraries",
-                        command==L"serve-missing" || command==L"serve-users");
+                        command==L"serve-missing" || command==L"serve-users",command==L"serve-gallery");
         else throw tangerine::Error("Unknown imposter-navidrome command.");
         return 0;
     } catch (const std::exception& error) {

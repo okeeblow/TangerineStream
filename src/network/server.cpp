@@ -918,6 +918,7 @@ public:
             appendTrack(result.tracks, server_.id, response.requiredObject("song"));
             break;
         }
+        case BrowseKind::radio: // Live stations aren't part of the music catalog.
         case BrowseKind::offline:
             break;
         }

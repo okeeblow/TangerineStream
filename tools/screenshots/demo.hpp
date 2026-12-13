@@ -103,8 +103,9 @@ void makeFutureLibrary(const std::filesystem::path& database,const tangerine::Se
 void checkRecovery(const std::string& origin,const std::string& user,const std::string& password);
 extern const char metadataSongs[];
 void checkMusicTags(tangerine::HttpClient& http, tangerine::Server account);
-enum class LibraryCheck { jump, recovery, missingTable, layout, filenames };
+enum class LibraryCheck { jump, recovery, missingTable, layout, filenames, radio };
 void checkPlayerUI(LibraryCheck check);
+void checkRadioUI(const tangerine::Server& account);
 void exportLibrary(const std::filesystem::path& destination, const std::string& user, const std::string& password,
                    const std::filesystem::path& gallery = {});
 } // namespace demo

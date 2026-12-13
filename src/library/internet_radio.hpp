@@ -1,31 +1,39 @@
 #pragma once
 
-#include "ui/skinned_tool_frame.hpp"
 #include "network/server.hpp"
 #include <future>
 
 namespace tangerine {
-class HostPlayer;
 class Store;
 
-class InternetRadioWindow {
+// Keep outstanding HTTP requests alive when the host destroys a view. Leaving
+// Internet Radio must not wait for a slow server or stall local catalog reads.
+class RadioRequests {
 public:
-    ~InternetRadioWindow();
-    void open(HWND player, HWND owner, HINSTANCE module, const HostLibrary& library, const HostPlayer& host,
-              Store& store, HttpClient& http, const Server& server);
+    using Request = std::shared_future<std::vector<RadioStation>>;
+    Request fetch(Store& store, HttpClient& http, const Server& server);
 private:
-    static INT_PTR CALLBACK dialog(HWND, UINT, WPARAM, LPARAM);
-    void refresh();
-    void playback(bool enqueue);
-    void updateButtons();
-    void layout();
-    SkinnedToolFrame window_;
-    const HostLibrary* library_ = nullptr;
-    const HostPlayer* player_ = nullptr;
-    Store* store_ = nullptr;
-    HttpClient* http_ = nullptr;
-    Server server_;
-    std::vector<RadioStation> stations_;
-    std::future<std::vector<RadioStation>> request_;
+    std::map<std::pair<Id, std::int64_t>, Request> requests_;
+};
+
+class StationList {
+public:
+    void load(RadioRequests& requests, Store& store, HttpClient& http, const Server& server);
+    bool availabilityChanged(Store& store) const;
+    bool poll();
+    bool loading() const { return !pending_.empty(); }
+    std::vector<LibraryItem> matching(const std::string& query) const;
+    std::wstring status(bool offline, bool searching, const std::wstring& summary) const;
+private:
+    struct Pending {
+        Id server;
+        std::string name;
+        RadioRequests::Request request;
+    };
+    void report(const std::string& server, const std::string& problem);
+    std::map<Id, bool> online_;
+    std::wstring problems_;
+    std::vector<Pending> pending_;
+    std::vector<LibraryItem> stations_;
 };
 }

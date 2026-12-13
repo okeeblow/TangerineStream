@@ -18,8 +18,8 @@ constexpr size_t headerSize = magic.size() + saltSize + nonceSize + tagSize;
 constexpr ULONGLONG derivationRounds = 600000;
 constexpr const char* viewNames[] = {"albums", "genres", "albumArtists", "artists", "folders", "playlists",
     "favorites", "tracks", "offline", "genreAlbums", "artistAlbums", "folderIndex", "directory",
-    "albumTracks", "playlistTracks", "song"};
-static_assert(std::size(viewNames) == static_cast<size_t>(BrowseKind::song) + 1);
+    "albumTracks", "playlistTracks", "song", "radio"};
+static_assert(std::size(viewNames) == static_cast<size_t>(BrowseKind::radio) + 1);
 
 void cryptoCheck(NTSTATUS status) {
     if (status < 0) throw Error("Windows could not protect the server backup.");

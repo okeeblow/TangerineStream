@@ -890,6 +890,7 @@ void checkNavidrome(httplib::Server& server,Loopback loopback,const std::string&
         try {api->createSharingLink(songs.at(0));} catch (const Error&) {denied=true;}
         require(denied,"Created a link after sharing was disabled");
         std::cout<<"PASS sharing link creation and revoked sharing permission"<<std::endl;
+        checkRadioUI(account);
     } catch (...) {shutdown();throw;}
     shutdown();
 }

@@ -440,7 +440,7 @@ void Store::saveProfiles(std::vector<Server>& profiles, int rollingMiB, bool sha
         setSetting("input_layout", library->inputLayout);
         setSetting("cover_size_px", std::to_string(library->coverSize));
         setSetting("offline_mode", library->offline ? "1" : "0");
-        for (int i = 0; i <= static_cast<int>(BrowseKind::song); ++i) {
+        for (int i = 0; i <= static_cast<int>(BrowseKind::radio); ++i) {
             const auto kind = static_cast<BrowseKind>(i);
             auto layout = library->views.find(kind);
             auto order = library->orders.find(kind);
@@ -464,7 +464,7 @@ LibraryPreferences Store::libraryPreferences() {
     preferences.offline = offlineMode();
     preferences.coverSize = coverSize();
     preferences.inputLayout = inputLayout();
-    for (int i = 0; i <= static_cast<int>(BrowseKind::song); ++i) {
+    for (int i = 0; i <= static_cast<int>(BrowseKind::radio); ++i) {
         const auto kind = static_cast<BrowseKind>(i);
         auto view = viewSettings(kind);
         if (!view.empty()) preferences.views.emplace(kind, std::move(view));

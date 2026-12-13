@@ -251,6 +251,7 @@ const std::vector<SortChoice>& sortChoices(BrowseKind kind) {
     static const std::vector<SortChoice> artistChoices{albums, starred, plays, name, rating, songs};
     static const std::vector<SortChoice> genreChoices{albums, name, songs};
     static const std::vector<SortChoice> playlistChoices{duration, name, owner, visibility, songs, updated};
+    static const std::vector<SortChoice> radioChoices{name, {"details", L"Stream host"}};
     static const std::vector<SortChoice> trackChoices{album, albumArtist, artist, bpm, channels, comment,
         duration, starred, genre, name, plays, randomOrder, rating, added, played, updated, release, year,
         {"track", L"Track number", true}, disc, {"format", L"Format"},
@@ -270,6 +271,7 @@ const std::vector<SortChoice>& sortChoices(BrowseKind kind) {
     case BrowseKind::genres: return genreChoices;
     case BrowseKind::artists: case BrowseKind::albumArtists: return artistChoices;
     case BrowseKind::playlists: return playlistChoices;
+    case BrowseKind::radio: return radioChoices;
     case BrowseKind::folders: case BrowseKind::directory: case BrowseKind::folderIndex: return folderChoices;
     case BrowseKind::albumTracks: case BrowseKind::playlistTracks: return orderedTracks;
     case BrowseKind::song: case BrowseKind::tracks: case BrowseKind::offline: return trackChoices;

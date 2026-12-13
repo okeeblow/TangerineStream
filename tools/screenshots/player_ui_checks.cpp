@@ -18,6 +18,9 @@ std::wstring profile, desktopName, menuChoice;
 std::map<std::wstring, bool> mutedChecks;
 bool editorChecksMatched = false;
 UINT_PTR nextNavigationId=40, albumsNavigationId=0, tracksNavigationId=0;
+std::vector<UINT_PTR> radioNavigationIds;
+std::vector<std::wstring> queuedFiles, queuedTitles;
+int starts=0;
 int nativeQueries=0;
 bool jumpRequested=false;
 HWND toolFrame=nullptr;
@@ -86,6 +89,13 @@ LRESULT CALLBACK hostProc(HWND window,UINT msg,WPARAM w,LPARAM l) {
         if (l==1335) return reinterpret_cast<LRESULT>(profile.c_str());
         if (l==IPC_GETVERSION) return 0x5666;
         if (l==IPC_ISPLAYING) return playerState;
+        if (l==IPC_DELETE) { queuedFiles.clear(); queuedTitles.clear(); }
+        if (l==IPC_STARTPLAY) ++starts;
+        if (l==IPC_ENQUEUEFILEW && w) {
+            auto& item=*reinterpret_cast<enqueueFileWithMetaStructW*>(w);
+            queuedFiles.emplace_back(item.filename);
+            queuedTitles.emplace_back(item.title ? item.title : L"");
+        }
         if (l==IPC_GETSADATAFUNC && w==1) return reinterpret_cast<LRESULT>(requestAnalyzer);
         if (l==IPC_GETSADATAFUNC && w==2) return reinterpret_cast<LRESULT>(readAnalyzer);
         if (l==IPC_GETVUDATAFUNC) return reinterpret_cast<LRESULT>(readMeter);
@@ -109,6 +119,7 @@ LRESULT CALLBACK hostProc(HWND window,UINT msg,WPARAM w,LPARAM l) {
             ++nextNavigationId;
             if (item.pszText && std::wstring_view(item.pszText)==L"Albums") albumsNavigationId=nextNavigationId;
             if (item.pszText && std::wstring_view(item.pszText)==L"Tracks") tracksNavigationId=nextNavigationId;
+            if (item.pszText && std::wstring_view(item.pszText)==L"Internet Radio") radioNavigationIds.push_back(nextNavigationId);
             return nextNavigationId;
         }
         if (l==ML_IPC_NAVITEM_GETINFO) {
@@ -218,6 +229,7 @@ void seedJump(const fs::path& directory) {
     }
 }
 void checkJump(HWND player,HWND library,HINSTANCE module) {
+    require(radioNavigationIds.size()==2,"Internet Radio should appear once per server, not once per library");
     pressJ(library);
     pumpUntil("Library J did not ask the host to open Jump To File",[] {return jumpRequested;});
     auto dialog=makeJumpWindow(module);
@@ -953,13 +965,54 @@ void checkFilenames(winampMediaLibraryPlugin* plugin, HWND library) {
     std::cout<<"PASS filename-only columns at "<<dpi<<" DPI: complete result, blank headings, saved order, and manual mode"<<std::endl;
 }
 
-void runOnDesktop(HDESK desktop,LibraryCheck check) {
+void checkStations(winampMediaLibraryPlugin* plugin,HWND library,const Server& account) {
+    require(radioNavigationIds.size()==1,"Expected one Internet Radio row per server");
+    auto view=reinterpret_cast<HWND>(plugin->MessageProc(ML_MSG_TREE_ONCREATEVIEW,radioNavigationIds.front(),
+                                                        reinterpret_cast<INT_PTR>(library),0));
+    require(IsWindow(view) && GetParent(view)==library,"Internet Radio did not open in the Media Library");
+    verifyDesktop(GetWindowThreadProcessId(view,nullptr));
+    const int dpi=windowDpi(view);
+    SetWindowPos(library,nullptr,0,0,MulDiv(760,dpi,96),MulDiv(480,dpi,96),SWP_NOACTIVATE|SWP_NOZORDER);
+    SetWindowPos(view,nullptr,0,0,MulDiv(680,dpi,96),MulDiv(310,dpi,96),SWP_NOACTIVATE|SWP_NOZORDER|SWP_SHOWWINDOW);
+    auto list=GetDlgItem(view,IDC_TRACKS);
+    auto waitForStation=[&] {
+        pumpUntil("The playable station did not appear",[&] {return ListView_GetItemCount(list)==1;});
+    };
+    waitForStation();
+    require(Header_GetItemCount(ListView_GetHeader(list))==2 && !IsWindowVisible(GetDlgItem(view,IDC_OPEN)) &&
+            !IsWindowVisible(GetDlgItem(view,IDC_CACHE_MENU)) && !IsWindowEnabled(GetDlgItem(view,IDC_PLAY)),
+            "Station list has music-only controls or missing columns");
+    SetDlgItemTextW(view,IDC_QUERY,L"no such station");
+    pumpUntil("Station search did not filter the list",[&] {return ListView_GetItemCount(list)==0;});
+    SetDlgItemTextW(view,IDC_QUERY,L"sound");
+    waitForStation();
+    ListView_SetItemState(list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+    pumpUntil("Selecting the station did not enable playback",[&] {return IsWindowEnabled(GetDlgItem(view,IDC_PLAY));});
+    queuedFiles.clear(); queuedTitles.clear(); starts=0;
+    SendDlgItemMessageW(view,IDC_ENQUEUE,BM_CLICK,0,0);
+    const auto url=wide(account.url+"/station.wav?channel=1&quality=full");
+    require(queuedFiles==std::vector<std::wstring>{url} && queuedTitles==std::vector<std::wstring>{L"Signal & Sound"} &&
+            !starts,"Enqueue did not pass the direct stream and title to the player");
+    SendDlgItemMessageW(view,IDC_PLAY,BM_CLICK,0,0);
+    require(starts==1 && queuedFiles==std::vector<std::wstring>{url},"Play did not replace the queue and start the station");
+    SendMessageW(view,WM_COMMAND,IDC_OFFLINE,0);
+    require(!ListView_GetItemCount(list) && !IsWindowEnabled(GetDlgItem(view,IDC_PLAY)) &&
+            caption(GetDlgItem(view,IDC_STATUS)).find(L"offline")!=std::wstring::npos,"Stations stayed playable offline");
+    SendMessageW(view,WM_COMMAND,IDC_OFFLINE,0);
+    waitForStation();
+    SendMessageW(view,WM_COMMAND,IDC_SEARCH,0);
+    DestroyWindow(view);
+    std::cout<<"PASS Internet Radio at "<<dpi<<" DPI: navigation, search, enqueue, play, offline, and leave during refresh"<<std::endl;
+}
+
+void runOnDesktop(HDESK desktop,LibraryCheck check,const Server* radioAccount) {
     require(SetThreadDesktop(desktop)!=FALSE,"Could not enter the private desktop");
     verifyDesktop(GetCurrentThreadId());
     BYTE keyboard[256]{};
     require(SetKeyboardState(keyboard)!=FALSE,"Could not initialize test thread key state");
     const auto directory=fs::path(profile)/L"Plugins"/L"Tangerine Stream";
     fs::create_directories(directory);
+    radioNavigationIds.clear();
     if (check==LibraryCheck::missingTable) {
         { Store store(directory); }
         Database db(directory/L"library.sqlite3",SQLITE_OPEN_READWRITE);
@@ -967,7 +1020,13 @@ void runOnDesktop(HDESK desktop,LibraryCheck check) {
     } else if (check==LibraryCheck::recovery) makeFutureLibrary(directory/L"library.sqlite3",nullptr);
     else if (check==LibraryCheck::layout) seedAlbums(directory);
     else if (check==LibraryCheck::filenames) seedFilenames(directory);
-    else seedJump(directory);
+    else if (check==LibraryCheck::radio) {
+        Store store(directory);
+        auto account=*radioAccount;
+        account.id=0;
+        std::vector<Server> accounts{account};
+        store.saveProfiles(accounts,128,false);
+    } else seedJump(directory);
     auto module=GetModuleHandleW(nullptr);
     WNDCLASSW wc{};
     wc.hInstance=module;wc.lpfnWndProc=hostProc;wc.lpszClassName=L"TangerineTestPlayer";
@@ -1014,6 +1073,7 @@ void runOnDesktop(HDESK desktop,LibraryCheck check) {
             DestroyWindow(view);
             std::cout<<"PASS recovery view: "<<(check==LibraryCheck::missingTable ? "missing critical table" : "future library with pending listens")<<std::endl;
         } else if (check==LibraryCheck::layout) checkLayout(plugin,library);
+        else if (check==LibraryCheck::radio) checkStations(plugin,library,*radioAccount);
         else if (check==LibraryCheck::filenames) checkFilenames(plugin,library);
         else checkJump(player,library,module);
     } catch (...) {plugin->quit();throw;}
@@ -1023,7 +1083,7 @@ void runOnDesktop(HDESK desktop,LibraryCheck check) {
     UnregisterClassW(wc.lpszClassName,module);
 }
 }
-void runPrivateCheck(LibraryCheck check, HANDLE dpiContext) {
+void runPrivateCheck(LibraryCheck check, HANDLE dpiContext, const tangerine::Server* radioAccount=nullptr) {
     desktopName=L"TangerineTest-"+tangerine::wide(tangerine::randomHex());
     profile=(fs::temp_directory_path()/desktopName).wstring();
     HDESK desktop=CreateDesktopW(desktopName.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
@@ -1035,12 +1095,16 @@ void runPrivateCheck(LibraryCheck check, HANDLE dpiContext) {
             auto setContext=reinterpret_cast<SetContext>(reinterpret_cast<void*>(
                 GetProcAddress(GetModuleHandleW(L"user32.dll"),"SetThreadDpiAwarenessContext")));
             if (dpiContext && setContext) setContext(dpiContext);
-            runOnDesktop(desktop,check);
+            runOnDesktop(desktop,check,radioAccount);
         } catch (...) {error=std::current_exception();}
     });
     worker.join();
     CloseDesktop(desktop);
     if (error) std::rethrow_exception(error);
+}
+void checkRadioUI(const tangerine::Server& account) {
+    for (auto dpi : {DPI_AWARENESS_CONTEXT_UNAWARE,DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2})
+        runPrivateCheck(LibraryCheck::radio,dpi,&account);
 }
 void checkPlayerUI(LibraryCheck check) {
     if (check==LibraryCheck::layout) {

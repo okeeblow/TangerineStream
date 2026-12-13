@@ -73,6 +73,7 @@ constexpr auto playlistEditFinished = WM_APP + 13;
 constexpr UINT_PTR playlistMenuTimer = 7;
 constexpr UINT_PTR playbackTimer = 0x7151;
 constexpr UINT_PTR viewTimer = 1;
+constexpr UINT viewRefreshMs = 2000;
 constexpr UINT_PTR searchTimer = 2;
 constexpr UINT_PTR splitTimer = 4;
 constexpr UINT_PTR coverSettleTimer = 5;
@@ -147,6 +148,7 @@ constexpr Category categories[] = {
     {BrowseKind::folders, L"Folders", IDB_NAV_FOLDERS},
     {BrowseKind::playlists, L"Playlists", IDB_NAV_PLAYLISTS},
     {BrowseKind::favorites, L"Favorites", IDB_NAV_FAVORITES},
+    {BrowseKind::radio, L"Internet Radio", IDB_NAV_RADIO},
     {BrowseKind::offline, L"Offline Cache", IDB_NAV_OFFLINE},
 };
 
@@ -432,7 +434,7 @@ public:
     JukeboxController jukebox;
     OrdinaryPlaylistWindow playlistEditor;
     std::map<Id, MissingTracksWindow> missingWindows;
-    std::map<Id, InternetRadioWindow> radioWindows;
+    RadioRequests radioRequests;
     std::map<Id, ScanWindow> scanWindows;
     std::map<Id, ShareWindow> shareWindows;
     std::map<Id, UserAccessWindow> userWindows;
@@ -1030,7 +1032,8 @@ LRESULT CALLBACK playerProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, D
                 app->catalog.configure();
                 if (app->settingsForm) SendMessageW(app->settingsForm, msg, 0, 0);
             }
-            if (msg == app->navigationChanged && app->activeView) SendMessageW(app->activeView, profilesChanged, 0, 0);
+            if (app->activeView && (msg == app->navigationChanged || app->sourceCategory == BrowseKind::radio))
+                SendMessageW(app->activeView, profilesChanged, 0, 0);
         } catch (const std::exception& error) { showError(plugin.hwndLibraryParent, error); }
         return 0;
     }
@@ -1547,10 +1550,8 @@ bool serverContextMenu(UINT_PTR treeId, HWND owner, POINT position) {
     AppendMenuW(menu, MF_STRING, IDC_SERVER_SETTINGS, L"Server &Settings...");
     const auto accounts = app->store.servers();
     const auto account = std::find_if(accounts.begin(), accounts.end(), [server](const Server& s) { return s.id == server; });
-    if (account != accounts.end()) {
+    if (account != accounts.end())
         AppendMenuW(menu, app->store.networkAvailable(server) ? MF_STRING : MF_GRAYED, IDC_SAVED_QUEUE, L"Saved Play &Queue...");
-        AppendMenuW(menu, app->store.networkAvailable(server) ? MF_STRING : MF_GRAYED, IDC_INTERNET_RADIO, L"Internet &Radio...");
-    }
     if (account != accounts.end() && account->isNavidrome()) {
         AppendMenuW(menu, app->store.networkAvailable(server) ? MF_STRING : MF_GRAYED, IDC_SERVER_ADMIN, L"Server &Administration...");
         AppendMenuW(menu, app->store.networkAvailable(server) ? MF_STRING : MF_GRAYED, IDC_USER_ACCESS, L"&Users and Library Access...");
@@ -1573,8 +1574,6 @@ bool serverContextMenu(UINT_PTR treeId, HWND owner, POINT position) {
         app->userWindows[server].open(plugin.hwndWinampParent, owner, plugin.hDllInstance, hostLibrary, app->store, app->http, *account);
     if (chosen == IDC_SAVED_QUEUE && app && account != accounts.end())
         app->queueWindows[server].open(plugin.hwndWinampParent, owner, plugin.hDllInstance, hostLibrary, hostPlayer, app->store, app->http, app->playback, *account);
-    if (chosen == IDC_INTERNET_RADIO && app && account != accounts.end())
-        app->radioWindows[server].open(plugin.hwndWinampParent, owner, plugin.hDllInstance, hostLibrary, hostPlayer, app->store, app->http, *account);
     if (chosen == IDC_MISSING_TRACKS && app && account != accounts.end())
         app->missingWindows[server].open(plugin.hwndWinampParent, owner, plugin.hDllInstance, hostLibrary, app->store, app->http, app->catalog, *account);
     if (chosen == IDC_SERVER_ADMIN && app && account != accounts.end())
@@ -1866,6 +1865,7 @@ private:
     std::vector<BrowseLocation> draggedTargets;
     std::vector<Track> draggedTracks;
     std::string query;
+    StationList stations;
     SortChoice order = defaultSort(BrowseKind::albums);
     unsigned shuffleSeed = std::random_device{}() | 1u;
     bool descending = false;
@@ -1990,6 +1990,8 @@ private:
             BrowseKind::tracks : location.kind;
     }
     BrowseKind sourceKind() const { return sourceKind(options); }
+    bool radio() const { return location.kind == BrowseKind::radio; }
+    void filterStations();
     bool groupedAlbums() const { return trackView(sourceKind()) && options.mode == ViewMode::covers; }
     bool filtered() const { return options.mode == ViewMode::filtered; }
     bool projectedList() const { return filtered() || (options.mode == ViewMode::list && trackView(sourceKind())); }
@@ -2095,7 +2097,6 @@ void View::populateServers() {
     preferredCoverSize = app->store.coverSize();
     tileSize = preferredCoverSize ? preferredCoverSize : automaticCoverSize();
     servers = app->store.servers();
-    SetTimer(hwnd, viewTimer, 2000, nullptr);
     resetLocation();
 }
 
@@ -2109,6 +2110,7 @@ void View::resetLocation() {
 }
 
 void View::resetContent() {
+    stations = {};
     KillTimer(hwnd, playlistMenuTimer);
     pendingPlaylistMenu.reset();
     cancelDrag();
@@ -2143,9 +2145,11 @@ void View::resetContent() {
     order.shuffleSeed = shuffleSeed;
     descending = order.descending;
     for (const auto& server : servers) {
-        if (app->includesServer(server.id) && (!location.server || location.server == server.id))
-            sources.push_back({server.id});
+        if (!app->includesServer(server.id) || (location.server && location.server != server.id)) continue;
+        sources.push_back({server.id});
+        if (radio()) stations.load(app->radioRequests, app->store, app->http, server);
     }
+    SetTimer(hwnd, viewTimer, stations.loading() ? 111 : viewRefreshMs, nullptr);
     currentServer = sources.empty() ? 0 : sources.front().server;
     changePresentation();
     updateButtons();
@@ -2155,6 +2159,11 @@ void View::resetContent() {
 void View::searchChanged() {
     const auto text = getText(hwnd, IDC_QUERY);
     if (query == text) return;
+    if (radio()) {
+        query = text;
+        filterStations();
+        return;
+    }
     const auto caret = app->navigation.find(hostLibrary.selection());
     if (!text.empty() && history.empty() && sources.size() == 1 &&
         caret != app->navigation.end() && caret->second.branch) {
@@ -2169,10 +2178,18 @@ void View::startSearch() {
     KillTimer(hwnd, searchTimer);
     query = getText(hwnd, IDC_QUERY);
     resetContent();
+    if (radio()) return;
     auto request = location;
     request.kind = sourceKind();
     for (const auto& source : sources) app->catalog.request(source.server, request);
     readList();
+}
+
+void View::filterStations() {
+    replaceRows([&] {
+        items = stations.matching(query);
+        sortRows(items, order, descending);
+    });
 }
 
 void View::readList(std::optional<ViewOptions> layout) {
@@ -2376,6 +2393,14 @@ void View::refreshInputLayout() {
 
 void View::refresh() {
     refreshInputLayout();
+    if (radio()) {
+        if (stations.availabilityChanged(app->store)) { startSearch(); return; }
+        if (stations.poll()) {
+            if (!stations.loading()) SetTimer(hwnd, viewTimer, viewRefreshMs, nullptr);
+            filterStations();
+        }
+        return;
+    }
     const auto now = Clock::now();
     if (images) updateArtworkViewport(std::any_of(missingArt.begin(), missingArt.end(), [&](const auto& entry) {
             return visibleArt.contains(entry.first) && now >= entry.second.retryAt;
@@ -3045,7 +3070,7 @@ void View::changePresentation() {
 
 void View::activate(int index) {
     if (index < 0 || index >= rowCount()) return;
-    if (showTracks()) {
+    if (showTracks() || radio()) {
         play(false);
         return;
     }
@@ -3127,7 +3152,8 @@ void View::updateSelection() {
     auto numberOf = [](std::int64_t n, const wchar_t* one, const wchar_t* many) {
         return std::to_wstring(n) + L" " + (n == 1 ? one : many);
     };
-    selectionSummary = songsView ? numberOf(count, L"track", L"tracks") : numberOf(count, L"item", L"items");
+    selectionSummary = radio() ? numberOf(count, L"station", L"stations") :
+        songsView ? numberOf(count, L"track", L"tracks") : numberOf(count, L"item", L"items");
     if (selectedRows) selectionSummary += L" selected";
     if (!songsView && count && knownCount) selectionSummary += L"  |  " + numberOf(songs, L"track", L"tracks");
     if (knownDuration && seconds > 0) {
@@ -3157,6 +3183,11 @@ void View::updateSelection() {
 void View::updateStatus() {
     auto server = selected();
     if (!server) return;
+    if (radio()) {
+        auto status = stations.status(app->store.offlineMode(), !query.empty(), rowCount() ? selectionSummary : L"");
+        SetDlgItemTextW(hwnd, IDC_STATUS, status.c_str());
+        return;
+    }
     std::wstring status;
     auto request = location;
     request.kind = sourceKind();
@@ -3222,6 +3253,7 @@ std::vector<Track> View::selection() {
 }
 
 void View::beginDrag(const NMLISTVIEW& notification) {
+    if (radio()) return;
     const bool preview = notification.hdr.idFrom == IDC_RESULTS;
     const int row = notification.iItem;
     if (row < 0) return;
@@ -3299,6 +3331,15 @@ std::vector<BrowseLocation> View::selectedTargets() const {
 }
 
 void View::play(bool enqueue) {
+    if (radio()) {
+        auto selected = selectedTargets();
+        if (selected.empty() || app->store.offlineMode()) return;
+        if (!enqueue) hostPlayer.clearPlaylist();
+        for (const auto& station : selected)
+            hostPlayer.enqueue(wide(station.id).c_str(), wide(station.title).c_str(), -1);
+        if (!enqueue) hostPlayer.startPlayback();
+        return;
+    }
     if (!showTracks() && !groupedAlbums() && !(hasPreview() && previewFocus)) {
         auto targets = selectedTargets();
         if (!targets.empty()) app->submitSelection(std::move(targets),
@@ -3327,6 +3368,7 @@ void View::play(bool enqueue) {
 }
 
 void View::cache(bool pin) {
+    if (radio()) return;
     if (!showTracks() && !groupedAlbums() && !(hasPreview() && previewFocus)) {
         auto targets = selectedTargets();
         if (!targets.empty()) app->submitSelection(std::move(targets), pin ? SelectionAction::pin : SelectionAction::unpin);
@@ -3527,7 +3569,7 @@ std::optional<BrowseLocation> View::sharingTarget() const {
 }
 
 void View::popup(int button) {
-    const auto scopes = button == IDC_SOURCE_MENU ? searchScopes(servers) : std::vector<SearchScope>{};
+    const auto scopes = button == IDC_SOURCE_MENU ? searchScopes(servers, !radio()) : std::vector<SearchScope>{};
     const auto share = button == IDC_VIEW_OPTIONS ? sharingTarget() : std::nullopt;
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
@@ -3557,13 +3599,12 @@ void View::popup(int button) {
         }
         if (sources.size() == 1 && selected()) {
             auto flags = app->store.networkAvailable(currentServer) ? MF_STRING : MF_GRAYED;
-            AppendMenuW(menu, flags, IDC_INTERNET_RADIO, L"Internet &Radio...");
             AppendMenuW(menu, flags, IDC_SAVED_QUEUE, L"Saved Play &Queue...");
             if (selected()->isNavidrome()) {
                 AppendMenuW(menu, flags, IDC_SERVER_ADMIN, L"Server &Administration...");
                 AppendMenuW(menu, flags, IDC_USER_ACCESS, L"&Users and Library Access...");
                 AppendMenuW(menu, flags, IDC_SHARE_MANAGER, L"Share &Management...");
-                AppendMenuW(menu, flags, IDC_JUKEBOX, L"&Jukebox...");
+                if (!radio()) AppendMenuW(menu, flags, IDC_JUKEBOX, L"&Jukebox...");
                 AppendMenuW(menu, flags, IDC_MISSING_TRACKS, L"&Missing Tracks...");
             }
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -3612,7 +3653,7 @@ void View::popup(int button) {
                             inputLayoutCommand + i, labels[i]);
             AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(layouts), L"Input layout");
         }
-        if (touch) {
+        if (touch && !radio()) {
             if (!showTracks()) AppendMenuW(menu, IsWindowEnabled(GetDlgItem(hwnd, IDC_OPEN)) ? MF_STRING : MF_GRAYED,
                                            IDC_OPEN, L"Open selection");
             const UINT flags = IsWindowEnabled(GetDlgItem(hwnd, IDC_CACHE_MENU)) ? MF_STRING : MF_GRAYED;
@@ -3620,8 +3661,8 @@ void View::popup(int button) {
             AppendMenuW(menu, flags, IDC_UNPIN, L"Unpin");
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         }
-        option(IDC_EDIT_VIEW, L"Edit view mode...\tF2");
-        if (auto modes = CreatePopupMenu()) {
+        if (!radio()) option(IDC_EDIT_VIEW, L"Edit view mode...\tF2");
+        if (auto modes = radio() ? nullptr : CreatePopupMenu()) {
             AppendMenuW(modes, MF_STRING, IDC_SIMPLE, L"Simple List View");
             AppendMenuW(modes, MF_STRING, IDC_COVERS, L"Album Cover View");
             AppendMenuW(modes, MF_STRING, IDC_FILTERED, L"Filtered View");
@@ -3629,7 +3670,7 @@ void View::popup(int button) {
                 options.mode == ViewMode::covers ? IDC_COVERS : IDC_SIMPLE, MF_BYCOMMAND);
             AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(modes), L"View mode");
         }
-        option(IDC_SEARCH, L"Refresh view metadata\tF5");
+        option(IDC_SEARCH, radio() ? L"Refresh stations\tF5" : L"Refresh view metadata\tF5");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         if (filtered()) {
             auto fields = filterFields(location.kind, customTags);
@@ -3733,7 +3774,7 @@ void View::command(int id, int notification) {
         const auto index = static_cast<size_t>(id - allServersCommand);
         if (!index) selectSources(category, {});
         else {
-            const auto scopes = searchScopes(servers);
+            const auto scopes = searchScopes(servers, !radio());
             if (index <= scopes.size()) {
                 const auto& scope = scopes[index - 1];
                 selectSources(category, {scope.server}, scope.server, scope.library);
@@ -3772,10 +3813,6 @@ void View::command(int id, int notification) {
             });
         break;
     }
-    case IDC_INTERNET_RADIO:
-        if (sources.size() == 1 && selected() && app->store.networkAvailable(currentServer))
-            app->radioWindows[currentServer].open(plugin.hwndWinampParent, hwnd, plugin.hDllInstance, hostLibrary, hostPlayer, app->store, app->http, *selected());
-        break;
     case IDC_SAVED_QUEUE:
         if (sources.size() == 1 && selected() && app->store.networkAvailable(currentServer))
             app->queueWindows[currentServer].open(plugin.hwndWinampParent, hwnd, plugin.hDllInstance, hostLibrary, hostPlayer, app->store, app->http, app->playback, *selected());
@@ -3797,7 +3834,7 @@ void View::command(int id, int notification) {
             app->userWindows[currentServer].open(plugin.hwndWinampParent, hwnd, plugin.hDllInstance, hostLibrary, app->store, app->http, *selected());
         break;
     case IDC_JUKEBOX: {
-        if (sources.size() != 1 || !selected() || !selected()->isNavidrome() || !app->store.networkAvailable(currentServer)) break;
+        if (radio() || sources.size() != 1 || !selected() || !selected()->isNavidrome() || !app->store.networkAvailable(currentServer)) break;
         JukeboxSelection items;
         if (showTracks() || groupedAlbums() || (hasPreview() && previewFocus)) {
             for (const auto& track : selection()) {
@@ -3850,6 +3887,7 @@ void View::command(int id, int notification) {
         break;
     case IDC_SEARCH: {
         if (query != getText(hwnd, IDC_QUERY)) { searchChanged(); break; }
+        if (radio()) { startSearch(); break; }
         auto request = location;
         request.kind = sourceKind();
         for (const auto& source : sources) app->catalog.request(source.server, request, true);
@@ -3890,6 +3928,8 @@ void View::setCoverSize(int size) {
 }
 
 void View::configureView(int id) {
+    if (radio() && id == IDC_EDIT_VIEW) id = IDC_EDIT_COLUMNS;
+    if (radio() && id != IDC_EDIT_COLUMNS) return;
     ViewEditorHost host{plugin.hDllInstance, skinWindow};
     auto next = options;
     auto editColumns = [&](int pane, const std::wstring& caption, const Columns& fields,
@@ -4234,7 +4274,7 @@ void View::layout(int width, int height) {
         sourceLabelWidth = std::max(sourceLabelWidth, static_cast<int>(extent.cx));
     };
     measureSource(L"<Selected>");
-    for (const auto& scope : searchScopes(servers)) measureSource(wide(scope.label));
+    for (const auto& scope : searchScopes(servers, !radio())) measureSource(wide(scope.label));
     if (priorFont) SelectObject(dc, priorFont);
     const int available = std::max(0, width - gap * 2);
     const int padding = MulDiv(24, dpi, 96);
@@ -4287,7 +4327,8 @@ void View::layout(int width, int height) {
         int footerX = gap, footerLine = 0;
         for (int id : {IDC_PLAY, IDC_ENQUEUE, IDC_OPEN, IDC_CACHE_MENU}) {
             const int w = controlWidth(id, 10);
-            if (!currentServer || (id == IDC_OPEN && showTracks()) || w > available) {
+            if (!currentServer || (id == IDC_OPEN && (showTracks() || radio())) ||
+                (id == IDC_CACHE_MENU && radio()) || w > available) {
                 visible(id, false);
                 continue;
             }
@@ -5020,7 +5061,9 @@ void highlightSources() {
     // With one source, the host caret already identifies the clicked root or category.
     if (app->sourceCount() > 1) {
         for (const auto& [row, node] : app->navigation) {
-            if (node.server && app->includesServer(node.server) && (node.branch || node.category == app->sourceCategory))
+            if (node.server && app->includesServer(node.server) &&
+                (app->sourceCategory != BrowseKind::radio || node.library.empty()) &&
+                (node.branch || node.category == app->sourceCategory))
                 rows.insert(row);
         }
     }
@@ -5058,20 +5101,20 @@ void selectSources(BrowseKind category, std::set<Id> servers, Id preferred, std:
     const auto count = servers.empty() ? app->serverBranches.size() : servers.size();
     const auto caret = app->navigation.find(hostLibrary.selection());
     if (!preferred && caret != app->navigation.end()) preferred = caret->second.server;
-    UINT_PTR target = 0;
+    UINT_PTR target = 0, fallbackRoot = 0;
     for (const auto& [row, node] : app->navigation) {
         if (!node.server || (!servers.empty() && !servers.count(node.server))) continue;
         if (node.library != library) continue;
         if (count == 1 && node.branch && node.library.empty()) {
-            // A multi-library server has no category directly beneath it.
-            if (!target) target = row;
+            // Music categories may be nested under libraries, but radio is always on the server.
+            fallbackRoot = row;
             continue;
         }
         if (node.branch != (count > 1) || (!node.branch && node.category != category)) continue;
         if (!target) target = row;
         if (node.server == preferred) { target = row; break; }
     }
-    showSourcesAt(target, category, std::move(servers));
+    showSourcesAt(target ? target : fallbackRoot, category, std::move(servers));
 }
 
 bool onBranchClick(const NavigationClick& click) {
@@ -5167,19 +5210,22 @@ void refreshNavigation() {
             if (!root) newRoots.push_back(id);
             branches.push_back({profile.id, profile.name, id, profile.libraries});
             navigation.emplace(id, Navigation{BrowseKind::albums, profile.id, true, !app->store.hasVisitedBranch(profile.id)});
+            const bool multipleLibraries = profile.libraries.size() > 1;
             auto addCategories = [&](UINT_PTR parent, const std::string& libraryId) {
                 for (const auto& entry : categories) {
+                    // Stations belong to the account, not to a music library.
+                    if (entry.kind == BrowseKind::radio ? parent != id : multipleLibraries && parent == id) continue;
                     const auto child = addTreeItem(entry.name, entry.name, parent, false, entry.iconResource);
                     navigation.emplace(child, Navigation{entry.kind, profile.id, false, false, libraryId});
                 }
             };
-            if (profile.libraries.size() <= 1) addCategories(id, {});
-            else for (const auto& [libraryId, name] : profile.libraries) {
+            if (multipleLibraries) for (const auto& [libraryId, name] : profile.libraries) {
                 auto branch = addTreeItem(wide(name), L"library-" + wide(libraryId), id, true);
                 navigation.emplace(branch, Navigation{BrowseKind::albums, profile.id, true,
                     !app->store.hasVisitedBranch(profile.id, libraryId), libraryId});
                 addCategories(branch, libraryId);
             }
+            addCategories(id, {});
         }
     } catch (...) {
         for (auto id : newRoots) hostLibrary.remove(id);
