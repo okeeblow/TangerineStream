@@ -13,8 +13,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL = {
-    "zip": "Close 32-bit WACUP, Winamp 2.9x, or Winamp PE. Copy all the DLLs "
-           "from this ZIP into the player's Plugins folder, then start the player.",
+    "zip": "Close 32-bit WACUP, Winamp 2.9x, or Winamp PE. Copy the DLLs and the AVS "
+           "folder from this ZIP into the player's Plugins folder, then start the player.",
     "installer": "Run the Tangerine Stream installer, select your players, and click "
                  "Install. Use Add folder to include a portable installation. "
                  "If a selected player is running, Setup waits for it to close.",
@@ -38,7 +38,7 @@ def readme(package):
         else:
             paragraphs.append(textwrap.fill(" ".join(block.splitlines()), width=78,
                                             break_long_words=False, break_on_hyphens=False))
-    # Carry the distribution license inside the README so the ZIP stays flat.
+    # Carry the distribution license inside the README.
     paragraphs.append((ROOT / "LICENSE").read_text(encoding="utf-8").rstrip())
     return ("\n\n".join(paragraphs) + "\n").replace("\n", "\r\n")
 
@@ -57,7 +57,10 @@ def nsis_compiler():
 
 
 def package(manifest):
-    version, file_version, picker, component, *plugins = manifest.read_text(encoding="utf-8").splitlines()
+    version, file_version, picker, component, preset, *plugins = manifest.read_text(encoding="utf-8").splitlines()
+    preset = Path(preset)
+    if preset.suffix.lower() != ".avs" or not preset.name.isascii():
+        raise ValueError(f"Expected an AVS preset with an ASCII filename: {preset}")
     stem = "tangerine_stream_" + version.replace(".", "")
     compiler = nsis_compiler()
     with tempfile.TemporaryDirectory(prefix="release-", dir=manifest.parent) as temp:
@@ -75,6 +78,7 @@ def package(manifest):
                 if not dll.name.isascii():
                     raise ValueError(f"Classic ZIP filenames must be ASCII: {dll.name}")
                 out.write(dll, dll.name)
+            out.write(preset, "AVS/" + preset.name)
             out.writestr("README.txt", readme("zip").encode("utf-8-sig"))
         installer_readme = readme("installer")
         (stage / "README.txt").write_bytes(installer_readme.encode("utf-8-sig"))
@@ -83,7 +87,7 @@ def package(manifest):
         installer = stage / (stem + ".exe")
         subprocess.run([compiler, "/V2", "/WX", f"/DSTAGE={stage}", f"/DOUTPUT={installer}",
                         f"/DPICKER={Path(picker)}", f"/DCOMPONENT={Path(component)}", f"/DVERSION={version}",
-                        f"/DVERSION_TUPLE={file_version}",
+                        f"/DAVS_PRESET={preset}", f"/DVERSION_TUPLE={file_version}",
                         ROOT / "tools/release/installer.nsi"], check=True)
         release = ROOT / "release"
         release.mkdir(exist_ok=True)

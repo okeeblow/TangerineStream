@@ -175,6 +175,16 @@ endforeach()
 target_link_libraries(ml_tangerinestream PRIVATE
     tangerine_catalog date::date comctl32 comdlg32 windowscodecs ole32 gdi32 uuid uxtheme)
 
+set(avs_preset "${CMAKE_CURRENT_SOURCE_DIR}/src/media/avs/Yellow Black And Rectangular.avs")
+if(plugin_destination)
+    # AVS saves edits in place. Check at install time, not at configure time.
+    cmake_path(GET avs_preset FILENAME preset_name)
+    install(CODE "
+        if(NOT EXISTS [[${plugin_destination}/AVS/${preset_name}]])
+            file(INSTALL [[${avs_preset}]] DESTINATION [[${plugin_destination}/AVS]])
+        endif()" COMPONENT avs)
+endif()
+
 if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
     add_subdirectory(src/host/wasabi EXCLUDE_FROM_ALL)
     add_subdirectory(tools/release EXCLUDE_FROM_ALL)

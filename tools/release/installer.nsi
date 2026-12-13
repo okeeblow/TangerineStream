@@ -98,6 +98,13 @@ Function PlayersLeave
     ${EndIf}
 FunctionEnd
 
+Function InstallPreset
+    ; AVS saves edits in place. Leave a listener's copy alone on upgrades.
+    SetOverwrite off
+    File "${AVS_PRESET}"
+    SetOverwrite on
+FunctionEnd
+
 Section
     StrCpy $0 0
     nextPlayer:
@@ -109,6 +116,8 @@ Section
     ${ElseIf} $1 == 0
         SetOutPath "$2\Plugins"
         File "${STAGE}\plugins\*.dll"
+        SetOutPath "$2\Plugins\AVS"
+        Call InstallPreset
     ${Else}
         ${If} $1 == 1
             SetOutPath "$2\Wacs"
@@ -116,6 +125,10 @@ Section
             SetOutPath "$2\Wacs\tangerine.stream"
         ${EndIf}
         File "${COMPONENT}"
+        ${If} ${FileExists} "$2\Wacs\avs.wac"
+            SetOutPath "$2\Wacs\data\AVS"
+            Call InstallPreset
+        ${EndIf}
     ${EndIf}
     SetOutPath "$2"
     File "/oname=Tangerine Stream README.txt" "${STAGE}\README.txt"
