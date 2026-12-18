@@ -27,7 +27,7 @@ def readme(package):
                                "## Install\n\n" + INSTALL[package] + "\n\n", source)
     if replaced != 1:
         raise ValueError("Expected one Install section in README.md")
-    source = re.sub(r"!\[[^\]]*\]\([^\n]*?\)\s*(?=\n|$)", "", source)
+    source = re.sub(r"(?m)^\[?!\[[^\]\n]*\]\([^\n)]*\)(?:\]\([^\n)]*\))?[ \t]*$", "", source)
     source = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", source)
     source = source.replace("**", "").replace("`", "").replace(r"\<", "<").replace(r"\>", ">")
     paragraphs = []
