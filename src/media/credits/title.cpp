@@ -179,7 +179,19 @@ void Title::project(float x, float y, float spread, float time, float gain) {
 
 void Title::draw(Pixels& frame, Effect effect, double seconds, float bass, float treble, int displayWidth) {
     const float t = static_cast<float>(seconds);
-    const float pulse = .66f + .39f*std::sin(t*1.257f+1.f);
+    drawTitle(frame, effect, t, t*1.257f+1.f, t*1.53f, float(std::fmod(23*seconds, 256.)), bass, treble, displayWidth);
+}
+
+void Title::drawLoop(Pixels& frame, double phase, int displayWidth) {
+    // Two light-map wraps at 46 texels/s, two pulses, three orbits and one peel repeat.
+    constexpr double turn = 6.283185307179586;
+    drawTitle(frame, Effect::twin, float(phase*512/46), float(phase*2*turn+1), float(phase*3*turn),
+           float(phase*256), 0, 0, displayWidth);
+}
+
+void Title::drawTitle(Pixels& frame, Effect effect, float t, float pulseAngle, float twinAngle, float drift,
+                   float bass, float treble, int displayWidth) {
+    const float pulse = .66f + .39f*std::sin(pulseAngle);
     std::fill(light.begin(), light.end(), 0);
     // Bass opens the shafts toward the viewer. Highs stir the light inside
     // them without changing the idle lamp paths or the faces of the letters.
@@ -192,7 +204,7 @@ void Title::draw(Pixels& frame, Effect effect, double seconds, float bass, float
     } else if (effect == Effect::sweep) {
         lamp(77*std::sin(t*1.26f), 26+26*std::cos(t*1.26f), .095f, t, .94f);
     } else {
-        float dx = 55*std::cos(t*1.53f), dy = 32*std::sin(t*1.53f);
+        float dx = 55*std::cos(twinAngle), dy = 32*std::sin(twinAngle);
         lamp(dx, 27+dy, .12f, t, .67f);
         lamp(-dx, 27-dy, .12f, t+4, .67f);
     }
@@ -207,7 +219,6 @@ void Title::draw(Pixels& frame, Effect effect, double seconds, float bass, float
     // Halftone reduction softens the peel. Boost its contrast down to 40% size,
     // then cap it so the darker flecks don't break up the small letters.
     const float peelContrast = width / (3.f * std::clamp(displayWidth, width*2/5, width));
-    const float drift = float(std::fmod(23*seconds, 256.));
     const float fraction = drift - int(drift);
     for (int row = rows; row < height; ++row) {
         const auto* peel = noise.data() + (row&255)*256;

@@ -98,7 +98,7 @@ public:
         BOOL wow64=FALSE;
         if (IsWow64Process(GetCurrentProcess(),&wow64) && wow64)
             shell=Path(_wgetenv(L"SystemRoot"))/L"Sysnative/cmd.exe";
-        const auto option=action==L"refresh"?L" rebuild-db":action==L"libraries"?L" libraries":action==L"recovery"?L" recovery":action==L"playback"?L" playback-test":L"";
+        const auto option=action==L"refresh"?L" rebuild-db":action==L"libraries"?L" libraries":action==L"recovery"?L" recovery":action==L"playback"?L" playback-test":action==L"about"?L" about":L"";
         auto command=L"cmd.exe /d /c \""+quoted(script)+L" WACUP "+compiler+option+L" --no-pause\"";
         std::wstring desktop=L"WinSta0\\"+name;
         STARTUPINFOW startup{sizeof(startup)};
@@ -138,7 +138,7 @@ public:
     }
 };
 void runSession(const Path& script,const std::wstring& compiler,const std::wstring& action,DWORD ownerPid) {
-    if ((compiler!=L"msys2" && compiler!=L"vs") || (action!=L"capture" && action!=L"refresh" && action!=L"recovery" && action!=L"libraries" && action!=L"playback"))
+    if ((compiler!=L"msys2" && compiler!=L"vs") || (action!=L"capture" && action!=L"refresh" && action!=L"recovery" && action!=L"libraries" && action!=L"playback" && action!=L"about"))
         throw std::runtime_error("Invalid screenshot target.");
     auto owner=checked(OpenProcess(SYNCHRONIZE,FALSE,ownerPid),"Open screenshot launcher");
     SessionLock lock(0);
@@ -166,6 +166,8 @@ int wmain(int argc,wchar_t** argv) {
     _setmode(_fileno(stdout),_O_BINARY);
     try {
         if (argc==6 && std::wstring_view(argv[1])==L"run") runSession(argv[2],argv[3],argv[4],std::stoul(argv[5]));
+        else if (argc==3 && std::wstring_view(argv[1])==L"render-about" && ownedRun(argv[2]))
+            renderAboutLoop(argv[2]);
         else if (argc==5 && std::wstring_view(argv[1])==L"cleanup") {
             auto owner=Handle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(std::stoull(argv[2]))));
             if (WaitForSingleObject(owner.get(),INFINITE)!=WAIT_OBJECT_0) winError("Wait for capture cleanup");

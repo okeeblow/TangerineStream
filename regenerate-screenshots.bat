@@ -31,10 +31,11 @@ foreach ($argument in ($env:TS_SHOT_ARGS -split '\s+' | Where-Object { $_ })) {
         'refresh-db' {$action = 'refresh'}
         'rebuild-db' {$action = 'refresh'}
         'libraries' {$action = 'libraries'}
+        'about' {$action = 'about'}
         'recovery' {$action = 'recovery'}
         'playback-test' {$action = 'playback'}
         '--no-pause' {}
-        default { Write-Error 'Usage: regenerate-screenshots.bat [WACUP] [msys2|vs] [rebuild-db|recovery|libraries] [--no-pause]' }
+        default { Write-Error 'Usage: regenerate-screenshots.bat [WACUP] [msys2|vs] [about|rebuild-db|recovery|libraries] [--no-pause]' }
     }
 }
 $buildRoot = if ($env:TANGERINE_BUILD_ROOT) {$env:TANGERINE_BUILD_ROOT} else {$root}
@@ -517,7 +518,7 @@ function Get-Top($class,$caption='') {
     }
 }
 function Find-Form($id) {
-    $companion = switch ($id) {1001 {1017} 1021 {1034} 1003 {1016} 1060 {1053} 1067 {1068} 1082 {1080} 1340 {1341} 1342 {1351} 29013 {1206} default {throw "Unknown form control $id."}}
+    $companion = switch ($id) {1001 {1017} 1021 {1034} 1003 {1016} 1060 {1053} 1067 {1068} 1082 {1080} 1340 {1341} 1342 {1351} 1361 {1362} 29013 {1206} default {throw "Unknown form control $id."}}
     foreach ($window in $ui.Windows([IntPtr]::Zero)) {
         foreach ($child in @($window)+$ui.Windows($window)) {
             if ($ui.Class($child) -eq '#32770' -and [CaptureWindows]::IsWindowVisible($child) -and
@@ -964,6 +965,51 @@ function Save-ServerPlaylists {
         Set-DemoQueue $originalCount -queueOnly -replace
     }
 }
+function Save-AboutWindow {
+    $view=Wait-For {Find-Form 1003} 'library dialog'
+    Command $view 1360
+    $form=Wait-For {Find-Form 1361} 'About window'
+    $frame=$ui.Root($form)
+    $ui.FocusFrame($frame,$form)
+    Start-Sleep -Milliseconds 444
+    $bounds=$ui.Rect($frame)
+    $scene=$ui.Rect($ui.Item($form,1362))
+    $scene.Offset(-$bounds.X,-$bounds.Y)
+    Write-Log "About window: $bounds, scene: $scene"
+    if ($bounds.Width -ne 720 -or $bounds.Height -ne 463 -or $scene -ne [Drawing.Rectangle]::new(15,86,690,302)) {
+        throw 'Expected the Classic Modern About window at 125% scaling.'
+    }
+    $bitmap=$ui.Print($frame)
+    try {$bitmap.Save((Join-Path $run 'window.png'),[Drawing.Imaging.ImageFormat]::Png)}
+    finally {$bitmap.Dispose()}
+    $ui.Post($form,0x10,0,0)
+}
+function Export-AboutLoop {
+    $ffmpeg=(Get-Command ffmpeg.exe -ErrorAction Stop).Source
+    function Convert-AboutMedia {
+        & $ffmpeg -nostdin -loglevel error -y @args
+        if ($LASTEXITCODE) {throw "FFmpeg failed: $args"}
+    }
+    Convert-AboutMedia -i (Join-Path $root 'src\resources\about.png') -pix_fmt bgr0 -f rawvideo (Join-Path $run 'title.bgr')
+    Convert-AboutMedia -i (Join-Path $run 'window.png') -pix_fmt bgr0 -f rawvideo (Join-Path $run 'window.bgr')
+    # The host verifies the capture directory against the launcher's temp root.
+    $workerTemp=$env:TEMP
+    try {
+        $env:TEMP=$env:TMP=Split-Path -LiteralPath $run
+        & $hostTool render-about $run | ForEach-Object {Write-Log $_}
+    } finally {$env:TEMP=$env:TMP=$workerTemp}
+    if ($LASTEXITCODE) {throw 'Could not render the About loop.'}
+    $raw='-f','rawvideo','-pix_fmt','bgr0','-s','720x464','-framerate','60','-i',(Join-Path $run 'frames.bgr')
+    $video='scale=out_color_matrix=bt709:flags=accurate_rnd+full_chroma_int,format=yuv420p,'+
+           'setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709'
+    Convert-AboutMedia @raw -vf $video `
+        -vcodec libx264 -preset slow -crf 14 -threads 5 -colorspace bt709 -color_trc bt709 -color_primaries bt709 `
+        -movflags +faststart -an -metadata ("title=Tangerine Stream "+[char]0x2014+" About") (Join-Path $shots 'about.mp4')
+    $gif='select=not(mod(n\,3)),setpts=N/(20*TB),fps=20,scale=480:309:flags=lanczos,split[a][b];'+
+         '[a]palettegen=max_colors=176:stats_mode=full:reserve_transparent=1[pal];'+
+         '[b][pal]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle'
+    Convert-AboutMedia @raw -filter_complex $gif -loop 0 -final_delay 5 (Join-Path $shots 'about.gif')
+}
 function Search-Album {
     Select-View 'Albums'
     $form = Wait-For { Find-Form 1003 } 'album browser'
@@ -1088,6 +1134,12 @@ show_art=0
         if (![CaptureWindows]::IsWindowVisible($tree)) { $ui.Post($main,0x111,40379,0) }
         [void](Wait-For { [CaptureWindows]::IsWindowVisible($tree) } 'visible Media Library')
         if ($action -eq 'libraries') {Save-MultipleLibraries; return}
+        if ($action -eq 'about') {
+            Connect-DemoServer
+            [void](Wait-Library)
+            Save-AboutWindow
+            return
+        }
         if ($action -eq 'playback') {
             Connect-DemoServer
             Set-DemoQueue 1 -queueOnly
@@ -1160,6 +1212,7 @@ show_art=0
         Set-DemoQueue ($albumSlot+[int]$winamp3)
         if ($modern -and !$theme) {
             Save-ClassicModernGallery
+            Save-AboutWindow
         } elseif ($winamp3) {
             Save-Shot 'classic-modern-winamp3-albums'
             Save-JumpToSong
@@ -1268,9 +1321,10 @@ function Invoke-Capture {
     $env:LOCALAPPDATA=Join-Path $run 'Local'
     $env:TEMP=$env:TMP=Join-Path $run 'Temp'
     if ($action -eq 'libraries') {Invoke-LibraryExample; return}
-    Invoke-DemoServer $imposter $demo $run -Gallery:($action -eq 'capture') -runScenario {
+    Invoke-DemoServer $imposter $demo $run -IPv6:($action -eq 'about') -Gallery:($action -eq 'capture') -runScenario {
         param($api,$token,$demoUser,$demoPassword)
         $pose = Invoke-RestMethod ($api+'/api/pose') -Headers @{'x-nd-authorization'='Bearer '+$token}
+        if ($action -eq 'about') {Pose-Player 'Winamp Classic Modern'; return}
         if ($action -eq 'playback') {
             $shotOrder=@('playback')
             Pose-Player 'Winamp Classic Modern'
@@ -1306,6 +1360,7 @@ function Invoke-Capture {
         $expected=@('classic-modern-welcome')+$shotOrder
         if (Compare-Object $expected $captured) {throw 'The captured PNGs do not match the requested gallery.'}
     }
+    if ($action -in 'capture','about') {Export-AboutLoop}
     if ($action -eq 'capture') {Invoke-LibraryExample}
 }
 try {

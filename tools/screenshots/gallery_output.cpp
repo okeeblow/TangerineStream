@@ -8,7 +8,8 @@ void plainDirectory(const Path& path) {
     if (attributes==INVALID_FILE_ATTRIBUTES || !(attributes&FILE_ATTRIBUTE_DIRECTORY) || (attributes&FILE_ATTRIBUTE_REPARSE_POINT))
         throw std::runtime_error("Expected an ordinary directory: "+pathText(path));
 }
-bool pngName(const std::string& name) {
+bool galleryName(const std::string& name) {
+    if (name=="about.gif" || name=="about.mp4") return true;
     return name.size()>4 && name.compare(name.size()-4,4,".png")==0 &&
         name.substr(0,name.size()-4).find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-")==std::string::npos;
 }
@@ -47,12 +48,12 @@ void restoreGallery(const Path& root) {
         std::ifstream journal(stage/L"new-files");
         for (std::string name;std::getline(journal,name);) {
             if (!name.empty() && name.back()=='\r') name.pop_back();
-            if (!pngName(name)) throw std::runtime_error("Invalid gallery publish journal.");
+            if (!galleryName(name)) throw std::runtime_error("Invalid gallery publish journal.");
             fs::remove(gallery/name);
         }
         for (const auto& entry:fs::directory_iterator(stage/L"backup")) {
             const auto name=entry.path().filename();
-            if (!pngName(pathText(name))) throw std::runtime_error("Invalid gallery backup.");
+            if (!galleryName(pathText(name))) throw std::runtime_error("Invalid gallery backup.");
             fs::copy_file(entry.path(),gallery/name,fs::copy_options::overwrite_existing);
         }
     }
@@ -75,7 +76,7 @@ void publish(const Path& root,const Path& run,bool refresh,bool fullGallery) {
             std::string newFiles;
             for (const auto& entry:fs::directory_iterator(run/L"shots")) {
                 const auto name=pathText(entry.path().filename());
-                if (!pngName(name)) throw std::runtime_error("Unexpected screenshot filename.");
+                if (!galleryName(name)) throw std::runtime_error("Unexpected screenshot filename.");
                 fs::copy_file(entry.path(),stage/L"ready"/name);
                 captured.insert(name);
                 if (!fs::exists(gallery/name)) newFiles+=name+"\n";

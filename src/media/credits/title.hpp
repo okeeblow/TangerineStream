@@ -15,8 +15,11 @@ public:
     static constexpr int width = 1024, height = 448;
     explicit Title(Pixels artwork);
     void draw(Pixels& frame, Effect effect, double seconds, float bass, float treble, int displayWidth);
+    void drawLoop(Pixels& frame, double phase, int displayWidth);
 
 private:
+    void drawTitle(Pixels& frame, Effect effect, float t, float pulseAngle, float twinAngle, float drift,
+                float bass, float treble, int displayWidth);
     static constexpr int rows = 284;
     struct Edge { float x, y, nx, ny; };
     struct Rim { std::uint8_t light, coverage, wall, fade; };
